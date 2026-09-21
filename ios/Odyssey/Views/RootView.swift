@@ -1,0 +1,143 @@
+import OdysseyKit
+import SwiftUI
+
+/// Design 2b: full-bleed map, location gate first, then the glass sheet over the map. One state
+/// machine (`PlannerModel`) drives every layer.
+struct RootView: View {
+    @Bindable var model: PlannerModel
+
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var topControlsHeight: CGFloat = 0
+    @State private var showTimeSetter = false
+    @State private var showRadius = false
+    @State private var unitsInTopRow = true
+
+    var body: some View {
+        GeometryReader { proxy in
+            let safe = proxy.safeAreaInsets
+            let topInset = safe.top + topControlsHeight + 12
+
+            ZStack {
+                MapCanvas(scene: MapScene(model: model, safeArea: safe), camera: model.camera) { id in
+                    model.toggleSelection(id)
+                }
+                // Gate: filter brightness(.55) saturate(.6) blur(2px), .6s — on the real map too.
+                .overlay(Color.black.opacity(model.isMapDimmed ? 0.45 : 0).allowsHitTesting(false))
+                .saturation(model.isMapDimmed ? 0.6 : 1)
+                .blur(radius: model.isMapDimmed ? 2 : 0)
+                .allowsHitTesting(!model.isMapDimmed)
+                .animation(reduceMotion ? nil : Theme.Motion.mapDim, value: model.isMapDimmed)
+                .ignoresSafeArea()
+
+                switch model.phase {
+                case .needsLocation:
+                    LocationGateView(model: model, bottomSafeArea: safe.bottom)
+                        .ignoresSafeArea(.container, edges: .bottom)
+                        .transition(.opacity)
+                case .locating:
+                    LocatingToast(message: model.locatingMessage)
+                        .transition(.opacity)
+                case .idle, .thinking, .results:
+                    mainLayers(safe: safe, size: proxy.size, topInset: topInset)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.25), value: model.phase == .needsLocation)
+            .animation(.easeOut(duration: 0.25), value: model.phase == .locating)
+            // The camera frames content between the top controls and the sheet.
+            .onChange(of: topInset, initial: true) { model.camera.topInset = topInset }
+        }
+        .background(Theme.canvas.ignoresSafeArea())
+        .task {
+            // On launch, try the device first; the gate appears only if that fails.
+            await model.useDeviceLocation()
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            await runClock()
+        }
+        .sheet(isPresented: $showTimeSetter) {
+            TimeSetterView(model: model).glassSheet(height: 430)
+        }
+        .sheet(isPresented: $showRadius) {
+            RadiusSheet(model: model).glassSheet(height: 250)
+        }
+    }
+
+    private func mainLayers(safe: EdgeInsets, size: CGSize, topInset: CGFloat) -> some View {
+        ZStack {
+            VStack(spacing: 0) {
+                TopControls(model: model) { showTimeSetter = true }
+                    .background(
+                        GeometryReader { controls in
+                            Color.clear.preference(key: HeightKey.self, value: controls.size.height)
+                        }
+                    )
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 6)
+            .onPreferenceChange(HeightKey.self) { topControlsHeight = $0 }
+            .onPreferenceChange(UnitsInTopRowKey.self) { unitsInTopRow = $0 }
+
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                BottomSheet(
+                    model: model,
+                    maxHeight: max(200, size.height - topControlsHeight - 24),
+                    bottomSafeArea: safe.bottom,
+                    showsUnits: !unitsInTopRow,
+                    onChangeRadius: { showRadius = true }
+                )
+            }
+            .ignoresSafeArea(.container, edges: .bottom)
+            .ignoresSafeArea(.keyboard)
+
+            // Appears once the user has panned away; returns to their position.
+            if model.camera.hasPannedAway {
+                RecenterButton { model.recenterMap() }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .padding(.trailing, 16)
+                    .padding(.bottom, min(CGFloat(model.sheetHeight), size.height * 0.6) + 12)
+                    .ignoresSafeArea(.keyboard)
+                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: model.camera.hasPannedAway)
+        .animation(reduceMotion ? nil : Theme.Motion.sheet, value: model.sheetHeight)
+    }
+
+    /// Keeps the device clock current, waking on each minute boundary while active.
+    private func runClock() async {
+        while !Task.isCancelled {
+            let now = Date()
+            await model.tick(WallClock(date: now))
+            let seconds = 60 - Calendar.current.component(.second, from: now)
+            try? await Task.sleep(for: .seconds(max(1, seconds)))
+        }
+    }
+}
+
+private struct HeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+private extension View {
+    /// System sheet dressed as a Nocturne glass panel.
+    func glassSheet(height: CGFloat) -> some View {
+        self
+            .presentationDetents([.height(height)])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(Theme.Radius.sheet)
+            .presentationBackground {
+                ZStack {
+                    Rectangle().fill(.ultraThinMaterial)
+                    Theme.glassTint.opacity(0.72)
+                }
+            }
+            .preferredColorScheme(.dark)
+    }
+}

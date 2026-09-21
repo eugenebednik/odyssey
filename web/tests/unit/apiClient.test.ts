@@ -1,0 +1,129 @@
+import { describe, expect, it, vi } from 'vitest'
+import { ApiClient, ApiError, describeError } from '~/lib/apiClient'
+
+type Call = { url: string; init: RequestInit }
+
+function json(status: number, body: unknown, headers: Record<string, string> = {}) {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } })
+}
+
+const session = (token = 'tok-1', expiresAt = '2026-09-20T15:20:00Z') => json(201, { token, tokenType: 'Bearer', expiresAt })
+
+function setup(responses: (Response | Error)[], now = Date.parse('2026-09-20T14:20:00Z')) {
+  const calls: Call[] = []
+  const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+    calls.push({ url: String(url), init: init ?? {} })
+    const next = responses.shift()
+    if (!next) throw new Error('unexpected fetch')
+    if (next instanceof Error) throw next
+    return next
+  })
+  const clock = { now }
+  const client = new ApiClient({ baseUrl: 'http://api.test/', fetch: fetchMock as unknown as typeof fetch, now: () => clock.now })
+  return { client, calls, clock }
+}
+
+const auth = (call: Call) => (call.init.headers as Record<string, string>).Authorization
+
+describe('ApiClient', () => {
+  it('fetches a session first, then sends the bearer token', async () => {
+    const { client, calls } = setup([session(), json(200, { results: [{ label: 'Alfama · Lisbon', lat: 1, lng: 2 }] })])
+    const out = await client.searchLocations('Lisbon')
+
+    expect(out.results[0]?.label).toBe('Alfama · Lisbon')
+    expect(calls.map((c) => c.url)).toEqual(['http://api.test/v1/session', 'http://api.test/v1/locations/search'])
+    expect(JSON.parse(calls[0]!.init.body as string)).toEqual({ client: 'web' })
+    expect(auth(calls[0]!)).toBeUndefined()
+    expect(auth(calls[1]!)).toBe('Bearer tok-1')
+    expect(calls[1]!.init.method).toBe('POST')
+    expect(calls[1]!.init.credentials).toBe('omit')
+    expect(JSON.parse(calls[1]!.init.body as string)).toEqual({ query: 'Lisbon' })
+  })
+
+  it('reuses the token across calls and keeps coordinates out of the URL', async () => {
+    const { client, calls } = setup([session(), json(200, { location: { label: 'x', lat: 1, lng: 2 } }), json(200, { weather: null, daylight: null, timeZone: null })])
+    await client.reverseLocation({ lat: 38.7, lng: -9.1 })
+    await client.context({ lat: 38.7, lng: -9.1 }, '2026-09-20T14:20')
+
+    expect(calls).toHaveLength(3)
+    expect(calls.every((c) => !c.url.includes('38.7'))).toBe(true)
+    expect(JSON.parse(calls[2]!.init.body as string)).toEqual({ location: { lat: 38.7, lng: -9.1 }, localTime: '2026-09-20T14:20' })
+  })
+
+  it('shares one session request between concurrent calls', async () => {
+    const { client, calls } = setup([session(), json(200, { results: [] }), json(200, { results: [] })])
+    await Promise.all([client.searchLocations('a'), client.searchLocations('b')])
+    expect(calls.filter((c) => c.url.endsWith('/v1/session'))).toHaveLength(1)
+  })
+
+  it('renews the token ahead of its expiry', async () => {
+    const { client, calls, clock } = setup([session('tok-1', '2026-09-20T14:30:00Z'), json(200, { results: [] }), session('tok-2'), json(200, { results: [] })])
+    await client.searchLocations('a')
+    clock.now = Date.parse('2026-09-20T14:29:45Z') // inside the 30s skew
+    await client.searchLocations('b')
+    expect(auth(calls[3]!)).toBe('Bearer tok-2')
+  })
+
+  it.each(['token_expired', 'unauthenticated'])('on 401 %s gets a new session and retries once', async (code) => {
+    const { client, calls } = setup([
+      session('old'),
+      json(401, { error: { code, message: 'nope' } }),
+      session('new'),
+      json(200, { results: [] }),
+    ])
+    await expect(client.searchLocations('Porto')).resolves.toEqual({ results: [] })
+    expect(calls.map((c) => c.url.replace('http://api.test', ''))).toEqual(['/v1/session', '/v1/locations/search', '/v1/session', '/v1/locations/search'])
+    expect(auth(calls[3]!)).toBe('Bearer new')
+  })
+
+  it('gives up after a single retry', async () => {
+    const { client, calls } = setup([
+      session('a'),
+      json(401, { error: { code: 'token_expired', message: 'x' } }),
+      session('b'),
+      json(401, { error: { code: 'unauthenticated', message: 'still no' } }),
+    ])
+    await expect(client.searchLocations('Porto')).rejects.toMatchObject({ code: 'unauthenticated', status: 401 })
+    expect(calls).toHaveLength(4)
+  })
+
+  it('maps the error envelope, including validation details and Retry-After', async () => {
+    const a = setup([session(), json(422, { error: { code: 'validation_failed', message: 'The given data was invalid.', details: { 'radius.value': ['Too large.'] } } })])
+    const invalid = await a.client.searchLocations('x').catch((e: unknown) => e)
+    expect(invalid).toBeInstanceOf(ApiError)
+    expect(invalid).toMatchObject({ code: 'validation_failed', status: 422, details: { 'radius.value': ['Too large.'] } })
+
+    const b = setup([session(), json(429, { error: { code: 'rate_limited', message: 'Slow down' } }, { 'Retry-After': '17' })])
+    await expect(b.client.searchLocations('x')).rejects.toMatchObject({ code: 'rate_limited', retryAfter: 17 })
+  })
+
+  it('does not retry non-auth errors', async () => {
+    const { client, calls } = setup([session(), json(502, { error: { code: 'upstream_failed', message: 'Google down' } })])
+    await expect(client.searchLocations('x')).rejects.toMatchObject({ code: 'upstream_failed', status: 502 })
+    expect(calls).toHaveLength(2)
+  })
+
+  it('survives non-JSON error bodies and network failures', async () => {
+    const a = setup([session(), new Response('<html>bad gateway</html>', { status: 500 })])
+    await expect(a.client.searchLocations('x')).rejects.toMatchObject({ code: 'server_error', status: 500 })
+
+    const b = setup([new TypeError('Failed to fetch')])
+    await expect(b.client.searchLocations('x')).rejects.toMatchObject({ code: 'network_error', status: 0 })
+  })
+})
+
+describe('describeError', () => {
+  it('turns errors into quiet, non-technical copy', () => {
+    expect(describeError(new ApiError({ code: 'rate_limited', status: 429, message: 'x', retryAfter: 9 })).message).toContain('9s')
+    expect(describeError(new ApiError({ code: 'location_not_found', status: 404, message: 'x' })).label).toBe('Not found')
+    expect(describeError(new ApiError({ code: 'validation_failed', status: 422, message: 'Invalid.', details: { query: ['Too long.'] } })).message).toBe('Too long.')
+    expect(describeError(new ApiError({ code: 'network_error', status: 0, message: 'x' })).label).toBe('Offline')
+    expect(describeError(new ApiError({ code: 'upstream_failed', status: 502, message: 'x' })).label).toBe('Service unavailable')
+  })
+
+  it('never leaks server internals for unknown errors', () => {
+    const out = describeError(new ApiError({ code: 'server_error', status: 500, message: 'SQLSTATE[HY000] secret' }))
+    expect(out.message).not.toContain('SQLSTATE')
+    expect(describeError(new Error('boom')).label).toBe('Something went wrong')
+  })
+})

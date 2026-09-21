@@ -1,0 +1,171 @@
+import Foundation
+import Testing
+@testable import OdysseyKit
+
+@Suite("Wire models match docs/api-contract.md")
+struct ModelsTests {
+    private func json(_ value: some Encodable) throws -> [String: Any] {
+        let data = try JSONEncoder().encode(value)
+        return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    @Test func decodesTheContractVenueSearchExample() throws {
+        let response = try APIClient.decode(VenueSearchResponse.self, from: Data(Fixtures.contractSearchJSON.utf8))
+
+        #expect(response.intent == Intent(key: "museums", label: "Museums · today"))
+        #expect(response.summary.hasPrefix("Four museums"))
+        #expect(response.meta.radiusMeters == 2000)
+        #expect(response.meta.candidatesChecked == 38)
+        #expect(response.meta.providers == SearchProviders(llm: "gemini", places: "google"))
+
+        let venue = try #require(response.venues.first)
+        #expect(venue.id == "ChIJ…")
+        #expect(venue.kind == "Art museum")
+        #expect(venue.location == Coordinate(lat: 38.7139, lng: -9.1334))
+        #expect(venue.distanceMeters == 450)
+        #expect(venue.walkMinutes == 6)
+        #expect(venue.rating == 4.6)
+        #expect(venue.ratingCount == 1832)
+        #expect(venue.priceLevel == 2)
+        #expect(venue.websiteUrl == nil)
+        #expect(venue.hours.status == .open)
+        #expect(venue.hours.statusText == "Open until 18:00")
+        #expect(venue.hours.alwaysOpen == false)
+        #expect(venue.hours.today == [HoursWindow(open: "10:00", close: "18:00")])
+    }
+
+    @Test func nullableVenueFieldsMayBeAbsentOrNull() throws {
+        let body = """
+        {"id":"x","name":"N","kind":"K","blurb":"B","location":{"lat":1,"lng":2},"address":null,
+         "distanceMeters":120.5,"walkMinutes":2,"rating":null,"ratingCount":null,"priceLevel":null,
+         "hours":{"status":"unknown","statusText":"","alwaysOpen":false,"today":[]},
+         "googleMapsUrl":"https://maps.google.com"}
+        """
+        let venue = try APIClient.decode(Venue.self, from: Data(body.utf8))
+        #expect(venue.address == nil)
+        #expect(venue.rating == nil)
+        #expect(venue.ratingCount == nil)
+        #expect(venue.priceLevel == nil)
+        #expect(venue.websiteUrl == nil)
+        #expect(venue.distanceMeters == 120.5)
+        #expect(venue.hours.status == .unknown)
+    }
+
+    @Test(arguments: [
+        ("open", HoursStatus.open), ("closing_soon", .closingSoon), ("closed", .closed),
+        ("unknown", .unknown), ("some_future_status", .unknown),
+    ])
+    func hoursStatusDecoding(raw: String, expected: HoursStatus) throws {
+        let status = try JSONDecoder().decode([HoursStatus].self, from: Data(#"["\#(raw)"]"#.utf8))
+        #expect(status == [expected])
+    }
+
+    @Test func hoursStatusEncodesSnakeCase() throws {
+        let data = try JSONEncoder().encode([HoursStatus.closingSoon])
+        #expect(String(decoding: data, as: UTF8.self) == #"["closing_soon"]"#)
+    }
+
+    @Test func venueSearchRequestEncodesTheContractShape() throws {
+        let request = VenueSearchRequest(
+            location: SearchLocation(lat: 38.7118, lng: -9.13, label: "Alfama · Lisbon"),
+            localTime: "2026-09-20T14:20",
+            radius: Radius(value: 2, unit: .km),
+            query: "Show me museums",
+            limit: 8
+        )
+        let object = try json(request)
+        let location = try #require(object["location"] as? [String: Any])
+        let radius = try #require(object["radius"] as? [String: Any])
+
+        #expect(Set(object.keys) == ["location", "localTime", "radius", "query", "limit"])
+        #expect(location["lat"] as? Double == 38.7118)
+        #expect(location["lng"] as? Double == -9.13)
+        #expect(location["label"] as? String == "Alfama · Lisbon")
+        #expect(object["localTime"] as? String == "2026-09-20T14:20")
+        #expect(radius["value"] as? Double == 2)
+        #expect(radius["unit"] as? String == "km")
+        #expect(object["query"] as? String == "Show me museums")
+        #expect(object["limit"] as? Int == 8)
+    }
+
+    @Test func optionalRequestFieldsAreOmitted() throws {
+        let request = VenueSearchRequest(
+            location: SearchLocation(lat: 1, lng: 2), localTime: "2026-01-01T00:00",
+            radius: Radius(value: 1, unit: .mi), query: "q"
+        )
+        let object = try json(request)
+        #expect(object["limit"] == nil)
+        #expect((object["location"] as? [String: Any])?["label"] == nil)
+        #expect((object["radius"] as? [String: Any])?["unit"] as? String == "mi")
+    }
+
+    @Test func sessionRequestAndResponse() throws {
+        #expect(try json(SessionRequest())["client"] as? String == "ios")
+
+        let plain = try APIClient.decode(Session.self, from: Data(#"{"token":"eyJ","tokenType":"Bearer","expiresAt":"2026-09-20T15:20:00Z"}"#.utf8))
+        #expect(plain.token == "eyJ")
+        #expect(plain.tokenType == "Bearer")
+        #expect(plain.expiresAt == Date(timeIntervalSince1970: 1_789_917_600))
+
+        let fractional = try APIClient.decode(Session.self, from: Data(#"{"token":"t","tokenType":"Bearer","expiresAt":"2026-09-20T15:20:00.000000Z"}"#.utf8))
+        #expect(fractional.expiresAt == plain.expiresAt)
+    }
+
+    @Test func malformedDateIsADecodingError() {
+        #expect(throws: APIError.self) {
+            try APIClient.decode(Session.self, from: Data(#"{"token":"t","tokenType":"Bearer","expiresAt":"tomorrow"}"#.utf8))
+        }
+    }
+
+    @Test func locationResponses() throws {
+        let search = try APIClient.decode(LocationSearchResponse.self, from: Data(#"{"results":[{"label":"Alfama · Lisbon","lat":38.7118,"lng":-9.13}]}"#.utf8))
+        #expect(search.results == [Fixtures.lisbon])
+        #expect(search.results[0].coordinate == Coordinate(lat: 38.7118, lng: -9.13))
+
+        let reverse = try APIClient.decode(ReverseGeocodeResponse.self, from: Data(#"{"location":{"label":"38.7118, -9.1300","lat":38.7118,"lng":-9.13}}"#.utf8))
+        #expect(reverse.location.label == "38.7118, -9.1300")
+    }
+
+    @Test func locationsCarryANullableCity() throws {
+        let search = try APIClient.decode(LocationSearchResponse.self, from: Data(#"{"results":[{"label":"Alfama · Lisbon","city":"Lisbon","lat":38.7118,"lng":-9.13}]}"#.utf8))
+        #expect(search.results.first?.city == "Lisbon")
+
+        let unnamed = try APIClient.decode(ReverseGeocodeResponse.self, from: Data(#"{"location":{"label":"42.2076, -83.3608","city":null,"lat":42.2076,"lng":-83.3608}}"#.utf8))
+        #expect(unnamed.location.city == nil)
+
+        // Older payloads without the key still decode.
+        let legacy = try APIClient.decode(LocationResult.self, from: Data(#"{"label":"Porto","lat":41.15,"lng":-8.61}"#.utf8))
+        #expect(legacy.city == nil)
+    }
+
+    @Test func contextResponseWithAndWithoutValues() throws {
+        let full = try APIClient.decode(ContextResponse.self, from: Data("""
+        {"weather":{"temperatureC":22.0,"temperatureF":71.6,"condition":"Clear"},
+         "daylight":{"sunrise":"07:21","sunset":"19:48","remainingMinutes":328},"timeZone":"Europe/Lisbon"}
+        """.utf8))
+        #expect(full.weather == Weather(temperatureC: 22, temperatureF: 71.6, condition: "Clear"))
+        #expect(full.daylight == Daylight(sunrise: "07:21", sunset: "19:48", remainingMinutes: 328))
+        #expect(full.timeZone == "Europe/Lisbon")
+
+        let empty = try APIClient.decode(ContextResponse.self, from: Data(#"{"weather":null,"daylight":null,"timeZone":null}"#.utf8))
+        #expect(empty == ContextResponse())
+    }
+
+    @Test func contextRequestShape() throws {
+        let object = try json(ContextRequest(location: Coordinate(lat: 1.5, lng: -2.5), localTime: "2026-09-20T14:20"))
+        #expect((object["location"] as? [String: Any])?["lat"] as? Double == 1.5)
+        #expect((object["location"] as? [String: Any])?["lng"] as? Double == -2.5)
+        #expect(object["localTime"] as? String == "2026-09-20T14:20")
+    }
+
+    @Test func errorEnvelope() throws {
+        let envelope = try JSONDecoder().decode(ErrorEnvelope.self, from: Data("""
+        {"error":{"code":"validation_failed","message":"The given data was invalid.","details":{"radius.value":["Too big"]}}}
+        """.utf8))
+        #expect(envelope.error.code == "validation_failed")
+        #expect(envelope.error.details == ["radius.value": ["Too big"]])
+
+        let bare = try JSONDecoder().decode(ErrorEnvelope.self, from: Data(#"{"error":{"code":"not_found","message":"Nope"}}"#.utf8))
+        #expect(bare.error.details == nil)
+    }
+}

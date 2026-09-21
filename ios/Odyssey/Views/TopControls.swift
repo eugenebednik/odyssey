@@ -1,0 +1,149 @@
+import OdysseyKit
+import SwiftUI
+
+/// Under the status bar: the centred location pill (+ the time pill beside it), the prompt
+/// field with its 40px arrow button, and the idle-state suggestion chips.
+struct TopControls: View {
+    @Bindable var model: PlannerModel
+    let onChangeTime: () -> Void
+
+    var body: some View {
+        VStack(spacing: 10) {
+            // Units sit in the pill row when the row fits the width (short place names on a
+            // 390pt device); otherwise the sheet's header row carries them.
+            ViewThatFits(in: .horizontal) {
+                pillRow(withUnits: true).preference(key: UnitsInTopRowKey.self, value: true)
+                pillRow(withUnits: false).preference(key: UnitsInTopRowKey.self, value: false)
+            }
+            .frame(maxWidth: .infinity)
+
+            ZStack(alignment: .trailing) {
+                OdyTextField(
+                    placeholder: "What do you feel like?", text: $model.prompt,
+                    trailingInset: 56, fill: Theme.glassTint.opacity(0.85)
+                ) { submit() }
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: Theme.Radius.input, style: .continuous))
+
+                Button(action: submit) {
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: 15, weight: .medium))
+                        .frame(width: 40, height: 40)
+                }
+                .buttonStyle(GlowButtonStyle(cornerRadius: 11, horizontalPadding: 0, verticalPadding: 0))
+                .frame(width: Theme.hitTarget, height: Theme.hitTarget)
+                .padding(.trailing, 4)
+                .accessibilityLabel("Plan")
+            }
+
+            if model.isIdle {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 6) {
+                        ForEach(Array(PlannerModel.quickPrompts.enumerated()), id: \.offset) { _, quick in
+                            ChipButton(title: quick.chip, solid: true) {
+                                Task { await model.runQuick(quick.prompt) }
+                            }
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+                .padding(.vertical, -7) // chips keep a 44pt hit area without adding visual height
+                .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, 16)
+        .animation(.easeOut(duration: 0.2), value: model.isIdle)
+    }
+
+    private func pillRow(withUnits: Bool) -> some View {
+        HStack(spacing: 8) {
+            LocationPill(location: model.location) { model.changeLocation() }
+            TimePill(time: model.planningTime, deviceTime: model.deviceTime, source: model.timeSource, action: onChangeTime)
+                .layoutPriority(1)
+            if withUnits {
+                UnitControl(model: model, solid: true).layoutPriority(1)
+            }
+        }
+    }
+
+    private func submit() {
+        Task { await model.submit() }
+    }
+}
+
+// MARK: - Pills
+
+/// The location changer, present in every post-gate state. Tapping returns to the gate —
+/// a detected location is never assumed correct.
+private struct LocationPill: View {
+    let location: PlannerLocation?
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Circle().fill(Theme.accent).frame(width: 7, height: 7).shadow(color: Theme.accent, radius: 5)
+                if let location, location.isCoordinateOnly {
+                    // No place name: labelled coordinates, in mono.
+                    Text(location.pillText)
+                        .odyMono(Theme.text, size: 10.5, tracking: 0.6, uppercase: false)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                } else {
+                    Text(location?.pillText ?? "")
+                        .odyFont(12.5, .medium)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Text(location?.source.tag ?? "")
+                    .odyMono(location?.source == .manual ? Theme.warning : Theme.accent)
+                    .lineLimit(1)
+                    .fixedSize()
+                Text("✎").odyFont(11).foregroundStyle(Theme.textTertiary)
+            }
+            .padding(.leading, 10)
+            .padding(.trailing, 12)
+            .frame(minHeight: 36)
+            .glass(Capsule())
+            .frame(minHeight: Theme.hitTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Location: \(location?.pillText ?? "unknown"), \(location?.source.tag ?? "")")
+        .accessibilityHint("Change location")
+    }
+}
+
+/// The time setter's entry point — same glass pill language as the location pill.
+private struct TimePill: View {
+    let time: WallClock
+    let deviceTime: WallClock
+    let source: TimeSource
+    let action: () -> Void
+
+    private var text: String {
+        time.dateKey == deviceTime.dateKey ? time.clockText : "\(TimeSetterView.shortDate(time)) · \(time.clockText)"
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Text(text)
+                    .odyMono(source == .manual ? Theme.warning : Theme.accent, size: 11, tracking: 0.6, uppercase: false)
+                    .fixedSize()
+                Text(source.tag)
+                    .odyMono(source == .manual ? Theme.warning : Theme.accent)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 36)
+            .glass(Capsule())
+            .frame(minHeight: Theme.hitTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Planning time \(text), \(source == .manual ? "set by you" : "from your device")")
+        .accessibilityHint("Change time")
+    }
+}

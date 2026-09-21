@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Odyssey">
+  <!-- Vector master of the app icon: accent ring + dot on the Nocturne canvas, radar sweep and a
+       venue on the ranging ring. Reusable as the web favicon (rounded corners for browsers). -->
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="50%" r="75%">
+      <stop offset="0" stop-color="#1b1f3c"/><stop offset=".55" stop-color="#12141f"/><stop offset="1" stop-color="#0a0b14"/>
+    </radialGradient>
+    <radialGradient id="dot" cx="45%" cy="42%" r="60%">
+      <stop offset="0" stop-color="#b5abfc"/><stop offset="1" stop-color="#9184d9"/>
+    </radialGradient>
+    <linearGradient id="sweep" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#9184d9" stop-opacity=".38"/><stop offset="1" stop-color="#9184d9" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2.2"/></filter>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
+  <path d="M32 32 L21.6 6.5 A27.5 27.5 0 0 1 56.5 19.5 Z" fill="url(#sweep)"/>
+  <circle cx="32" cy="32" r="27.5" fill="none" stroke="#9184d9" stroke-opacity=".3" stroke-width=".5"/>
+  <path d="M32 32 L50.2 12" stroke="#9184d9" stroke-opacity=".8" stroke-width="1" stroke-dasharray="2 2.4" stroke-linecap="round"/>
+  <circle cx="50.2" cy="12" r="2.2" fill="#d2cefd"/>
+  <circle cx="32" cy="32" r="15.4" fill="#12141f"/>
+  <circle cx="32" cy="32" r="13.1" fill="none" stroke="#9184d9" stroke-width="2.6" filter="url(#glow)" opacity=".8"/>
+  <circle cx="32" cy="32" r="13.1" fill="none" stroke="#9184d9" stroke-width="2.6"/>
+  <circle cx="32" cy="32" r="5.6" fill="url(#dot)"/>
+</svg>

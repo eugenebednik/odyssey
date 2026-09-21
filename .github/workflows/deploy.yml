@@ -1,0 +1,64 @@
+name: Deploy
+
+# Called by release.yml after images are published, or run by hand to roll
+# forward/back to any released version. The hosting target is not chosen yet,
+# so the last step is the single place to fill in (see the AWS sketch below).
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      environment:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Released version to deploy (e.g. 1.4.2)
+        required: true
+        type: string
+      environment:
+        description: Target environment
+        required: true
+        default: production
+        type: choice
+        options: [production, staging]
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # OIDC to the cloud provider — no long-lived keys in secrets
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    # Protect this environment in repo settings to require approval if wanted.
+    environment: ${{ inputs.environment }}
+    env:
+      REGISTRY: ghcr.io/${{ github.repository }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Verify the images for this version exist
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          for image in api nginx web; do
+            docker manifest inspect "$REGISTRY/$image:$VERSION" > /dev/null
+            echo "found $REGISTRY/$image:$VERSION"
+          done
+
+      - name: Roll out
+        run: |
+          echo "::notice::Deploy target not configured yet — images for $VERSION are published and verified."
+          # AWS (ECS Fargate + ElastiCache) sketch:
+          #   - uses: aws-actions/configure-aws-credentials@v4
+          #     with: { role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}, aws-region: ${{ vars.AWS_REGION }} }
+          #   - render the task definitions with $REGISTRY/{api,nginx,web}:$VERSION
+          #     (api + nginx share one task; set PHP_FPM_UPSTREAM=127.0.0.1:9000,
+          #      CACHE_STORE=redis, REDIS_URL=tls://<elasticache-endpoint>:6379,
+          #      TRUSTED_PROXIES=<ALB subnets>, secrets from SSM/Secrets Manager)
+          #   - uses: aws-actions/amazon-ecs-deploy-task-definition@v2  (wait-for-service-stability: true)
+          #   - smoke test: curl --fail https://api.<domain>/healthz

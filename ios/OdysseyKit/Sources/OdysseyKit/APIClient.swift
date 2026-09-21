@@ -1,0 +1,264 @@
+import Foundation
+
+// MARK: - Errors
+
+public enum APIError: Error, Equatable, Sendable {
+    case unauthenticated(message: String)
+    case tokenExpired(message: String)
+    case validation(message: String, details: [String: [String]])
+    case notFound(code: String, message: String)
+    case rateLimited(retryAfter: TimeInterval?, message: String)
+    case upstream(message: String)
+    case server(status: Int, code: String, message: String)
+    case transport(message: String)
+    case decoding(message: String)
+
+    /// Short copy that is safe to show in the UI.
+    public var userMessage: String {
+        switch self {
+        case .unauthenticated, .tokenExpired:
+            return "Your session expired. Please try again."
+        case .validation(let message, let details):
+            return details.values.first?.first ?? message
+        case .notFound(let code, let message):
+            return code == "location_not_found" ? "I couldn’t find that place. Try a city or neighbourhood." : message
+        case .rateLimited(let retryAfter, _):
+            if let retryAfter, retryAfter > 0 { return "Too many requests — try again in \(Int(retryAfter.rounded(.up)))s." }
+            return "Too many requests — try again in a moment."
+        case .upstream:
+            return "The venue service is unavailable right now. Try again shortly."
+        case .server:
+            return "Something went wrong on our side. Try again."
+        case .transport:
+            return "Can’t reach Odyssey. Check your connection."
+        case .decoding:
+            return "Odyssey sent something I couldn’t read."
+        }
+    }
+}
+
+// MARK: - Transport
+
+/// The seam tests use to replace the network.
+public protocol HTTPTransport: Sendable {
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
+}
+
+public struct URLSessionTransport: HTTPTransport {
+    private let session: URLSession
+
+    /// Ephemeral by default: no cookies, no disk cache — the app keeps no user data.
+    public init(session: URLSession? = nil) {
+        if let session {
+            self.session = session
+        } else {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.timeoutIntervalForRequest = 30
+            configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+            self.session = URLSession(configuration: configuration)
+        }
+    }
+
+    public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        return (data, http)
+    }
+}
+
+// MARK: - API surface
+
+/// What the planner needs from the backend; `APIClient` in production, fakes in tests.
+public protocol OdysseyAPI: Sendable {
+    func searchLocations(query: String) async throws -> [LocationResult]
+    func reverseGeocode(_ coordinate: Coordinate) async throws -> LocationResult
+    func context(location: Coordinate, localTime: String) async throws -> ContextResponse
+    func searchVenues(_ request: VenueSearchRequest) async throws -> VenueSearchResponse
+    func travelTimes(_ request: TravelTimesRequest) async throws -> TravelTimesResponse
+}
+
+// MARK: - Client
+
+public actor APIClient: OdysseyAPI {
+    public static let defaultBaseURL = URL(string: "http://localhost:8080")!
+
+    /// Refresh this long before `expiresAt` so a request never leaves with a dying token.
+    static let expiryLeeway: TimeInterval = 30
+
+    private let baseURL: URL
+    private let transport: HTTPTransport
+    private let now: @Sendable () -> Date
+
+    // The token lives in memory only — never in UserDefaults or the keychain.
+    private var session: Session?
+    private var sessionTask: Task<Session, Error>?
+
+    public init(
+        baseURL: URL = APIClient.defaultBaseURL,
+        transport: HTTPTransport = URLSessionTransport(),
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        self.baseURL = baseURL
+        self.transport = transport
+        self.now = now
+    }
+
+    // MARK: Endpoints
+
+    public func health() async throws -> Bool {
+        struct Health: Decodable { let status: String }
+        var request = URLRequest(url: baseURL.appendingPathComponent("healthz"))
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await perform(request)
+        guard (200..<300).contains(response.statusCode) else { throw Self.error(from: data, response: response) }
+        return try Self.decode(Health.self, from: data).status == "ok"
+    }
+
+    public func searchLocations(query: String) async throws -> [LocationResult] {
+        let response: LocationSearchResponse = try await post("v1/locations/search", body: LocationSearchRequest(query: query))
+        return response.results
+    }
+
+    public func reverseGeocode(_ coordinate: Coordinate) async throws -> LocationResult {
+        let response: ReverseGeocodeResponse = try await post("v1/locations/reverse", body: coordinate)
+        return response.location
+    }
+
+    public func context(location: Coordinate, localTime: String) async throws -> ContextResponse {
+        try await post("v1/context", body: ContextRequest(location: location, localTime: localTime))
+    }
+
+    public func searchVenues(_ request: VenueSearchRequest) async throws -> VenueSearchResponse {
+        try await post("v1/venues/search", body: request)
+    }
+
+    public func travelTimes(_ request: TravelTimesRequest) async throws -> TravelTimesResponse {
+        try await post("v1/travel-times", body: request)
+    }
+
+    // MARK: Plumbing
+
+    private func post<Body: Encodable & Sendable, Response: Decodable>(_ path: String, body: Body) async throws -> Response {
+        let payload = try JSONEncoder().encode(body)
+
+        var token = try await validToken()
+        var (data, response) = try await perform(makeRequest(path, payload: payload, token: token))
+
+        // A rejected token is replaced once; a second 401 is surfaced to the caller.
+        if response.statusCode == 401 {
+            session = nil
+            token = try await validToken()
+            (data, response) = try await perform(makeRequest(path, payload: payload, token: token))
+        }
+
+        guard (200..<300).contains(response.statusCode) else {
+            throw Self.error(from: data, response: response)
+        }
+        return try Self.decode(Response.self, from: data)
+    }
+
+    private func validToken() async throws -> String {
+        if let session, session.expiresAt.timeIntervalSince(now()) > Self.expiryLeeway {
+            return session.token
+        }
+        // Concurrent callers share one in-flight session request.
+        if let sessionTask {
+            return try await sessionTask.value.token
+        }
+        let task = Task { try await self.requestSession() }
+        sessionTask = task
+        defer { sessionTask = nil }
+        let fresh = try await task.value
+        session = fresh
+        return fresh.token
+    }
+
+    private func requestSession() async throws -> Session {
+        let payload = try JSONEncoder().encode(SessionRequest(client: .ios))
+        let (data, response) = try await perform(makeRequest("v1/session", payload: payload, token: nil))
+        guard (200..<300).contains(response.statusCode) else {
+            throw Self.error(from: data, response: response)
+        }
+        return try Self.decode(Session.self, from: data)
+    }
+
+    private func makeRequest(_ path: String, payload: Data, token: String?) -> URLRequest {
+        var request = URLRequest(url: baseURL.appendingPathComponent(path))
+        request.httpMethod = "POST"
+        request.httpBody = payload
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let token {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        return request
+    }
+
+    private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        do {
+            return try await transport.send(request)
+        } catch let error as APIError {
+            throw error
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        } catch {
+            throw APIError.transport(message: error.localizedDescription)
+        }
+    }
+
+    // MARK: Decoding
+
+    static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let text = try decoder.singleValueContainer().decode(String.self)
+            guard let date = parseISO8601(text) else {
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Not an ISO 8601 date: \(text)"))
+            }
+            return date
+        }
+        do {
+            return try decoder.decode(type, from: data)
+        } catch {
+            throw APIError.decoding(message: String(describing: error))
+        }
+    }
+
+    /// Accepts both `2026-09-20T15:20:00Z` and the fractional-second form Laravel can emit.
+    static func parseISO8601(_ text: String) -> Date? {
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        if let date = plain.date(from: text) { return date }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fractional.date(from: text)
+    }
+
+    static func error(from data: Data, response: HTTPURLResponse) -> APIError {
+        let status = response.statusCode
+        let envelope = try? JSONDecoder().decode(ErrorEnvelope.self, from: data)
+        let code = envelope?.error.code ?? ""
+        let message = envelope?.error.message ?? HTTPURLResponse.localizedString(forStatusCode: status)
+
+        switch status {
+        case 401:
+            return code == "token_expired" ? .tokenExpired(message: message) : .unauthenticated(message: message)
+        case 404:
+            return .notFound(code: code.isEmpty ? "not_found" : code, message: message)
+        case 422:
+            return .validation(message: message, details: envelope?.error.details ?? [:])
+        case 429:
+            let retryAfter = response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
+            return .rateLimited(retryAfter: retryAfter, message: message)
+        case 502, 503, 504:
+            return .upstream(message: message)
+        default:
+            return .server(status: status, code: code.isEmpty ? "server_error" : code, message: message)
+        }
+    }
+}

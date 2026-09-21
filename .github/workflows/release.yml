@@ -1,0 +1,101 @@
+name: Release
+
+# Every merge to main: CI → version tag → GitHub release → container images → deploy.
+#
+# The version bump follows Conventional Commits in the merged commits:
+#   fix: …      → patch      feat: …  → minor      feat!: … / "BREAKING CHANGE:" → major
+# Anything else (docs, chore, …) still ships as a patch so main is always released.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "design/**"
+      - "docs/**"
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  tag:
+    name: Tag + GitHub release
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.new_version }}
+      tag: ${{ steps.version.outputs.new_tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Work out the next version and push the tag
+        id: version
+        uses: mathieudutour/github-tag-action@v6.2
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          default_bump: patch
+          tag_prefix: v
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "${{ steps.version.outputs.new_tag }}" --title "${{ steps.version.outputs.new_tag }}" --generate-notes
+
+  images:
+    name: Publish images to GHCR
+    needs: tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - { name: api, context: ./api, target: runtime }
+          - { name: nginx, context: ./api, target: nginx }
+          - { name: web, context: ./web, target: "" }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.tag.outputs.tag }}
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          target: ${{ matrix.target }}
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}/${{ matrix.name }}:${{ needs.tag.outputs.version }}
+            ghcr.io/${{ github.repository }}/${{ matrix.name }}:latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.tag.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+  deploy:
+    name: Deploy
+    needs: [tag, images]
+    # Flip on with a repository variable once hosting exists: DEPLOY_ENABLED=true
+    if: vars.DEPLOY_ENABLED == 'true'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      version: ${{ needs.tag.outputs.version }}
+      environment: production
+    secrets: inherit

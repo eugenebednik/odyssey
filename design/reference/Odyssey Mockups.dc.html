@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet data-dc-atomics><meta name="design_doc_mode" content="canvas"><link rel="stylesheet" href="_ds/nocturne-ce0bde76-3b7f-4200-8033-8c953d9f755d/styles.css"><script src="_ds/nocturne-ce0bde76-3b7f-4200-8033-8c953d9f755d/_ds_bundle.js"></script><style>@keyframes odySweep{to{transform:rotate(360deg)}}@keyframes odyRing{0%{translate:-50% -50% scale(.2);opacity:.8}100%{translate:-50% -50% scale(1);opacity:0}}@keyframes odyDash{to{stroke-dashoffset:-24}}@keyframes odyUp{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}@keyframes odyShimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}.ody-map2{position:absolute;inset:0;background-color:#12141f;background-image:radial-gradient(ellipse 55% 45% at 50% 55%,rgba(38,42,96,.55),transparent 70%),linear-gradient(rgba(145,132,217,.07) 1px,transparent 1px),linear-gradient(90deg,rgba(145,132,217,.07) 1px,transparent 1px),linear-gradient(rgba(233,233,237,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(233,233,237,.035) 1px,transparent 1px);background-size:100% 100%,120px 120px,120px 120px,24px 24px,24px 24px}.ody-map2::before{content:"";position:absolute;inset:0;background:radial-gradient(ellipse 70% 60% at 50% 50%,transparent 40%,rgba(15,16,25,.85) 100%);pointer-events:none}.ody-map2::after{content:"GOOGLE MAPS · DARK STYLE · LIVE GPS";position:absolute;left:14px;bottom:12px;font:10px ui-monospace,Menlo,monospace;color:#595d6c;letter-spacing:.12em}.ody-sweep{position:absolute;width:520px;height:520px;border-radius:50%;translate:-50% -50%;background:conic-gradient(from 0deg,rgba(145,132,217,.22),transparent 28%);mask:radial-gradient(circle,transparent 4%,#000 5%,#000 60%,transparent 100%);-webkit-mask:radial-gradient(circle,transparent 4%,#000 5%,#000 60%,transparent 100%);pointer-events:none}.ody-sweep>div{position:absolute;inset:0;border-radius:50%;background:inherit;animation:odySweep 6s linear infinite}.ody-ring{position:absolute;width:260px;height:260px;border-radius:50%;border:1px solid #9184d9;animation:odyRing 3.4s ease-out infinite;pointer-events:none}.ody-glass{background:rgba(22,24,38,.72);backdrop-filter:blur(14px) saturate(1.2);-webkit-backdrop-filter:blur(14px);box-shadow:0 0 0 1px rgba(233,233,237,.10),0 16px 40px rgba(0,0,0,.6),inset 0 1px 0 rgba(233,233,237,.06)}.ody-hair{height:1px;background:linear-gradient(to right,transparent,#9184d9 30%,#9184d9 70%,transparent)}.ody-step{display:flex;align-items:center;gap:10px;font-size:12.5px;color:#b2b6ca;animation:odyUp .3s ease-out both}.ody-mono{font:10px ui-monospace,Menlo,monospace;letter-spacing:.12em;text-transform:uppercase;color:#75798c}.ody-fx{animation:odyUp .35s ease-out both}.ody-chip2{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:6px 12px;border-radius:999px;border:1px solid rgba(145,132,217,.35);color:#d2cefd;cursor:pointer;background:rgba(145,132,217,.06);font-family:inherit;transition:all .15s}.ody-chip2:hover{background:rgba(145,132,217,.16);border-color:#9184d9;box-shadow:0 0 16px rgba(145,132,217,.25)}.ody-in{width:100%;min-height:52px;padding:14px 110px 14px 18px;font:inherit;font-size:15px;color:#e9e9ed;caret-color:#9184d9;background:rgba(35,37,50,.7);border:1px solid rgba(145,132,217,.28);border-radius:14px;box-shadow:0 0 0 1px transparent,0 0 30px rgba(145,132,217,.08),inset 0 1px 0 rgba(233,233,237,.05);transition:border-color .15s,box-shadow .15s}.ody-in:focus{border-color:#9184d9;box-shadow:0 0 0 1px #9184d9,0 0 40px rgba(145,132,217,.25);outline:none}.ody-in::placeholder{color:#75798c}.ody-glowbtn{display:inline-flex;align-items:center;justify-content:center;gap:6px;font-family:inherit;font-weight:500;font-size:14px;color:#9184d9;background:rgba(145,132,217,.08);border:1px solid #9184d9;border-radius:10px;padding:8px 16px;cursor:pointer;box-shadow:0 0 18px rgba(145,132,217,.28),inset 0 0 12px rgba(145,132,217,.08);transition:all .15s}.ody-glowbtn:hover{background:rgba(145,132,217,.18);box-shadow:0 0 28px rgba(145,132,217,.45)}.ody-glowbtn:active{background:rgba(145,132,217,.28)}.ody-route{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}.ody-route line{stroke:#9184d9;stroke-width:1.5;stroke-dasharray:6 6;animation:odyDash 1s linear infinite;filter:drop-shadow(0 0 4px rgba(145,132,217,.8))}body{margin:0;background:#0f1019;color:#e9e9ed;font-family:"Inter",system-ui,sans-serif}a{color:#9184d9}a:hover{color:#b5abfc}.dv-turn{padding:40px 44px 32px;scroll-margin-top:16px}.dv-thd{display:flex;align-items:baseline;gap:10px;margin:0 0 20px}.dv-tid{font:600 10px ui-monospace,Menlo,monospace;padding:3px 7px;background:#e9e9ed;color:#161826;border-radius:4px;text-decoration:none}.dv-tname{font:500 13px/1.2 Inter,system-ui,sans-serif;color:#e9e9ed}.dv-opts{display:flex;flex-wrap:wrap;gap:36px;align-items:flex-start}.dv-opt{flex:none;display:flex;flex-direction:column;gap:9px;scroll-margin-top:16px}.dv-oid{font:600 10.5px ui-monospace,Menlo,monospace;padding:3px 7px;background:#292b31;color:#e9e9ed;border-radius:5px;text-decoration:none}.dv-olabel{display:flex;align-items:baseline;gap:8px;font:400 11px/1.3 Inter,system-ui,sans-serif;color:#9397ab}.dv-card{max-width:100%;background:#161826;border-radius:12px;box-shadow:0 0 0 1px #3f424d,0 16px 40px rgba(0,0,0,.65);overflow:hidden;position:relative}.dv-opt:target .dv-oid{background:#9184d9;color:#161826}.dv-next{margin:22px 0 0;font:12px/1.5 Inter,system-ui,sans-serif;color:#9397ab}.dv-note{max-width:760px;font:13px/1.55 Inter,system-ui,sans-serif;color:#b2b6ca;margin:0 0 24px}.dv-note b{color:#e9e9ed;font-weight:500}.ody-map{position:absolute;inset:0;background-color:#1a1c2a;background-image:linear-gradient(rgba(233,233,237,.045) 1px,transparent 1px),linear-gradient(90deg,rgba(233,233,237,.045) 1px,transparent 1px),linear-gradient(rgba(233,233,237,.09) 2px,transparent 2px),linear-gradient(90deg,rgba(233,233,237,.09) 2px,transparent 2px),radial-gradient(ellipse 30% 22% at 68% 30%,rgba(145,132,217,.10),transparent 70%),radial-gradient(ellipse 40% 18% at 20% 78%,rgba(120,150,200,.10),transparent 70%);background-size:28px 28px,28px 28px,140px 140px,140px 140px,100% 100%,100% 100%}.ody-map::after{content:"google map · styled dark · centered on user";position:absolute;left:12px;bottom:10px;font:10px ui-monospace,Menlo,monospace;color:#75798c;letter-spacing:.02em}.ody-pin{position:absolute;transform:translate(-50%,-100%);display:flex;flex-direction:column;align-items:center;cursor:pointer;transition:transform .15s}.ody-pin:hover{transform:translate(-50%,-100%) scale(1.08)}@keyframes odyPulse{0%{transform:scale(1);opacity:.7}100%{transform:scale(3);opacity:0}}.ody-me{position:absolute;width:12px;height:12px;border-radius:50%;background:#e9e9ed;box-shadow:0 0 0 3px #161826;translate:-50% -50%}.ody-me::before{content:"";position:absolute;inset:0;border-radius:50%;background:#9184d9;animation:odyPulse 2.2s ease-out infinite}.ody-row{display:flex;gap:12px;padding:10px 12px;border-radius:8px;cursor:pointer;transition:background .12s}.ody-row:hover{background:rgba(233,233,237,.05)}.ody-chip{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:5px 11px;border-radius:999px;border:1px solid rgba(233,233,237,.16);color:#cfd3e5;cursor:pointer;background:transparent;font-family:inherit}.ody-chip:hover{background:rgba(145,132,217,.12);border-color:#9184d9;color:#e9e9ed}.ody-scroll{overflow-y:auto;scrollbar-width:thin;scrollbar-color:#3f424d transparent}@keyframes odyDots{0%,80%,100%{opacity:.2}40%{opacity:1}}.ody-dot{width:5px;height:5px;border-radius:50%;background:#9184d9;animation:odyDots 1.2s infinite}.ody-dot:nth-child(2){animation-delay:.2s}.ody-dot:nth-child(3){animation-delay:.4s}</style></helmet>
+<section class="dv-turn" id="t2">
+<div class="dv-thd"><a class="dv-tid" href="#t2">2</a><span class="dv-tname">Flashier, futuristic, professional — evolving <a class="dv-oid" href="#1a">1a</a> and <a class="dv-oid" href="#1b">1b</a>; <a class="dv-oid" href="#1c">1c</a> retired</span></div>
+<p class="dv-note"><b>Flow.</b> Step 1 — no device location: the map stays dimmed and Odyssey asks where you are (use device, or type a place). Step 2 — the prompt. Step 3 — the agent shows its reasoning while it works. Step 4 — results, with an animated route to the selected venue. The current location is a <b>centered pill</b> (desktop top-center, mobile under the status bar), tagged "device" or "set by you", and tapping it reopens the gate — detected location is never assumed correct. <b>Look.</b> Glass panels over a deeper map with an indigo bloom, radar sweep and ranging rings from your position, glowing pins and hairline accents. Chroma stays in lines and light — still Nocturne.</p>
+<div class="dv-opts">
+
+<div class="dv-opt" id="2a"><div class="dv-olabel"><a class="dv-oid" href="#2a">2a</a>Desktop · floating glass console over a full-bleed map</div>
+<div class="dv-card" style="width:1180px;height:720px;background:#12141f">
+  <div class="ody-map2" style="transition:filter .6s;filter:{{ d.mapFilter }}"></div>
+  <sc-if value="{{ d.hasLoc }}" hint-placeholder-val="{{ true }}">
+    <div class="ody-sweep" style="left:56%;top:54%"><div></div></div>
+    <div class="ody-ring" style="left:56%;top:54%"></div>
+    <div class="ody-ring" style="left:56%;top:54%;animation-delay:1.7s"></div>
+    <div class="ody-me" style="left:56%;top:54%;box-shadow:0 0 0 3px #12141f,0 0 18px #9184d9"></div>
+  </sc-if>
+  <sc-if value="{{ d.hasSel }}" hint-placeholder-val="{{ false }}">
+    <svg class="ody-route" viewBox="0 0 100 100" preserveAspectRatio="none"><line x1="56" y1="54" x2="{{ d.sel.x }}" y2="{{ d.sel.y }}" vector-effect="non-scaling-stroke"></line></svg>
+  </sc-if>
+  <sc-for list="{{ d.venues }}" as="v" hint-placeholder-count="0">
+    <div class="ody-pin ody-fx" onClick="{{ v.select }}" style="left:{{ v.x }}%;top:{{ v.y }}%;animation-delay:{{ v.delay }}">
+      <div style="padding:6px 10px;border-radius:9px;font-size:12px;font-weight:500;white-space:nowrap;background:{{ v.pinBg }};color:{{ v.pinFg }};box-shadow:{{ v.pinShadow }};display:flex;gap:8px;align-items:center"><span style="font:10px ui-monospace,Menlo,monospace;opacity:.7">{{ v.n2 }}</span>{{ v.name }}<span style="width:5px;height:5px;border-radius:50%;background:{{ v.dotColor }};box-shadow:0 0 6px {{ v.dotColor }}"></span></div>
+      <div style="width:1px;height:14px;background:linear-gradient({{ v.pinBg }},transparent)"></div>
+    </div>
+  </sc-for>
+
+  <sc-if value="{{ d.needsLoc }}" hint-placeholder-val="{{ true }}">
+    <div class="ody-glass ody-fx" style="position:absolute;left:50%;top:50%;translate:-50% -50%;width:520px;border-radius:20px;padding:28px 30px 26px;overflow:hidden">
+      <div class="ody-hair" style="position:absolute;left:0;right:0;top:0"></div>
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:22px"><div style="width:24px;height:24px;border-radius:50%;border:1.5px solid #9184d9;position:relative;box-shadow:0 0 14px rgba(145,132,217,.5)"><div style="position:absolute;inset:7px;border-radius:50%;background:#9184d9"></div></div><span style="font-weight:500;font-size:17px">Odyssey</span><span class="ody-mono" style="margin-left:auto;color:#e4c78a">● Location unavailable</span></div>
+      <div style="font-weight:500;font-size:26px;letter-spacing:-.02em;line-height:1.15">Where are you right now?</div>
+      <p style="font-size:14px;color:#9397ab;margin:8px 0 20px;line-height:1.5">Your device didn’t share a location. Tell me where you are and I’ll plan around what’s open there today. You can change it any time — device and VPN locations are often wrong.</p>
+      <div style="position:relative">
+        <input class="ody-in" value="{{ d.locText }}" onChange="{{ d.onLocText }}" onKeyDown="{{ d.onLocKey }}" placeholder="City, neighbourhood or address" style="padding-right:92px"></input>
+        <button class="ody-glowbtn" onClick="{{ d.submitLoc }}" style="position:absolute;right:7px;top:7px;padding:8px 14px">Set →</button>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:12px">
+        <button class="ody-chip2" onClick="{{ d.pickLoc1 }}">Lisbon · Alfama</button>
+        <button class="ody-chip2" onClick="{{ d.pickLoc2 }}">Porto · Ribeira</button>
+        <button class="ody-chip2" onClick="{{ d.pickLoc3 }}">Barcelona · Gràcia</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:12px;margin:22px 0 14px"><span style="flex:1;height:1px;background:linear-gradient(to right,transparent,rgba(233,233,237,.16))"></span><span class="ody-mono">or</span><span style="flex:1;height:1px;background:linear-gradient(to left,transparent,rgba(233,233,237,.16))"></span></div>
+      <button class="btn btn-secondary btn-block" onClick="{{ d.useDevice }}" style="min-height:44px;margin:0;border-radius:12px">Try my device location again</button>
+      <div class="ody-mono" style="text-align:center;margin-top:12px;letter-spacing:.06em;text-transform:none;font-size:11px">On a VPN? Device location may point elsewhere — set it manually.</div>
+    </div>
+  </sc-if>
+  <sc-if value="{{ d.locating }}" hint-placeholder-val="{{ false }}">
+    <div class="ody-glass ody-fx" style="position:absolute;left:50%;top:50%;translate:-50% -50%;padding:18px 26px;border-radius:14px;display:flex;align-items:center;gap:12px;font-size:14px;color:#cfd3e5"><span class="ody-dot"></span><span class="ody-dot"></span><span class="ody-dot"></span>Acquiring GPS fix…</div>
+  </sc-if>
+
+  <sc-if value="{{ d.hasLoc }}" hint-placeholder-val="{{ false }}">
+  <div class="ody-glass ody-fx" style="position:absolute;left:20px;top:20px;bottom:20px;width:410px;border-radius:18px;display:flex;flex-direction:column;overflow:hidden">
+    <div class="ody-hair" style="opacity:.7"></div>
+    <div style="display:flex;align-items:center;gap:10px;padding:18px 22px 10px">
+      <div style="width:24px;height:24px;border-radius:50%;border:1.5px solid #9184d9;position:relative;box-shadow:0 0 14px rgba(145,132,217,.5)"><div style="position:absolute;inset:7px;border-radius:50%;background:#9184d9"></div></div>
+      <div style="font-weight:500;font-size:17px;letter-spacing:-.01em">Odyssey</div>
+      <div class="ody-mono" style="margin-left:auto;color:#9184d9">{{ d.clock }}</div>
+    </div>
+    <div style="padding:4px 22px 14px">
+      <div style="position:relative">
+        <input class="ody-in" value="{{ d.prompt }}" onChange="{{ d.onPrompt }}" onKeyDown="{{ d.onKey }}" placeholder="What do you feel like today?" style="padding-right:136px"></input>
+        <div style="position:absolute;right:7px;top:7px;display:flex;gap:4px"><button class="btn btn-ghost" onClick="{{ d.reset }}" style="font-size:12px">Clear</button><button class="ody-glowbtn" onClick="{{ d.submit }}" style="padding:8px 14px">Plan →</button></div>
+      </div>
+      <sc-if value="{{ d.idle }}" hint-placeholder-val="{{ true }}">
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:12px">
+          <button class="ody-chip2" onClick="{{ d.q1 }}">I want to bike today</button>
+          <button class="ody-chip2" onClick="{{ d.q2 }}">Show me museums</button>
+          <button class="ody-chip2" onClick="{{ d.q3 }}">I'm here and hungry</button>
+          <button class="ody-chip2" onClick="{{ d.q4 }}">Just exploring</button>
+        </div>
+        <div style="margin-top:20px;display:grid;grid-template-columns:repeat(3,1fr);gap:10px">
+          <div style="padding:12px;border-radius:12px;background:rgba(233,233,237,.03);box-shadow:inset 0 0 0 1px rgba(233,233,237,.08)"><div class="ody-mono">Weather</div><div style="font-size:20px;font-weight:500;margin-top:4px">22°</div><div style="font-size:11px;color:#9397ab">Clear until 21:00</div></div>
+          <div style="padding:12px;border-radius:12px;background:rgba(233,233,237,.03);box-shadow:inset 0 0 0 1px rgba(233,233,237,.08)"><div class="ody-mono">Daylight</div><div style="font-size:20px;font-weight:500;margin-top:4px">5h 28m</div><div style="font-size:11px;color:#9397ab">Sunset 19:48</div></div>
+          <div style="padding:12px;border-radius:12px;background:rgba(233,233,237,.03);box-shadow:inset 0 0 0 1px rgba(233,233,237,.08)"><div class="ody-mono">Radius</div><div style="font-size:20px;font-weight:500;margin-top:4px">20 min</div><div style="font-size:11px;color:#9397ab">on foot · adjustable</div></div>
+        </div>
+      </sc-if>
+    </div>
+    <sc-if value="{{ d.thinking }}" hint-placeholder-val="{{ false }}">
+      <div style="padding:6px 22px;display:flex;flex-direction:column;gap:10px">
+        <sc-for list="{{ d.steps }}" as="s" hint-placeholder-count="2">
+          <div class="ody-step"><span style="width:14px;height:14px;border-radius:50%;flex:none;display:grid;place-items:center;border:1px solid {{ s.ring }};box-shadow:0 0 8px {{ s.glow }}"><span style="width:4px;height:4px;border-radius:50%;background:{{ s.ring }}"></span></span>{{ s.text }}</div>
+        </sc-for>
+        <div style="height:2px;border-radius:1px;background:linear-gradient(90deg,transparent,#9184d9,transparent);background-size:200% 100%;animation:odyShimmer 1.4s linear infinite;margin-top:6px;opacity:.7"></div>
+      </div>
+    </sc-if>
+    <sc-if value="{{ d.hasResults }}" hint-placeholder-val="{{ false }}">
+      <div class="ody-scroll ody-fx" style="flex:1;min-height:0;padding:0 12px 16px">
+        <div style="padding:4px 10px 12px;font-size:13.5px;line-height:1.55;color:#cfd3e5">{{ d.summary }}</div>
+        <div style="display:flex;align-items:center;gap:10px;padding:0 10px 10px"><span class="ody-mono" style="color:#9184d9">{{ d.intentLabel }}</span><span style="flex:1;height:1px;background:linear-gradient(to right,rgba(145,132,217,.5),transparent)"></span><span class="ody-mono">{{ d.count }} results</span></div>
+        <sc-for list="{{ d.venues }}" as="v" hint-placeholder-count="4">
+          <div class="ody-row ody-fx" onClick="{{ v.select }}" style="{{ v.rowStyle2 }};animation-delay:{{ v.delay }};border-radius:12px;padding:12px 12px;margin-bottom:6px">
+            <div style="width:30px;height:30px;border-radius:9px;flex:none;display:grid;place-items:center;font:11px ui-monospace,Menlo,monospace;background:{{ v.numBg }};color:{{ v.numFg }};box-shadow:{{ v.numShadow }}">{{ v.n2 }}</div>
+            <div style="flex:1;min-width:0">
+              <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline"><div style="font-weight:500;font-size:14.5px">{{ v.name }}</div><div class="ody-mono" style="letter-spacing:.04em">{{ v.dist }} · {{ v.walk }}</div></div>
+              <div style="font-size:12px;color:#9397ab;margin-top:2px">{{ v.kind }}</div>
+              <div style="display:flex;align-items:center;gap:8px;margin-top:8px"><div style="flex:1;height:3px;border-radius:2px;background:rgba(233,233,237,.06);position:relative"><div style="position:absolute;top:0;bottom:0;left:{{ v.barL }}%;width:{{ v.barW }}%;background:{{ v.barBg }};border-radius:2px;box-shadow:0 0 6px {{ v.barBg }}"></div><div style="position:absolute;top:-2px;bottom:-2px;left:{{ d.nowX }}%;width:1px;background:#e9e9ed"></div></div><span style="font-size:11px;color:{{ v.statusColor }};white-space:nowrap">{{ v.status }}</span></div>
+            </div>
+          </div>
+        </sc-for>
+        <div style="padding:14px 10px 0;display:flex;gap:8px"><button class="ody-glowbtn" onClick="{{ d.noop }}" style="flex:1">Build my afternoon</button><button class="btn btn-secondary" onClick="{{ d.reset }}">New request</button></div>
+      </div>
+    </sc-if>
+    <div class="ody-hair" style="opacity:.35;margin-top:auto"></div>
+  </div>
+  </sc-if>
+  <sc-if value="{{ d.hasLoc }}" hint-placeholder-val="{{ false }}">
+    <div class="ody-glass ody-fx" onClick="{{ d.changeLoc }}" title="Change location" style="position:absolute;left:50%;top:20px;translate:-50% 0;display:flex;align-items:center;gap:10px;padding:9px 14px 9px 12px;border-radius:999px;cursor:pointer;z-index:3"><span style="width:8px;height:8px;border-radius:50%;background:#9184d9;box-shadow:0 0 10px #9184d9"></span><span style="font-size:13px;font-weight:500">{{ d.locName }}</span><span class="ody-mono" style="color:{{ d.locSrcColor }}">{{ d.locSrc }}</span><span style="font-size:12px;color:#b2b6ca">Change ✎</span></div>
+  </sc-if>
+  <sc-if value="{{ d.hasSel }}" hint-placeholder-val="{{ false }}">
+    <div class="ody-glass ody-fx" style="position:absolute;right:20px;top:20px;width:320px;border-radius:18px;padding:18px 20px;overflow:hidden">
+      <div class="ody-hair" style="position:absolute;left:0;right:0;top:0"></div>
+      <div class="ody-mono" style="color:#9184d9">{{ d.sel.kind }}</div>
+      <div style="font-weight:500;font-size:22px;letter-spacing:-.015em;margin:4px 0 8px">{{ d.sel.name }}</div>
+      <div style="display:flex;align-items:center;gap:6px;font-size:12px;margin-bottom:10px"><span style="width:6px;height:6px;border-radius:50%;background:{{ d.sel.dotColor }};box-shadow:0 0 8px {{ d.sel.dotColor }}"></span><span style="color:{{ d.sel.statusColor }}">{{ d.sel.status }}</span><span style="color:#75798c">· today {{ d.sel.hours }}</span></div>
+      <p style="font-size:13px;color:#b2b6ca;line-height:1.5;margin:0 0 14px">{{ d.sel.blurb }}</p>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:14px">
+        <div style="padding:10px 12px;border-radius:10px;background:rgba(233,233,237,.03);box-shadow:inset 0 0 0 1px rgba(233,233,237,.08)"><div class="ody-mono">Distance</div><div style="font-size:18px;font-weight:500;margin-top:2px">{{ d.sel.dist }}</div></div>
+        <div style="padding:10px 12px;border-radius:10px;background:rgba(233,233,237,.03);box-shadow:inset 0 0 0 1px rgba(233,233,237,.08)"><div class="ody-mono">On foot</div><div style="font-size:18px;font-weight:500;margin-top:2px">{{ d.sel.walk }}</div></div>
+      </div>
+      <div style="display:flex;gap:8px"><button class="ody-glowbtn" style="flex:1" onClick="{{ d.noop }}">Directions</button><button class="btn btn-secondary" onClick="{{ d.noop }}">Add to day</button></div>
+    </div>
+  </sc-if>
+</div></div>
+
+<div class="dv-opt" id="2b"><div class="dv-olabel"><a class="dv-oid" href="#2b">2b</a>Mobile · location gate first, then glass sheet over the map</div>
+<div class="dv-card" style="width:390px;height:844px;border-radius:44px;background:#12141f">
+  <div class="ody-map2" style="transition:filter .6s;filter:{{ e.mapFilter }}"></div>
+  <sc-if value="{{ e.hasLoc }}" hint-placeholder-val="{{ true }}">
+    <div class="ody-sweep" style="left:50%;top:42%;width:380px;height:380px"><div></div></div>
+    <div class="ody-ring" style="left:50%;top:42%;width:200px;height:200px"></div>
+    <div class="ody-me" style="left:50%;top:42%;box-shadow:0 0 0 3px #12141f,0 0 18px #9184d9"></div>
+  </sc-if>
+  <sc-if value="{{ e.hasSel }}" hint-placeholder-val="{{ false }}">
+    <svg class="ody-route" viewBox="0 0 100 100" preserveAspectRatio="none"><line x1="50" y1="42" x2="{{ e.sel.mx }}" y2="{{ e.sel.my }}" vector-effect="non-scaling-stroke"></line></svg>
+  </sc-if>
+  <sc-for list="{{ e.venues }}" as="v" hint-placeholder-count="0">
+    <div class="ody-pin ody-fx" onClick="{{ v.select }}" style="left:{{ v.mx }}%;top:{{ v.my }}%;animation-delay:{{ v.delay }}">
+      <div style="width:30px;height:30px;border-radius:10px;display:grid;place-items:center;font:11px ui-monospace,Menlo,monospace;background:{{ v.pinBg }};color:{{ v.pinFg }};box-shadow:{{ v.pinShadow }}">{{ v.n2 }}</div>
+      <div style="width:1px;height:10px;background:linear-gradient({{ v.pinBg }},transparent)"></div>
+    </div>
+  </sc-for>
+  <div style="display:flex;justify-content:space-between;font-size:14px;font-weight:500;padding:0 8px;position:absolute;top:16px;left:24px;right:24px;z-index:2"><span>{{ e.clock }}</span><span style="color:#9397ab;font-size:12px">●●● ▲</span></div>
+
+  <sc-if value="{{ e.needsLoc }}" hint-placeholder-val="{{ true }}">
+    <div style="position:absolute;inset:0;display:flex;flex-direction:column;justify-content:flex-end;padding:0 0 0">
+      <div style="position:absolute;left:50%;top:34%;translate:-50% -50%;width:120px;height:120px;border-radius:50%;border:1px dashed rgba(145,132,217,.5);display:grid;place-items:center;animation:odySweep 20s linear infinite"><div style="width:6px;height:6px;border-radius:50%;background:#e4c78a;box-shadow:0 0 12px #e4c78a"></div></div>
+      <div class="ody-glass ody-fx" style="border-radius:28px 28px 0 0;padding:24px 22px 34px;position:relative">
+        <div class="ody-hair" style="position:absolute;left:0;right:0;top:0"></div>
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:18px"><div style="width:22px;height:22px;border-radius:50%;border:1.5px solid #9184d9;position:relative;box-shadow:0 0 14px rgba(145,132,217,.5)"><div style="position:absolute;inset:6px;border-radius:50%;background:#9184d9"></div></div><span style="font-weight:500;font-size:16px">Odyssey</span><span class="ody-mono" style="margin-left:auto;color:#e4c78a">● No GPS</span></div>
+        <div style="font-weight:500;font-size:24px;letter-spacing:-.02em;line-height:1.15">Where are you?</div>
+        <p style="font-size:13.5px;color:#9397ab;margin:6px 0 16px;line-height:1.5">I couldn’t get your location. Tell me where you are and I’ll plan around it.</p>
+        <div style="position:relative">
+          <input class="ody-in" value="{{ e.locText }}" onChange="{{ e.onLocText }}" onKeyDown="{{ e.onLocKey }}" placeholder="City or neighbourhood" style="padding-right:80px;min-height:50px"></input>
+          <button class="ody-glowbtn" onClick="{{ e.submitLoc }}" style="position:absolute;right:6px;top:6px;padding:8px 12px">Set</button>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px">
+          <button class="ody-chip2" onClick="{{ e.pickLoc1 }}">Lisbon</button>
+          <button class="ody-chip2" onClick="{{ e.pickLoc2 }}">Porto</button>
+          <button class="ody-chip2" onClick="{{ e.pickLoc3 }}">Barcelona</button>
+        </div>
+        <button class="btn btn-secondary btn-block" onClick="{{ e.useDevice }}" style="min-height:48px;margin-top:16px;border-radius:14px">Allow location access</button>
+      </div>
+    </div>
+  </sc-if>
+  <sc-if value="{{ e.locating }}" hint-placeholder-val="{{ false }}">
+    <div class="ody-glass ody-fx" style="position:absolute;left:50%;top:50%;translate:-50% -50%;padding:16px 22px;border-radius:14px;display:flex;align-items:center;gap:12px;font-size:14px;color:#cfd3e5;white-space:nowrap"><span class="ody-dot"></span><span class="ody-dot"></span><span class="ody-dot"></span>Acquiring GPS fix…</div>
+  </sc-if>
+
+  <sc-if value="{{ e.hasLoc }}" hint-placeholder-val="{{ false }}">
+  <div style="position:absolute;top:50px;left:0;right:0;padding:0 16px;display:flex;flex-direction:column;gap:10px;align-items:stretch">
+    <div class="ody-glass" onClick="{{ e.changeLoc }}" style="align-self:center;display:flex;align-items:center;gap:8px;padding:8px 12px 8px 10px;border-radius:999px;cursor:pointer;min-height:36px"><span style="width:7px;height:7px;border-radius:50%;background:#9184d9;box-shadow:0 0 10px #9184d9"></span><span style="font-size:12.5px;font-weight:500">{{ e.locName }}</span><span class="ody-mono" style="color:{{ e.locSrcColor }}">{{ e.locSrc }}</span><span style="font-size:11px;color:#b2b6ca">✎</span></div>
+    <div style="position:relative">
+      <input class="ody-in" value="{{ e.prompt }}" onChange="{{ e.onPrompt }}" onKeyDown="{{ e.onKey }}" placeholder="What do you feel like?" style="padding-right:56px;background:rgba(22,24,38,.85);backdrop-filter:blur(12px)"></input>
+      <button class="ody-glowbtn" onClick="{{ e.submit }}" style="position:absolute;right:6px;top:6px;width:40px;height:40px;padding:0;border-radius:11px">→</button>
+    </div>
+    <sc-if value="{{ e.idle }}" hint-placeholder-val="{{ true }}">
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="ody-chip2" style="background:rgba(22,24,38,.85)" onClick="{{ e.q1 }}">Bike</button>
+        <button class="ody-chip2" style="background:rgba(22,24,38,.85)" onClick="{{ e.q2 }}">Museums</button>
+        <button class="ody-chip2" style="background:rgba(22,24,38,.85)" onClick="{{ e.q3 }}">Eat now</button>
+        <button class="ody-chip2" style="background:rgba(22,24,38,.85)" onClick="{{ e.q4 }}">Explore</button>
+      </div>
+    </sc-if>
+  </div>
+  <div class="ody-glass" style="position:absolute;left:0;right:0;bottom:0;border-radius:28px 28px 0 0;transition:height .35s cubic-bezier(.2,.8,.2,1);display:flex;flex-direction:column;height:{{ e.sheetH }};overflow:hidden">
+    <div class="ody-hair" style="position:absolute;left:0;right:0;top:0"></div>
+    <div onClick="{{ e.toggleSheet }}" style="padding:12px 0 6px;display:grid;place-items:center;cursor:pointer"><div style="width:36px;height:4px;border-radius:2px;background:#595d6c"></div></div>
+    <sc-if value="{{ e.idle }}" hint-placeholder-val="{{ false }}">
+      <div style="padding:4px 20px 20px">
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><span class="ody-mono" style="color:#9184d9">Located</span><span style="font-size:13px;font-weight:500">{{ e.locName }}</span><button class="btn btn-ghost" onClick="{{ e.changeLoc }}" style="margin-left:auto;font-size:12px">Change</button></div>
+        <div style="font-size:13px;color:#9397ab;line-height:1.5">Tell me what you feel like doing and I’ll show what’s open around you today. Not where you actually are (VPN)? Tap Change.</div>
+      </div>
+    </sc-if>
+    <sc-if value="{{ e.thinking }}" hint-placeholder-val="{{ false }}">
+      <div style="padding:6px 20px 16px;display:flex;flex-direction:column;gap:9px">
+        <sc-for list="{{ e.steps }}" as="s" hint-placeholder-count="2">
+          <div class="ody-step"><span style="width:14px;height:14px;border-radius:50%;flex:none;display:grid;place-items:center;border:1px solid {{ s.ring }};box-shadow:0 0 8px {{ s.glow }}"><span style="width:4px;height:4px;border-radius:50%;background:{{ s.ring }}"></span></span>{{ s.text }}</div>
+        </sc-for>
+        <div style="height:2px;border-radius:1px;background:linear-gradient(90deg,transparent,#9184d9,transparent);background-size:200% 100%;animation:odyShimmer 1.4s linear infinite;opacity:.7"></div>
+      </div>
+    </sc-if>
+    <sc-if value="{{ e.hasResults }}" hint-placeholder-val="{{ false }}">
+      <div style="padding:2px 20px 10px;display:flex;align-items:center;gap:8px"><span class="ody-mono" style="color:#9184d9">{{ e.intentLabel }}</span><button class="btn btn-ghost" onClick="{{ e.changeLoc }}" style="font:10px ui-monospace,Menlo,monospace;letter-spacing:.12em;text-transform:uppercase;color:#b2b6ca;padding:2px 4px">{{ e.locName }} ✎</button><button class="btn btn-ghost" onClick="{{ e.reset }}" style="margin-left:auto;font-size:12px">New request</button></div>
+      <sc-if value="{{ e.hasSel }}" hint-placeholder-val="{{ false }}">
+        <div class="ody-fx" style="margin:0 12px 10px;padding:14px 16px;border-radius:16px;background:rgba(145,132,217,.08);box-shadow:inset 0 0 0 1px rgba(145,132,217,.45),0 0 24px rgba(145,132,217,.12)">
+          <div class="ody-mono" style="color:#9184d9">{{ e.sel.kind }}</div>
+          <div style="font-weight:500;font-size:19px;letter-spacing:-.01em;margin:3px 0 5px">{{ e.sel.name }}</div>
+          <div style="display:flex;align-items:center;gap:6px;font-size:12px"><span style="width:6px;height:6px;border-radius:50%;background:{{ e.sel.dotColor }};box-shadow:0 0 8px {{ e.sel.dotColor }}"></span><span style="color:{{ e.sel.statusColor }}">{{ e.sel.status }}</span><span style="color:#75798c">· {{ e.sel.hours }} · {{ e.sel.walk }}</span></div>
+          <div style="display:flex;gap:6px;margin-top:12px"><button class="ody-glowbtn" style="flex:1;min-height:44px" onClick="{{ e.noop }}">Directions</button><button class="btn btn-secondary" style="min-height:44px" onClick="{{ e.noop }}">Save</button></div>
+        </div>
+      </sc-if>
+      <div class="ody-scroll" style="flex:1;min-height:0;padding:0 8px 24px">
+        <sc-for list="{{ e.venues }}" as="v" hint-placeholder-count="4">
+          <div class="ody-row ody-fx" onClick="{{ v.select }}" style="{{ v.rowStyle2 }};animation-delay:{{ v.delay }};min-height:60px;align-items:center;border-radius:12px;margin-bottom:4px">
+            <div style="width:30px;height:30px;border-radius:9px;flex:none;display:grid;place-items:center;font:11px ui-monospace,Menlo,monospace;background:{{ v.numBg }};color:{{ v.numFg }};box-shadow:{{ v.numShadow }}">{{ v.n2 }}</div>
+            <div style="flex:1;min-width:0"><div style="font-weight:500;font-size:14px">{{ v.name }}</div><div style="font-size:12px;color:#9397ab;display:flex;gap:6px;align-items:center;margin-top:2px"><span style="width:5px;height:5px;border-radius:50%;background:{{ v.dotColor }};box-shadow:0 0 6px {{ v.dotColor }}"></span>{{ v.status }} · {{ v.hours }}</div></div>
+            <div class="ody-mono" style="letter-spacing:.04em">{{ v.walk }}</div>
+          </div>
+        </sc-for>
+      </div>
+    </sc-if>
+  </div>
+  </sc-if>
+</div></div>
+
+</div>
+<p class="dv-next">1c discarded in turn 2.</p>
+</section>
+<section class="dv-turn" id="t1">
+<div class="dv-thd"><a class="dv-tid" href="#t1">1</a><span class="dv-tname">Odyssey — "tell me what you feel like, I'll map it"</span></div>
+<p class="dv-note"><b>Assumptions.</b> One input, natural language. The agent classifies the intent (bike / museums / eat / just exploring), geolocates, and returns venues with today's hours. All three options are live: type a prompt or tap a suggestion, then click pins or rows. "Now" defaults to <b>14:20</b> — change it in Tweaks to see open/closing/closed states shift. The map is a placeholder for a dark-styled Google Map. <b>Nocturne</b> rules: accent as line and glow, outlined primaries, low chroma, Inter 500 headings.</p>
+<div class="dv-opts">
+
+<div class="dv-opt" id="1a"><div class="dv-olabel"><a class="dv-oid" href="#1a">1a</a>Desktop · split view — conversation left, map right</div>
+<div class="dv-card" style="width:1180px;height:720px;display:grid;grid-template-columns:400px minmax(0,1fr)">
+  <div style="display:flex;flex-direction:column;min-height:0;border-right:1px solid rgba(233,233,237,.10);background:#161826">
+    <div style="display:flex;align-items:center;gap:10px;padding:16px 20px 12px">
+      <div style="width:22px;height:22px;border-radius:50%;border:1.5px solid #9184d9;position:relative"><div style="position:absolute;inset:6px;border-radius:50%;background:#9184d9"></div></div>
+      <div style="font-weight:500;font-size:16px;letter-spacing:-.01em">Odyssey</div>
+      <div style="margin-left:auto;display:flex;align-items:center;gap:6px;font-size:11px;color:#9397ab"><span style="width:6px;height:6px;border-radius:50%;background:#9184d9;display:inline-block"></span>Lisbon · Alfama</div>
+    </div>
+    <div style="padding:0 20px 14px">
+      <div style="position:relative">
+        <input class="input" value="{{ a.prompt }}" onChange="{{ a.onPrompt }}" onKeyDown="{{ a.onKey }}" placeholder="What do you feel like today?" style="padding:12px 44px 12px 14px;min-height:46px;font-size:15px;border-radius:12px"></input>
+        <button class="btn btn-primary btn-icon" onClick="{{ a.submit }}" title="Plan" style="position:absolute;right:5px;top:5px;width:36px;height:36px;border-radius:9px">→</button>
+      </div>
+      <sc-if value="{{ a.idle }}" hint-placeholder-val="{{ true }}">
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px">
+          <button class="ody-chip" onClick="{{ a.q1 }}">I want to bike today</button>
+          <button class="ody-chip" onClick="{{ a.q2 }}">Show me museums</button>
+          <button class="ody-chip" onClick="{{ a.q3 }}">I'm here and hungry</button>
+          <button class="ody-chip" onClick="{{ a.q4 }}">Just exploring</button>
+        </div>
+      </sc-if>
+    </div>
+    <div class="ody-scroll" style="flex:1;min-height:0;padding:0 12px 16px">
+      <sc-if value="{{ a.thinking }}" hint-placeholder-val="{{ false }}">
+        <div style="display:flex;align-items:center;gap:8px;padding:8px 12px;font-size:13px;color:#9397ab"><span class="ody-dot"></span><span class="ody-dot"></span><span class="ody-dot"></span>Checking what's open near you…</div>
+      </sc-if>
+      <sc-if value="{{ a.hasResults }}" hint-placeholder-val="{{ true }}">
+        <div style="padding:6px 12px 10px;font-size:13px;line-height:1.5;color:#cfd3e5">{{ a.summary }}</div>
+        <div style="display:flex;align-items:center;gap:8px;padding:4px 12px 8px;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:#9184d9">{{ a.intentLabel }}<span style="flex:1;height:1px;background:linear-gradient(to right,rgba(233,233,237,.16),transparent)"></span><span style="color:#75798c;letter-spacing:0;text-transform:none">{{ a.count }} nearby</span></div>
+        <sc-for list="{{ a.venues }}" as="v" hint-placeholder-count="4">
+          <div class="ody-row" onClick="{{ v.select }}" style="{{ v.rowStyle }}">
+            <div style="width:26px;height:26px;border-radius:50%;flex:none;display:grid;place-items:center;font-size:11px;font-weight:500;background:{{ v.numBg }};color:{{ v.numFg }}">{{ v.n }}</div>
+            <div style="flex:1;min-width:0">
+              <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline"><div style="font-weight:500;font-size:14px">{{ v.name }}</div><div style="font-size:11px;color:#9397ab;white-space:nowrap">{{ v.dist }}</div></div>
+              <div style="font-size:12px;color:#9397ab;margin-top:1px">{{ v.kind }}</div>
+              <div style="display:flex;align-items:center;gap:6px;margin-top:6px;font-size:11px"><span style="width:6px;height:6px;border-radius:50%;background:{{ v.dotColor }}"></span><span style="color:{{ v.statusColor }}">{{ v.status }}</span><span style="color:#75798c">· {{ v.hours }}</span></div>
+            </div>
+          </div>
+        </sc-for>
+        <div style="padding:12px 12px 0;display:flex;gap:8px"><button class="btn btn-primary" onClick="{{ a.noop }}">Build a route</button><button class="btn btn-secondary" onClick="{{ a.reset }}">New request</button></div>
+      </sc-if>
+    </div>
+  </div>
+  <div style="position:relative;min-width:0">
+    <div class="ody-map"></div>
+    <div class="ody-me" style="left:44%;top:56%"></div>
+    <sc-for list="{{ a.venues }}" as="v" hint-placeholder-count="4">
+      <div class="ody-pin" onClick="{{ v.select }}" style="left:{{ v.x }}%;top:{{ v.y }}%">
+        <div style="padding:5px 9px;border-radius:8px;font-size:12px;font-weight:500;white-space:nowrap;background:{{ v.pinBg }};color:{{ v.pinFg }};box-shadow:{{ v.pinShadow }};display:flex;gap:6px;align-items:center"><span style="font-size:10px;opacity:.75">{{ v.n }}</span>{{ v.name }}</div>
+        <div style="width:2px;height:10px;background:{{ v.pinBg }}"></div>
+        <div style="width:8px;height:8px;border-radius:50%;background:{{ v.pinBg }};box-shadow:0 0 0 2px #161826"></div>
+      </div>
+    </sc-for>
+    <sc-if value="{{ a.hasSel }}" hint-placeholder-val="{{ false }}">
+      <div class="card elev-md" style="position:absolute;right:16px;top:16px;width:300px;padding:14px;gap:6px;border-radius:12px">
+        <div class="card-kicker">{{ a.sel.kind }}</div>
+        <div class="card-title">{{ a.sel.name }}</div>
+        <div style="display:flex;align-items:center;gap:6px;font-size:12px"><span style="width:6px;height:6px;border-radius:50%;background:{{ a.sel.dotColor }}"></span><span style="color:{{ a.sel.statusColor }}">{{ a.sel.status }}</span><span style="color:#75798c">· today {{ a.sel.hours }}</span></div>
+        <p class="card-body" style="margin-top:4px">{{ a.sel.blurb }}</p>
+        <div class="card-meta">{{ a.sel.dist }} · {{ a.sel.walk }} walk</div>
+        <div style="display:flex;gap:6px;margin-top:6px"><button class="btn btn-primary" style="flex:1" onClick="{{ a.noop }}">Directions</button><button class="btn btn-secondary" onClick="{{ a.noop }}">Add to day</button></div>
+      </div>
+    </sc-if>
+    <div style="position:absolute;right:16px;bottom:16px;display:flex;flex-direction:column;gap:6px"><button class="btn btn-secondary btn-icon" style="background:#232532" onClick="{{ a.noop }}">+</button><button class="btn btn-secondary btn-icon" style="background:#232532" onClick="{{ a.noop }}">−</button></div>
+  </div>
+</div></div>
+
+<div class="dv-opt" id="1b"><div class="dv-olabel"><a class="dv-oid" href="#1b">1b</a>Mobile · full-bleed map, bottom sheet — tap the handle to expand</div>
+<div class="dv-card" style="width:390px;height:844px;border-radius:44px">
+  <div class="ody-map"></div>
+  <div class="ody-me" style="left:50%;top:44%"></div>
+  <sc-for list="{{ b.venues }}" as="v" hint-placeholder-count="4">
+    <div class="ody-pin" onClick="{{ v.select }}" style="left:{{ v.mx }}%;top:{{ v.my }}%">
+      <div style="width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:500;background:{{ v.pinBg }};color:{{ v.pinFg }};box-shadow:{{ v.pinShadow }}">{{ v.n }}</div>
+      <div style="width:2px;height:8px;background:{{ v.pinBg }}"></div>
+    </div>
+  </sc-for>
+  <div style="position:absolute;top:0;left:0;right:0;padding:54px 16px 0;display:flex;flex-direction:column;gap:10px">
+    <div style="display:flex;justify-content:space-between;font-size:14px;font-weight:500;padding:0 8px;position:absolute;top:16px;left:16px;right:16px"><span>14:20</span><span style="color:#9397ab;font-size:12px">●●● ▲</span></div>
+    <div style="position:relative">
+      <input class="input" value="{{ b.prompt }}" onChange="{{ b.onPrompt }}" onKeyDown="{{ b.onKey }}" placeholder="What do you feel like?" style="min-height:50px;padding:12px 50px 12px 16px;border-radius:16px;font-size:15px;box-shadow:0 0 0 1px #3f424d,0 6px 18px rgba(0,0,0,.55)"></input>
+      <button class="btn btn-primary btn-icon" onClick="{{ b.submit }}" style="position:absolute;right:6px;top:6px;width:38px;height:38px;border-radius:12px">→</button>
+    </div>
+    <sc-if value="{{ b.idle }}" hint-placeholder-val="{{ true }}">
+      <div style="display:flex;gap:6px;overflow:hidden;flex-wrap:wrap">
+        <button class="ody-chip" style="background:#232532" onClick="{{ b.q1 }}">Bike</button>
+        <button class="ody-chip" style="background:#232532" onClick="{{ b.q2 }}">Museums</button>
+        <button class="ody-chip" style="background:#232532" onClick="{{ b.q3 }}">Eat now</button>
+        <button class="ody-chip" style="background:#232532" onClick="{{ b.q4 }}">Explore</button>
+      </div>
+    </sc-if>
+  </div>
+  <div style="position:absolute;left:0;right:0;bottom:0;background:#161826;border-radius:24px 24px 0 0;box-shadow:0 0 0 1px #3f424d,0 -10px 30px rgba(0,0,0,.5);transition:height .35s cubic-bezier(.2,.8,.2,1);display:flex;flex-direction:column;height:{{ b.sheetH }}">
+    <div onClick="{{ b.toggleSheet }}" style="padding:10px 0 6px;display:grid;place-items:center;cursor:pointer"><div style="width:36px;height:4px;border-radius:2px;background:#595d6c"></div></div>
+    <sc-if value="{{ b.thinking }}" hint-placeholder-val="{{ false }}">
+      <div style="display:flex;align-items:center;gap:8px;padding:10px 20px;font-size:13px;color:#9397ab"><span class="ody-dot"></span><span class="ody-dot"></span><span class="ody-dot"></span>Finding what's open…</div>
+    </sc-if>
+    <sc-if value="{{ b.idle }}" hint-placeholder-val="{{ false }}">
+      <div style="padding:6px 20px 20px;font-size:13px;color:#9397ab;line-height:1.5">You're in <span style="color:#e9e9ed">Alfama, Lisbon</span>. Tell me what you feel like doing and I'll show what's open around you today.</div>
+    </sc-if>
+    <sc-if value="{{ b.hasResults }}" hint-placeholder-val="{{ true }}">
+      <div style="padding:2px 20px 8px;display:flex;align-items:baseline;gap:8px"><span style="font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:#9184d9">{{ b.intentLabel }}</span><span style="font-size:12px;color:#75798c">{{ b.count }} open today</span><button class="btn btn-ghost" onClick="{{ b.reset }}" style="margin-left:auto;font-size:12px">Change</button></div>
+      <sc-if value="{{ b.hasSel }}" hint-placeholder-val="{{ false }}">
+        <div style="margin:0 12px 10px;padding:12px 14px;border-radius:12px;background:#232532;box-shadow:0 0 0 1px #3f424d">
+          <div class="card-kicker">{{ b.sel.kind }}</div>
+          <div style="font-weight:500;font-size:17px;margin:2px 0 4px">{{ b.sel.name }}</div>
+          <div style="display:flex;align-items:center;gap:6px;font-size:12px"><span style="width:6px;height:6px;border-radius:50%;background:{{ b.sel.dotColor }}"></span><span style="color:{{ b.sel.statusColor }}">{{ b.sel.status }}</span><span style="color:#75798c">· {{ b.sel.hours }} · {{ b.sel.walk }}</span></div>
+          <div style="display:flex;gap:6px;margin-top:10px"><button class="btn btn-primary" style="flex:1;min-height:44px" onClick="{{ b.noop }}">Directions</button><button class="btn btn-secondary" style="min-height:44px" onClick="{{ b.noop }}">Save</button></div>
+        </div>
+      </sc-if>
+      <div class="ody-scroll" style="flex:1;min-height:0;padding:0 8px 24px">
+        <sc-for list="{{ b.venues }}" as="v" hint-placeholder-count="4">
+          <div class="ody-row" onClick="{{ v.select }}" style="{{ v.rowStyle }};min-height:60px;align-items:center">
+            <div style="width:28px;height:28px;border-radius:50%;flex:none;display:grid;place-items:center;font-size:12px;font-weight:500;background:{{ v.numBg }};color:{{ v.numFg }}">{{ v.n }}</div>
+            <div style="flex:1;min-width:0"><div style="font-weight:500;font-size:14px">{{ v.name }}</div><div style="font-size:12px;color:#9397ab;display:flex;gap:6px;align-items:center;margin-top:2px"><span style="width:5px;height:5px;border-radius:50%;background:{{ v.dotColor }}"></span>{{ v.status }} · {{ v.hours }}</div></div>
+            <div style="font-size:12px;color:#9397ab">{{ v.walk }}</div>
+          </div>
+        </sc-for>
+      </div>
+    </sc-if>
+  </div>
+</div></div>
+
+
+</div>
+<p class="dv-next">Try next: "make <a class="dv-oid" href="#1b">1b</a> a tablet layout" · "put the time rail from <a class="dv-oid" href="#1c">1c</a> into <a class="dv-oid" href="#1a">1a</a>'s sidebar" · "add a multi-stop route builder" · "show the agent's reasoning steps while it thinks"</p>
+</section>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;nowHour&quot;:{&quot;editor&quot;:&quot;range&quot;,&quot;default&quot;:14.33,&quot;min&quot;:6,&quot;max&quot;:23.5,&quot;step&quot;:0.5,&quot;unit&quot;:&quot;h&quot;,&quot;tsType&quot;:&quot;number&quot;,&quot;section&quot;:&quot;Simulation&quot;}}">
+let NOW = 14 + 20 / 60;
+const DATA = {
+  bike: { label: 'Cycling · today', summary: 'Dry and 22° until evening — good riding. Two rentals are open now; the riverside loop is flat and lit after dark.', venues: [
+    { name: 'Canal Path Cycles', kind: 'Bike rental', open: 9, close: 19, dist: '350 m', walk: '4 min', x: 30, y: 38, mx: 22, my: 30, blurb: 'City and e-bikes by the hour. Helmets included, no deposit.' },
+    { name: 'Riverside Loop', kind: 'Cycle trail · 12 km', open: 0, close: 24, dist: '600 m', walk: '8 min', x: 70, y: 70, mx: 74, my: 58, blurb: 'Flat, car-free, follows the river past the docks and back.' },
+    { name: 'Velo Café', kind: 'Bike hub & coffee', open: 8, close: 18, dist: '900 m', walk: '11 min', x: 58, y: 28, mx: 60, my: 20, blurb: 'Repairs, air, and a good espresso. Group rides leave at 16:00.' },
+    { name: 'Old Town Bike Tours', kind: 'Guided tour', open: 10, close: 17, dist: '1.2 km', walk: '15 min', x: 82, y: 42, mx: 30, my: 66, blurb: 'Last departure 16:30. Two hours, mostly downhill.' } ] },
+  museums: { label: 'Museums · today', summary: 'Four museums within a 20-minute walk. The Museum of Design stays open late tonight.', venues: [
+    { name: 'City Museum of Art', kind: 'Art museum', open: 10, close: 18, dist: '450 m', walk: '6 min', x: 62, y: 34, mx: 62, my: 26, blurb: 'Free entry after 16:00 today. Allow 90 minutes.' },
+    { name: 'Museum of Design', kind: 'Design & architecture', open: 11, close: 20, dist: '700 m', walk: '9 min', x: 28, y: 46, mx: 26, my: 38, blurb: 'Late opening tonight. Current show: Portuguese pavement.' },
+    { name: 'Maritime Museum', kind: 'History', open: 10, close: 17, dist: '1.1 km', walk: '14 min', x: 78, y: 66, mx: 76, my: 60, blurb: 'Ship models and the age-of-discovery galleries. Closes early.' },
+    { name: 'Natural History', kind: 'Science museum', open: 9, close: 17, dist: '1.5 km', walk: '19 min', x: 40, y: 78, mx: 40, my: 70, blurb: 'Good with kids. Planetarium show at 15:30.' } ] },
+  eat: { label: 'Eating · now', summary: 'It’s mid-afternoon — most kitchens are open, two do continuous service. Nordic Kitchen opens for dinner at 17:00.', venues: [
+    { name: 'Market Hall', kind: 'Food hall', open: 8, close: 20, dist: '250 m', walk: '3 min', x: 52, y: 44, mx: 54, my: 34, blurb: 'Twelve counters under one roof. Fastest option, no booking.' },
+    { name: 'Trattoria Lume', kind: 'Italian · €€', open: 12, close: 23, dist: '500 m', walk: '7 min', x: 34, y: 62, mx: 30, my: 62, blurb: 'Kitchen open all afternoon. Ask for the terrace.' },
+    { name: 'Bao House', kind: 'Taiwanese · €', open: 11, close: 22, dist: '800 m', walk: '10 min', x: 72, y: 30, mx: 72, my: 24, blurb: 'Counter seating, quick. Vegetarian bao are the ones to get.' },
+    { name: 'Nordic Kitchen', kind: 'Tasting menu · €€€', open: 17, close: 24, dist: '1 km', walk: '13 min', x: 80, y: 74, mx: 78, my: 66, blurb: 'Dinner only. Two seats left at 19:30 — I can hold them.' } ] },
+  explore: { label: 'Exploring · today', summary: 'You’re in the old quarter. Here’s what’s worth your afternoon and evening, roughly in walking order.', venues: [
+    { name: 'The Cathedral', kind: 'Landmark', open: 9, close: 18, dist: '300 m', walk: '4 min', x: 56, y: 40, mx: 56, my: 30, blurb: 'Climb the tower before 17:30 for the best light over the roofs.' },
+    { name: 'Botanical Garden', kind: 'Park', open: 8, close: 20, dist: '900 m', walk: '12 min', x: 26, y: 34, mx: 24, my: 34, blurb: 'Quiet, shaded, free. The glasshouse closes an hour earlier.' },
+    { name: 'Observation Deck', kind: 'Viewpoint', open: 10, close: 22, dist: '1.3 km', walk: '17 min', x: 76, y: 60, mx: 74, my: 62, blurb: 'Sunset is at 19:48 tonight. Arrive twenty minutes before.' },
+    { name: 'Old Harbour Walk', kind: 'Waterfront', open: 0, close: 24, dist: '1.6 km', walk: '20 min', x: 66, y: 82, mx: 62, my: 72, blurb: 'Always open. Finish the day here — the fish restaurants start at 19:00.' } ] } };
+const detect = (t) => { t = t.toLowerCase(); if (/bike|bicycle|cycl|ride/.test(t)) return 'bike'; if (/museum|gallery|art|exhib|histor/.test(t)) return 'museums'; if (/eat|food|hungry|lunch|dinner|restaurant|drink/.test(t)) return 'eat'; return 'explore'; };
+const hh = (h) => h === 24 ? '24:00' : `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.round((h % 1) * 60)).padStart(2, '0')}`;
+const hoursText = (v) => v.open === 0 && v.close === 24 ? 'Open 24h' : `${hh(v.open)}–${hh(v.close)}`;
+const statusOf = (v) => { if (v.open === 0 && v.close === 24) return { s: 'Always open', c: '#b5abfc', d: '#9184d9' }; if (NOW < v.open) return { s: `Opens ${hh(v.open)}`, c: '#9397ab', d: '#595d6c' }; if (NOW >= v.close) return { s: 'Closed for today', c: '#9397ab', d: '#595d6c' }; if (v.close - NOW <= 1.5) return { s: `Closing soon · ${hh(v.close)}`, c: '#e4c78a', d: '#e4c78a' }; return { s: `Open until ${hh(v.close)}`, c: '#b5abfc', d: '#9184d9' }; };
+const R0 = 8, R1 = 24;
+const QUICK = { q1: 'I want to bike today', q2: 'I want to go see museums today', q3: "I'm here and I want to eat", q4: "I'm travelling — what's around me?" };
+
+class Component extends DCLogic {
+  state = { a: this.fresh('museums', 'Lisbon · Alfama'), b: this.fresh('eat', 'Lisbon · Alfama'), c: this.fresh('bike', 'Lisbon · Alfama'), d: this.fresh(null, null), e: this.fresh(null, null) };
+  fresh(intent, loc) { return { prompt: '', intent, thinking: false, sel: null, sheet: 'half', loc, locating: false, locText: '', locDenied: true }; }
+  locate(k) {
+    this.upd(k, { locating: true });
+    clearTimeout(this['l_' + k]);
+    this['l_' + k] = setTimeout(() => this.upd(k, { locating: false, loc: 'Lisbon · Alfama', locDenied: false }), 1400);
+  }
+  upd(k, patch) { this.setState(s => ({ [k]: { ...s[k], ...patch } })); }
+  run(k, text) {
+    this.upd(k, { prompt: text, thinking: true, intent: null, sel: null });
+    clearTimeout(this['t_' + k]);
+    this['t_' + k] = setTimeout(() => this.upd(k, { thinking: false, intent: detect(text), sheet: 'half' }), 1100);
+  }
+  section(k) {
+    const st = this.state[k];
+    const set = DATA[st.intent];
+    const venues = set ? set.venues.map((v, i) => {
+      const so = statusOf(v); const on = st.sel === i; const closed = so.d === '#595d6c';
+      return { ...v, n: i + 1, n2: String(i + 1).padStart(2, '0'), hours: hoursText(v), status: so.s, statusColor: so.c, dotColor: so.d,
+        select: () => this.upd(k, { sel: on ? null : i, sheet: 'half' }),
+        rowStyle: on ? 'background:rgba(145,132,217,.12);box-shadow:inset 0 0 0 1px #9184d9' : '',
+        numBg: on ? '#9184d9' : '#292b31', numFg: on ? '#161826' : '#cfd3e5',
+        pinBg: on ? '#9184d9' : (closed ? '#3f424d' : '#232532'), pinFg: on ? '#161826' : (closed ? '#9397ab' : '#e9e9ed'),
+        pinShadow: on ? '0 0 0 1px #9184d9,0 0 18px rgba(145,132,217,.55)' : '0 0 0 1px #595d6c,0 4px 12px rgba(0,0,0,.5)',
+        barL: Math.max(0, (v.open - R0) / (R1 - R0) * 100), barW: Math.min(100, (Math.min(v.close, R1) - Math.max(v.open, R0)) / (R1 - R0) * 100),
+        barBg: on ? '#9184d9' : (closed ? '#3f424d' : '#423a6a'), barFg: on ? '#161826' : (closed ? '#9397ab' : '#e7e5fe'),
+        barShadow: on ? '0 0 14px rgba(145,132,217,.5)' : 'none', railLabelBg: on ? 'rgba(145,132,217,.12)' : 'transparent',
+        delay: `${i * 70}ms`, numShadow: on ? '0 0 12px rgba(145,132,217,.6)' : 'inset 0 0 0 1px rgba(233,233,237,.08)',
+        rowStyle2: on ? 'background:rgba(145,132,217,.10);box-shadow:inset 0 0 0 1px #9184d9,0 0 20px rgba(145,132,217,.15)' : 'box-shadow:inset 0 0 0 1px rgba(233,233,237,.05)' };
+    }) : [];
+    const sheetH = st.thinking ? '170px' : (!set ? '150px' : (st.sheet === 'full' ? '640px' : (st.sel != null ? '440px' : '320px')));
+    const steps = st.thinking ? [
+      { text: `Understanding “${st.prompt}”`, ring: '#9184d9', glow: 'rgba(145,132,217,.6)' },
+      { text: `Locating you · ${st.loc || 'unknown'}`, ring: '#9184d9', glow: 'rgba(145,132,217,.6)' },
+      { text: 'Checking today’s hours across 38 venues', ring: '#595d6c', glow: 'transparent' } ] : [];
+    const needsLoc = !st.loc && !st.locating;
+    return { prompt: st.prompt, thinking: st.thinking, idle: !st.thinking && !set, hasResults: !!set && !st.thinking,
+      locSrc: st.locDenied ? 'set by you' : 'device', locSrcColor: st.locDenied ? '#e4c78a' : '#9184d9',
+      needsLoc, locating: st.locating, mapFilter: st.loc ? 'none' : 'brightness(.55) saturate(.6) blur(2px)', hasLoc: !!st.loc, locName: st.loc || '', locText: st.locText, locDenied: st.locDenied, steps, clock: hh(NOW),
+      nowX: (NOW - R0) / (R1 - R0) * 100,
+      useDevice: () => this.locate(k),
+      onLocText: e => this.upd(k, { locText: e.target.value }),
+      onLocKey: e => { if (e.key === 'Enter' && e.target.value.trim()) this.upd(k, { loc: e.target.value.trim(), locDenied: true }); },
+      submitLoc: () => { if (st.locText.trim()) this.upd(k, { loc: st.locText.trim(), locDenied: true }); },
+      pickLoc1: () => this.upd(k, { loc: 'Lisbon · Alfama', locDenied: true }), pickLoc2: () => this.upd(k, { loc: 'Porto · Ribeira', locDenied: true }), pickLoc3: () => this.upd(k, { loc: 'Barcelona · Gràcia', locDenied: true }),
+      changeLoc: () => this.upd(k, { loc: null, intent: null, sel: null, locText: '' }),
+      intentLabel: set ? set.label : '', summary: set ? set.summary : '', count: venues.length, venues,
+      hasSel: st.sel != null && !!set, sel: venues[st.sel] || {}, sheetH,
+      onPrompt: e => this.upd(k, { prompt: e.target.value }), onKey: e => { if (e.key === 'Enter' && e.target.value.trim()) this.run(k, e.target.value); },
+      submit: () => { if (st.prompt.trim()) this.run(k, st.prompt); }, reset: () => this.upd(k, { prompt: '', intent: null, thinking: false, sel: null }),
+      toggleSheet: () => this.upd(k, { sheet: st.sheet === 'full' ? 'half' : 'full' }),
+      q1: () => this.run(k, QUICK.q1), q2: () => this.run(k, QUICK.q2), q3: () => this.run(k, QUICK.q3), q4: () => this.run(k, QUICK.q4), noop: () => {} };
+  }
+  renderVals() {
+    NOW = this.props.nowHour ?? (14 + 20 / 60);
+    const ticks = []; for (let h = R0; h <= R1; h += 2) ticks.push({ label: hh(h), x: (h - R0) / (R1 - R0) * 100 });
+    const c = this.section('c'); c.ticks = ticks; c.nowX = (NOW - R0) / (R1 - R0) * 100;
+    return { a: this.section('a'), b: this.section('b'), c, d: this.section('d'), e: this.section('e') };
+  }
+}
+</script>
+</body>
+</html>

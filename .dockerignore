@@ -1,0 +1,12 @@
+**/node_modules
+**/dist
+**/.nuxt
+**/.output
+**/coverage
+.git
+.claude
+.env
+.env.*
+ios
+*.log
+.DS_Store

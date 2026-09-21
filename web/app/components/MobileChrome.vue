@@ -1,0 +1,98 @@
+<script setup lang="ts">
+import { usePlannerStore } from '~/stores/planner'
+
+// 2b — pills + prompt over the map, glass sheet at the bottom.
+const planner = usePlannerStore()
+
+const QUICK: { label: string; prompt: string }[] = [
+  { label: 'Bike', prompt: 'I want to bike today' },
+  { label: 'Museums', prompt: 'Show me museums' },
+  { label: 'Eat now', prompt: "I'm here and hungry" },
+  { label: 'Explore', prompt: 'Just exploring' },
+]
+</script>
+
+<template>
+  <div style="position: absolute; top: calc(12px + env(safe-area-inset-top)); left: 0; right: 0; padding: 0 16px; display: flex; flex-direction: column; gap: 10px; align-items: stretch; z-index: 3">
+    <div style="display: flex; justify-content: center; gap: 8px; min-width: 0">
+      <LocationPill v-if="planner.loc" :label="planner.loc.label" :coords="planner.locNamed ? null : planner.loc" :source="planner.locSource" mobile style="min-width: 0" @change="planner.changeLocation()" />
+      <TimeSetter :local-time="planner.localTime" :overridden="planner.timeOverridden" mobile style="flex: none" @set="planner.setTime" @now="planner.useNow" />
+    </div>
+    <form style="position: relative" @submit.prevent="planner.submitPrompt()">
+      <input
+        v-model="planner.prompt" class="ody-in" placeholder="What do you feel like?" aria-label="What do you feel like?"
+        autocomplete="off" enterkeyhint="search" maxlength="200"
+        style="padding-right: 56px; background: rgba(22, 24, 38, 0.85); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px)"
+      >
+      <button type="submit" class="ody-glowbtn" aria-label="Plan" :disabled="planner.thinking" style="position: absolute; right: 6px; top: 6px; width: 40px; height: 40px; padding: 0; border-radius: 11px">→</button>
+    </form>
+    <div v-if="planner.idle" style="display: flex; gap: 6px; flex-wrap: wrap">
+      <button v-for="q in QUICK" :key="q.label" type="button" class="ody-chip2 is-solid" style="min-height: 36px" @click="planner.submitPrompt(q.prompt)">{{ q.label }}</button>
+    </div>
+  </div>
+
+  <section
+    class="ody-glass" aria-label="Results"
+    style="position: absolute; left: 0; right: 0; bottom: 0; border-radius: 28px 28px 0 0; transition: height 0.35s cubic-bezier(0.2, 0.8, 0.2, 1); display: flex; flex-direction: column; overflow: hidden; z-index: 2; max-height: calc(100dvh - 150px)"
+    :style="{ height: `calc(${planner.sheetHeight}px + env(safe-area-inset-bottom))` }"
+  >
+    <div class="ody-hair" style="position: absolute; left: 0; right: 0; top: 0" />
+    <button
+      type="button" :aria-label="planner.sheet === 'full' ? 'Collapse results' : 'Expand results'"
+      style="padding: 12px 0 6px; display: grid; place-items: center; cursor: pointer; background: none; border: 0; width: 100%; min-height: 28px"
+      @click="planner.toggleSheet()"
+    >
+      <span style="width: 36px; height: 4px; border-radius: 2px; background: #595d6c" />
+    </button>
+
+    <div v-if="planner.idle" style="padding: 4px 20px 20px">
+      <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px">
+        <UnitToggle :units="planner.units" style="flex: none" @change="planner.setUnits" />
+        <TravelToggle :mode="planner.travelMode" style="flex: none" @change="planner.setTravelMode" />
+      </div>
+      <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px">
+        <span class="ody-mono" style="color: #9184d9">Located</span>
+        <span style="font-size: 13px; font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap" data-test="located">{{ planner.placeName }}</span>
+        <RadiusControl
+          :radius="planner.radius" variant="chip" style="margin-left: auto; flex: none" @update="planner.setRadius" @preview="planner.previewRadius"
+          @units="planner.setUnits"
+        />
+        <button type="button" class="btn btn-ghost" style="font-size: 12px; min-height: 36px" @click="planner.changeLocation()">Change</button>
+      </div>
+      <p style="font-size: 13px; color: #9397ab; line-height: 1.5">
+        Tell me what you feel like doing and I’ll show what’s open around you today. Not where you actually are (VPN)? Tap Change.
+      </p>
+    </div>
+
+    <AgentSteps v-if="planner.thinking" :steps="planner.steps" style="padding: 6px 20px 16px; gap: 9px" />
+
+    <template v-if="planner.hasResults && planner.result">
+      <div style="padding: 0 20px 2px; display: flex; align-items: center; gap: 8px">
+        <span class="ody-mono" style="color: #9184d9; white-space: nowrap">{{ planner.result.intent.label }}</span>
+        <button
+          type="button" class="btn btn-ghost" data-test="located"
+          style="font: 10px ui-monospace, Menlo, monospace; letter-spacing: 0.12em; text-transform: uppercase; color: #b2b6ca; padding: 2px 4px; min-width: 0; min-height: 36px"
+          @click="planner.changeLocation()"
+        >
+          <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ planner.placeName }}</span>&nbsp;✎
+        </button>
+        <button type="button" class="btn btn-ghost" style="margin-left: auto; font-size: 12px; white-space: nowrap; min-height: 36px" @click="planner.reset()">New request</button>
+      </div>
+      <div style="padding: 0 20px 10px; display: flex; align-items: center; gap: 8px">
+        <UnitToggle :units="planner.units" style="flex: none" @change="planner.setUnits" />
+        <TravelToggle :mode="planner.travelMode" style="flex: none" @change="planner.setTravelMode" />
+        <RadiusControl
+          :radius="planner.radius" variant="chip" style="margin-left: auto; flex: none" @update="planner.setRadius" @preview="planner.previewRadius"
+          @units="planner.setUnits"
+        />
+      </div>
+      <DetailCard v-if="planner.selected" :view="planner.selected" :mode="planner.travelMode" compact />
+      <div class="ody-scroll" style="flex: 1; min-height: 0; padding: 0 8px 24px">
+        <p v-if="!planner.venues.length || planner.sheet === 'full'" style="padding: 0 12px 10px; font-size: 13px; line-height: 1.5; color: #cfd3e5">
+          {{ planner.result.summary }}
+        </p>
+        <ResultRow v-for="view in planner.venues" :key="view.venue.id" :view="view" :now-x="planner.nowX" :mode="planner.travelMode" compact @select="planner.select" />
+      </div>
+    </template>
+  </section>
+</template>
