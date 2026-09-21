@@ -1,0 +1,66 @@
+<script setup lang="ts">
+import { usePlannerStore } from '~/stores/planner'
+
+// 2a — floating glass console, left of a full-bleed map.
+const planner = usePlannerStore()
+
+const QUICK = ['I want to bike today', 'Show me museums', "I'm here and hungry", 'Just exploring']
+</script>
+
+<template>
+  <aside
+    class="ody-glass ody-fx" aria-label="Planner"
+    style="position: absolute; left: 20px; top: 20px; bottom: 20px; width: 410px; border-radius: 18px; display: flex; flex-direction: column; overflow: hidden; z-index: 2"
+  >
+    <div class="ody-hair" style="opacity: 0.7" />
+    <header style="display: flex; align-items: center; gap: 8px; padding: 14px 12px 10px 20px; white-space: nowrap">
+      <div class="ody-logo" />
+      <div style="font-weight: 500; font-size: 17px; letter-spacing: -0.01em">Odyssey</div>
+      <UnitToggle :units="planner.units" style="margin-left: auto" @change="planner.setUnits" />
+      <TravelToggle v-if="planner.idle" :mode="planner.travelMode" @change="planner.setTravelMode" />
+      <TimeSetter :local-time="planner.localTime" :overridden="planner.timeOverridden" :compact="planner.idle" style="margin-left: 0" @set="planner.setTime" @now="planner.useNow" />
+    </header>
+
+    <div style="padding: 4px 22px 14px">
+      <form style="position: relative" @submit.prevent="planner.submitPrompt()">
+        <input
+          v-model="planner.prompt" class="ody-in" placeholder="What do you feel like today?" aria-label="What do you feel like today?"
+          autocomplete="off" maxlength="200" style="padding-right: 136px"
+        >
+        <div style="position: absolute; right: 7px; top: 7px; display: flex; gap: 4px">
+          <button type="button" class="btn btn-ghost" style="font-size: 12px" @click="planner.reset()">Clear</button>
+          <button type="submit" class="ody-glowbtn" style="padding: 8px 14px" :disabled="planner.thinking">Plan →</button>
+        </div>
+      </form>
+
+      <template v-if="planner.idle">
+        <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px">
+          <button v-for="q in QUICK" :key="q" type="button" class="ody-chip2" @click="planner.submitPrompt(q)">{{ q }}</button>
+        </div>
+        <StatTiles
+          :context="planner.context" :radius="planner.radius" :now-minutes="planner.nowMinutes" @update-radius="planner.setRadius"
+          @preview-radius="planner.previewRadius" @update-units="planner.setUnits"
+        />
+      </template>
+    </div>
+
+    <AgentSteps v-if="planner.thinking" :steps="planner.steps" style="padding: 6px 22px" />
+
+    <div v-if="planner.hasResults && planner.result" class="ody-scroll ody-fx" style="flex: 1; min-height: 0; padding: 0 12px 16px">
+      <p style="padding: 4px 10px 12px; font-size: 13.5px; line-height: 1.55; color: #cfd3e5">{{ planner.result.summary }}</p>
+      <div style="display: flex; align-items: center; gap: 10px; padding: 0 10px 10px">
+        <span class="ody-mono" style="color: #9184d9">{{ planner.result.intent.label }}</span>
+        <TravelToggle :mode="planner.travelMode" @change="planner.setTravelMode" />
+        <span style="flex: 1; height: 1px; background: linear-gradient(to right, rgba(145, 132, 217, 0.5), transparent)" />
+        <span class="ody-mono">{{ planner.venues.length }} {{ planner.venues.length === 1 ? 'result' : 'results' }}</span>
+      </div>
+      <ResultRow v-for="view in planner.venues" :key="view.venue.id" :view="view" :now-x="planner.nowX" :mode="planner.travelMode" @select="planner.select" />
+      <div style="padding: 14px 10px 0; display: flex; gap: 8px">
+        <button v-if="planner.venues.length" type="button" class="ody-glowbtn" style="flex: 1">Build my afternoon</button>
+        <button type="button" class="btn btn-secondary" @click="planner.reset()">New request</button>
+      </div>
+    </div>
+
+    <div class="ody-hair" style="opacity: 0.35; margin-top: auto" />
+  </aside>
+</template>

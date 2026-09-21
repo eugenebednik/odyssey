@@ -1,0 +1,208 @@
+<?php
+
+use App\Domain\Coordinates;
+use App\Exceptions\UpstreamException;
+use App\Integrations\Google\GoogleGeocoder;
+use App\Integrations\Google\GooglePlaces;
+use App\Integrations\Google\GoogleWeather;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Factory;
+use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Http;
+
+const MAPS_KEY = 'AIza-test-key';
+
+function googlePlace(array $overrides = []): array
+{
+    return array_replace_recursive([
+        'id' => 'ChIJ-museum',
+        'displayName' => ['text' => 'Museu do Fado'],
+        'primaryTypeDisplayName' => ['text' => 'Museum'],
+        'types' => ['museum', 'tourist_attraction'],
+        'formattedAddress' => 'Largo do Chafariz de Dentro 1, Lisboa',
+        'location' => ['latitude' => 38.7111, 'longitude' => -9.1278],
+        'rating' => 4.4,
+        'userRatingCount' => 5123,
+        'priceLevel' => 'PRICE_LEVEL_INEXPENSIVE',
+        'regularOpeningHours' => ['periods' => daily(10, 18)],
+        'editorialSummary' => ['text' => 'Museum dedicated to fado music.'],
+        'googleMapsUri' => 'https://maps.google.com/?cid=1',
+        'websiteUri' => 'https://www.museudofado.pt',
+        'businessStatus' => 'OPERATIONAL',
+    ], $overrides);
+}
+
+describe('GooglePlaces', function () {
+    $places = fn () => new GooglePlaces(app(Factory::class), MAPS_KEY, 8, 'en');
+    $center = new Coordinates(38.7118, -9.13);
+
+    it('searches concurrently with a field mask and a location bias', function () use ($places, $center) {
+        Http::fake(['places.googleapis.com/*' => Http::response(['places' => [googlePlace()]])]);
+
+        $found = $places()->searchMany(['museum', 'art gallery'], $center, 2000, 20);
+
+        expect($found)->toHaveCount(2);
+        $place = $found[0];
+        expect($place->id)->toBe('ChIJ-museum')
+            ->and($place->name)->toBe('Museu do Fado')
+            ->and($place->kind)->toBe('Museum')
+            ->and($place->location->lat)->toBe(38.7111)
+            ->and($place->rating)->toBe(4.4)
+            ->and($place->ratingCount)->toBe(5123)
+            ->and($place->priceLevel)->toBe(1)
+            ->and($place->regularPeriods)->toHaveCount(7)
+            ->and($place->currentPeriods)->toBeNull()
+            ->and($place->editorialSummary)->toBe('Museum dedicated to fado music.')
+            ->and($place->websiteUrl)->toBe('https://www.museudofado.pt');
+
+        Http::assertSentCount(2);
+        Http::assertSent(function (Request $request) {
+            $body = $request->data();
+
+            return $request->url() === 'https://places.googleapis.com/v1/places:searchText'
+                && $request->hasHeader('X-Goog-Api-Key', MAPS_KEY)
+                && str_contains($request->header('X-Goog-FieldMask')[0], 'places.regularOpeningHours.periods')
+                && ! str_contains($request->header('X-Goog-FieldMask')[0], 'reviews')
+                && $body['textQuery'] === 'museum'
+                && $body['locationBias']['circle']['radius'] === 2000.0
+                && $body['locationBias']['circle']['center'] === ['latitude' => 38.7118, 'longitude' => -9.13];
+        });
+    });
+
+    it('skips closed businesses and malformed entries', function () use ($places, $center) {
+        Http::fake(['*' => Http::response(['places' => [
+            googlePlace(['id' => 'gone', 'businessStatus' => 'CLOSED_PERMANENTLY']),
+            googlePlace(['id' => 'paused', 'businessStatus' => 'CLOSED_TEMPORARILY']),
+            ['id' => 'no-location', 'displayName' => ['text' => 'Nowhere']],
+            ['displayName' => ['text' => 'No id'], 'location' => ['latitude' => 1, 'longitude' => 1]],
+            googlePlace(['id' => 'ok', 'priceLevel' => 'PRICE_LEVEL_UNSPECIFIED']),
+        ]])]);
+
+        $found = $places()->searchMany(['museum'], $center, 2000, 20);
+
+        expect(array_map(fn ($p) => $p->id, $found))->toBe(['ok'])->and($found[0]->priceLevel)->toBeNull();
+    });
+
+    it('caps the radius and page size at the API limits', function () use ($places, $center) {
+        Http::fake(['*' => Http::response(['places' => []])]);
+
+        $places()->searchMany(['park'], $center, 80_000, 99);
+
+        Http::assertSent(fn (Request $r) => $r->data()['locationBias']['circle']['radius'] === 50000.0 && $r->data()['pageSize'] === 20);
+    });
+
+    it('tolerates partial failure but not total failure', function () use ($places, $center) {
+        Http::fake(['*' => Http::sequence()
+            ->push(['places' => [googlePlace()]])
+            ->push(['error' => ['status' => 'RESOURCE_EXHAUSTED']], 429)]);
+        expect($places()->searchMany(['a', 'b'], $center, 2000, 20))->toHaveCount(1);
+    });
+
+    it('fails when every search fails', function () use ($places, $center) {
+        Http::fake(['*' => Http::response(['error' => ['status' => 'PERMISSION_DENIED']], 403)]);
+        expect(fn () => $places()->searchMany(['a', 'b'], $center, 2000, 20))
+            ->toThrow(UpstreamException::class, 'HTTP 403 PERMISSION_DENIED');
+    });
+
+    it('makes no request without queries', function () use ($places, $center) {
+        Http::fake();
+
+        expect($places()->searchMany([], $center, 2000, 20))->toBe([]);
+        Http::assertNothingSent();
+    });
+});
+
+describe('GoogleGeocoder', function () {
+    $geocoder = fn () => new GoogleGeocoder(app(Factory::class), MAPS_KEY, 8, 'en');
+    $component = fn (string $name, string ...$types) => ['long_name' => $name, 'types' => $types];
+
+    it('geocodes typed places into short labels', function () use ($geocoder, $component) {
+        Http::fake(['maps.googleapis.com/*' => Http::response(['status' => 'OK', 'results' => [[
+            'formatted_address' => 'Alfama, Lisbon, Portugal',
+            'geometry' => ['location' => ['lat' => 38.7118, 'lng' => -9.13]],
+            'address_components' => [$component('Alfama', 'neighborhood', 'political'), $component('Lisbon', 'locality', 'political')],
+        ], [
+            'formatted_address' => 'Somewhere without components',
+            'geometry' => ['location' => ['lat' => 1.5, 'lng' => 2.5]],
+        ]]])]);
+
+        expect($geocoder()->search('alfama'))->toBe([
+            ['label' => 'Alfama · Lisbon', 'lat' => 38.7118, 'lng' => -9.13],
+            ['label' => 'Somewhere without components', 'lat' => 1.5, 'lng' => 2.5],
+        ]);
+
+        Http::assertSent(fn (Request $r) => $r['address'] === 'alfama' && $r['key'] === MAPS_KEY && $r['language'] === 'en');
+    });
+
+    it('returns at most five results and an empty list for no match', function () use ($geocoder) {
+        $result = ['formatted_address' => 'X', 'geometry' => ['location' => ['lat' => 1, 'lng' => 1]]];
+        Http::fake(['*' => Http::sequence()
+            ->push(['status' => 'OK', 'results' => array_fill(0, 9, $result)])
+            ->push(['status' => 'ZERO_RESULTS', 'results' => []])]);
+
+        expect($geocoder()->search('x'))->toHaveCount(5)->and($geocoder()->search('atlantis'))->toBe([]);
+    });
+
+    it('reverse geocodes by merging components across results', function () use ($geocoder, $component) {
+        Http::fake(['*' => Http::response(['status' => 'OK', 'results' => [
+            ['formatted_address' => 'R. de São Miguel 1', 'address_components' => [$component('Lisbon', 'locality')]],
+            ['formatted_address' => 'Alfama', 'address_components' => [$component('Alfama', 'neighborhood')]],
+        ]])]);
+
+        expect($geocoder()->reverse(new Coordinates(38.7118, -9.13)))->toBe('Alfama · Lisbon');
+        Http::assertSent(fn (Request $r) => $r['latlng'] === '38.7118,-9.13');
+    });
+
+    it('labels with the city alone, or nothing at all', function () use ($geocoder, $component) {
+        Http::fake(['*' => Http::sequence()
+            ->push(['status' => 'OK', 'results' => [['address_components' => [$component('Porto', 'locality'), $component('Porto', 'sublocality')]]]])
+            ->push(['status' => 'ZERO_RESULTS', 'results' => []])]);
+
+        expect($geocoder()->reverse(new Coordinates(41.14, -8.61)))->toBe('Porto')
+            ->and($geocoder()->reverse(new Coordinates(0, 0)))->toBeNull();
+    });
+
+    it('never leaks the key-bearing URL in errors', function (Closure $fake) use ($geocoder) {
+        Http::fake(['*' => $fake]);
+
+        expect(fn () => $geocoder()->search('lisbon'))->toThrow(function (UpstreamException $e) {
+            $all = $e->getMessage().($e->getPrevious()?->getMessage() ?? '');
+            expect($all)->not->toContain(MAPS_KEY)->not->toContain('maps.googleapis.com');
+        });
+    })->with([
+        'denied' => [fn () => Http::response(['status' => 'REQUEST_DENIED', 'error_message' => 'bad key '.MAPS_KEY])],
+        'http 500' => [fn () => Http::response('oops', 500)],
+        'timeout' => [fn () => throw new ConnectionException('cURL error 28 for https://maps.googleapis.com/?key='.MAPS_KEY)],
+    ]);
+});
+
+describe('GoogleWeather', function () {
+    $weather = fn () => new GoogleWeather(app(Factory::class), MAPS_KEY, 8, 'en');
+    $here = new Coordinates(38.7118, -9.13);
+
+    it('reads current conditions', function () use ($weather, $here) {
+        Http::fake(['weather.googleapis.com/*' => Http::response([
+            'temperature' => ['degrees' => 21.84, 'unit' => 'CELSIUS'],
+            'weatherCondition' => ['description' => ['text' => 'Partly cloudy']],
+            'timeZone' => ['id' => 'Europe/Lisbon'],
+        ])]);
+
+        expect($weather()->conditions($here))->toBe(['temperatureC' => 21.8, 'condition' => 'Partly cloudy', 'timeZone' => 'Europe/Lisbon']);
+        Http::assertSent(fn (Request $r) => $r['location.latitude'] == 38.7118 && $r['unitsSystem'] === 'METRIC');
+    });
+
+    it('degrades to nulls instead of failing the screen', function (Closure $fake) use ($weather, $here) {
+        Http::fake(['*' => $fake]);
+
+        expect($weather()->conditions($here))->toBe(['temperatureC' => null, 'condition' => null, 'timeZone' => null]);
+    })->with([
+        'api disabled' => [fn () => Http::response(['error' => ['status' => 'PERMISSION_DENIED']], 403)],
+        'timeout' => [fn () => throw new ConnectionException('timed out')],
+    ]);
+
+    it('ignores a bogus timezone id', function () use ($weather, $here) {
+        Http::fake(['*' => Http::response(['temperature' => ['degrees' => 20], 'timeZone' => ['id' => 'Mars/Olympus']])]);
+
+        expect($weather()->conditions($here)['timeZone'])->toBeNull();
+    });
+});

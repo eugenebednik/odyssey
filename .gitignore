@@ -1,0 +1,20 @@
+node_modules/
+dist/
+.output/
+.nuxt/
+coverage/
+*.log
+.DS_Store
+
+# secrets — only .env.example is committed
+.env
+.env.*
+!.env.example
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# Xcode
+xcuserdata/
+DerivedData/
+*.xcuserstate
