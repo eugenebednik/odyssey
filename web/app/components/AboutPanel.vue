@@ -96,7 +96,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown, true))
         <p v-for="(para, i) in content.cookies.summary" :key="`c${i}`" class="ody-about-p" data-test="cookies-para">{{ para }}</p>
         <ul class="ody-about-list" data-test="cookies-items">
           <li v-for="item in content.cookies.items" :key="item.name" data-test="cookies-item">
-            <span class="ody-mono" style="color: #d2cefd">{{ item.name }}</span>
+            <span class="ody-mono ody-about-key">{{ item.name }}</span>
             <span style="color: #75798c"> — {{ item.kind }}</span><br>
             {{ item.purpose }} <span style="color: #75798c">{{ item.retention }}</span>
           </li>

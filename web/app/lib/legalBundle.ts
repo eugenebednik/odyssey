@@ -63,28 +63,28 @@ export const BUNDLED_LEGAL: LegalContent = {
   "cookies": {
     "summary": [
       "Odyssey sets no cookies. There is no analytics, no advertising and no tracking of any kind, and nothing is shared with anyone for those purposes.",
-      "Two things are kept in your browser's local storage so the app behaves the way you left it. Both stay on your device, are readable only by this site, and are never sent to us. Clearing your browser data removes them.",
+      "Two things are kept on your device so the app behaves the way you left it — in local storage in your browser, or in the app's own settings on a phone. Both stay on your device, are readable only by Odyssey, and are never sent to us. Clearing your browser data, or the app's data, removes them.",
       "Because these only remember choices you made yourself, they are what the ePrivacy rules call strictly necessary, and no consent is required for them. We tell you about them anyway.",
       "The map is loaded from Google Maps, and Google may set its own cookies or storage when it does. That is outside our control and is governed by Google's own privacy policy."
     ],
     "items": [
       {
         "name": "odyssey.prefs",
-        "kind": "Local storage · first-party",
+        "kind": "On your device · first-party",
         "purpose": "Your display choices: search radius, kilometres or miles, °C or °F, the 12- or 24-hour clock, and walking or driving. Nothing about you or where you have been.",
-        "retention": "Until you clear your browser data."
+        "retention": "Until you clear your browser or app data."
       },
       {
         "name": "odyssey.legal",
-        "kind": "Local storage · first-party",
+        "kind": "On your device · first-party",
         "purpose": "A copy of this notice and its version tag, so the About and Legal panels open instantly and work offline.",
-        "retention": "Until you clear your browser data."
+        "retention": "Until you clear your browser or app data."
       },
       {
         "name": "Session token",
         "kind": "In memory only",
         "purpose": "A short-lived anonymous token that lets the app call our API. It is held in memory, never written to disk, and identifies a session rather than a person.",
-        "retention": "Discarded when you close the tab."
+        "retention": "Discarded when you close the tab or quit the app."
       }
     ]
   },
