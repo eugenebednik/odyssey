@@ -8,6 +8,7 @@ use Anthropic\Core\Exceptions\APIStatusException;
 use Anthropic\Core\Exceptions\RateLimitException;
 use App\Exceptions\UpstreamException;
 use App\Integrations\Llm\StructuredLlm;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /** Claude through the official Anthropic SDK, with schema-constrained JSON output. */
@@ -55,6 +56,14 @@ class ClaudeLlm extends StructuredLlm
         } catch (Throwable $e) {
             throw new UpstreamException('claude', 'Request failed ('.$e::class.').');
         }
+
+        // Debug level, so it is silent in production but can be switched on to watch spend.
+        Log::debug('Claude usage.', [
+            'step' => $schemaName,
+            'model' => $message->model,
+            'input' => $message->usage->inputTokens ?? null,
+            'output' => $message->usage->outputTokens ?? null,
+        ]);
 
         if ($message->stopReason === 'refusal') {
             throw new UpstreamException('claude', 'The model refused the request.');

@@ -18,6 +18,13 @@ watch(isMobile, (mobile) => {
   if (mobile) planner.recenterSearchArea()
 })
 
+/** Focus goes back to whichever "About" / "Legal" button opened the panel. */
+function closeAbout() {
+  const section = planner.aboutSection
+  planner.closeAbout()
+  void nextTick(() => document.querySelector<HTMLElement>(`[data-test=open-${section}]`)?.focus())
+}
+
 /** Cancel / Esc / scrim: nothing changed, and focus goes back to the pill that opened the dialog. */
 function cancelLocationDialog() {
   planner.cancelLocationDialog()
@@ -45,7 +52,9 @@ onBeforeUnmount(() => clearInterval(clock))
     <LocationGate
       v-if="planner.needsLoc || (planner.locDialog && !planner.locating)" v-model="planner.locText" :busy="planner.locBusy" :mobile="isMobile"
       :current="planner.loc ? { name: planner.locNamed ? planner.loc.label : planner.placeName, source: planner.locSource } : null"
+      :copyright="planner.legal.copyright"
       @submit="planner.submitLocation" @use-device="planner.useDevice()" @cancel="cancelLocationDialog"
+      @about="planner.openAbout"
     />
 
     <div
@@ -70,6 +79,10 @@ onBeforeUnmount(() => clearInterval(clock))
         />
       </template>
     </template>
+
+    <AboutPanel
+      v-if="planner.aboutSection" :content="planner.legal" :section="planner.aboutSection" @close="closeAbout"
+    />
 
     <!-- Popovers that must escape a clipping panel (mobile sheet) teleport here. -->
     <div id="ody-overlays" style="position: absolute; inset: 0; pointer-events: none; z-index: 30" />

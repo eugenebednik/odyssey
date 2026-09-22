@@ -75,5 +75,6 @@ const QUICK = ['I want to bike today', 'Show me museums', "I'm here and hungry",
     </template>
 
     <div class="ody-hair" style="opacity: 0.35; margin-top: auto" />
+    <AboutRow :copyright="planner.legal.copyright" style="padding: 8px 22px 10px" @open="planner.openAbout" />
   </aside>
 </template>

@@ -123,6 +123,7 @@ final class FakeAPI: OdysseyAPI, @unchecked Sendable {
     private var _contextCalls: [String] = []
     fileprivate var _travelRequests: [TravelTimesRequest] = []
     fileprivate var _planRequests: [PlanRequest] = []
+    fileprivate var _legalETags: [String?] = []
     fileprivate var _pdfRequests: [(units: UnitSystem, timeFormat: TimeFormat, label: String, planJSON: Data)] = []
 
     var locationResults: Result<[LocationResult], Error> = .success([Fixtures.lisbon])
@@ -144,6 +145,7 @@ final class FakeAPI: OdysseyAPI, @unchecked Sendable {
     /// `nil` builds a plan that visits the requested stops in reverse order.
     var planResult: Result<DayPlan, Error>?
     var planGate: Gate?
+    var legalResult: Result<LegalFetch, Error> = .success(.modified(LegalContent.bundled, etag: "W/\"bundled\""))
     var pdfResult: Result<PlanPDF, Error> = .success(PlanPDF(data: Data("%PDF-1.7 fake".utf8), filename: "odyssey-day-plan-2026-09-20.pdf"))
 
     var searchRequests: [VenueSearchRequest] { lock.withLock { _searchRequests } }
@@ -199,6 +201,14 @@ extension FakeAPI {
         if let planGate { await planGate.wait() }
         if let scripted { return PlanResult(plan: try scripted.get()) }
         return PlanResult(plan: Fixtures.plan(for: request))
+    }
+
+    /// Every `ifNoneMatch` the model sent, in order.
+    var legalETags: [String?] { lock.withLock { _legalETags } }
+
+    func legal(ifNoneMatch etag: String?) async throws -> LegalFetch {
+        lock.withLock { _legalETags.append(etag) }
+        return try legalResult.get()
     }
 
     func planPDF(units: UnitSystem, timeFormat: TimeFormat, locationLabel: String, planJSON: Data, fallbackDate: String) async throws -> PlanPDF {

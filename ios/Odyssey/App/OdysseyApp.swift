@@ -7,6 +7,7 @@ import GoogleMaps
 @main
 struct OdysseyApp: App {
     @State private var model: PlannerModel
+    @State private var legal: LegalModel
 
     init() {
         let config = AppConfig.shared
@@ -15,15 +16,14 @@ struct OdysseyApp: App {
             GMSServices.provideAPIKey(config.googleMapsKey)
         }
         #endif
-        _model = State(initialValue: PlannerModel(
-            api: APIClient(baseURL: config.apiBaseURL),
-            locator: CoreLocationProvider()
-        ))
+        let api = APIClient(baseURL: config.apiBaseURL)
+        _model = State(initialValue: PlannerModel(api: api, locator: CoreLocationProvider()))
+        _legal = State(initialValue: LegalModel(api: api))
     }
 
     var body: some Scene {
         WindowGroup {
-            RootView(model: model)
+            RootView(model: model, legal: legal)
                 .preferredColorScheme(.dark)
                 .tint(Theme.accent)
                 // Layout is tuned to the 390pt mockup; very large sizes still scale, within reason.

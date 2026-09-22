@@ -13,8 +13,9 @@ const props = defineProps<{
   busy?: boolean
   mobile?: boolean
   current?: { name: string; source: LocationSource } | null
+  copyright?: string
 }>()
-const emit = defineEmits<{ 'update:modelValue': [value: string]; submit: [text: string]; 'use-device': []; cancel: [] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: string]; submit: [text: string]; 'use-device': []; cancel: []; about: [section: 'about' | 'legal'] }>()
 
 const DESKTOP_CHIPS = ['Lisbon · Alfama', 'Porto · Ribeira', 'Barcelona · Gràcia']
 const MOBILE_CHIPS = ['Lisbon', 'Porto', 'Barcelona']
@@ -147,6 +148,12 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown, true))
       <div v-if="!mobile" class="ody-mono" style="text-align: center; margin-top: 12px; letter-spacing: 0.06em; text-transform: none; font-size: 11px">
         On a VPN? Device location may point elsewhere — set it manually.
       </div>
+      <!-- Reachable before a location exists too: nobody should have to hand over their
+           whereabouts to read the terms they are agreeing to. -->
+      <AboutRow
+        :copyright="props.copyright ?? ''" :style="{ marginTop: mobile ? '18px' : '14px', justifyContent: 'center' }"
+        @open="section => emit('about', section)"
+      />
     </section>
   </div>
 </template>

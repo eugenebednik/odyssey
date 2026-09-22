@@ -292,7 +292,7 @@ struct PlannerCameraTests {
         #expect(model.mapPadding == MapPadding(top: 176, bottom: 0))
 
         await model.useDeviceLocation()
-        #expect(model.mapPadding == MapPadding(top: 176, bottom: 150))
+        #expect(model.mapPadding == MapPadding(top: 176, bottom: 210))
 
         await model.runQuick("museums")
         #expect(model.mapPadding == MapPadding(top: 176, bottom: 320))

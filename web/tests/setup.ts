@@ -1,4 +1,6 @@
 import { config } from '@vue/test-utils'
+import AboutPanel from '~/components/AboutPanel.vue'
+import AboutRow from '~/components/AboutRow.vue'
 import AgentSteps from '~/components/AgentSteps.vue'
 import DetailCard from '~/components/DetailCard.vue'
 import LocationPill from '~/components/LocationPill.vue'
@@ -20,5 +22,5 @@ import VenueFacts from '~/components/VenueFacts.vue'
 config.global.stubs = { teleport: true }
 // Nuxt auto-imports components; plain Vitest needs the nested ones registered.
 config.global.components = {
-  AgentSteps, DetailCard, LocationPill, PickBox, PlanButton, PlanView, RadarOverlay, TimeField, RadiusControl, ResultRow, TimeSetter, TravelGlyph, TravelToggle, UnitToggle, UserPin, VenueFacts,
+  AboutPanel, AboutRow, AgentSteps, DetailCard, LocationPill, PickBox, PlanButton, PlanView, RadarOverlay, TimeField, RadiusControl, ResultRow, TimeSetter, TravelGlyph, TravelToggle, UnitToggle, UserPin, VenueFacts,
 }

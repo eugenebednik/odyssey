@@ -141,6 +141,14 @@ search paths on its own; the script passes them explicitly.
 - **Radius to 160 km / 100 mi** — non-linear slider (`RadiusScale`: 0.1 below 5, 0.5 to 20, 1 to
   50, 5 above). The hint is walking time up to 5 km / 3 mi, driving time (50 km/h) when driving,
   otherwise nothing. The map zooms out when the radar outgrows the viewport.
+- **About / Legal** — a quiet footer at the bottom of the idle sheet (10pt mono "About · Legal"
+  plus the copyright line) opens one glass panel scrolled to the tapped section: About and privacy
+  paragraphs, the disclaimer blocks, the attributions list and the copyright, with Close pinned
+  and swipe-down to dismiss. The text comes from the unauthenticated `GET /v1/legal` — fetched at
+  most once per launch, cached with its ETag in `UserDefaults`, revalidated with `If-None-Match`
+  (a `304` keeps what is stored), and falling back to the stored copy, then to a copy compiled
+  into `OdysseyKit`, so the panel works offline and never blocks launch. The text is drafted
+  boilerplate, not lawyer-reviewed.
 - **Re-centre button** — 44pt glass circle with the ring-dot mark, shown after panning away.
 
 Preferences (radius, units, travel mode, clock format, temperature unit) live in `UserDefaults`.

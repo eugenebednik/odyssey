@@ -1,5 +1,6 @@
 import type { Coordinates } from '~/types/api'
 import { ApiClient } from './apiClient'
+import { createLegalLoader } from './legal'
 import type { PlannerDeps, Prefs } from './planner'
 
 const PREFS_KEY = 'odyssey.prefs'
@@ -84,6 +85,7 @@ export function browserDeps(apiBase: string): PlannerDeps {
     getPosition: getDevicePosition,
     now: () => new Date(),
     prefs: plannerPrefs,
+    legal: createLegalLoader({ baseUrl: apiBase }),
     saveFile,
     locale: () => (typeof navigator === 'undefined' ? undefined : navigator.language),
   }

@@ -80,6 +80,8 @@ public protocol OdysseyAPI: Sendable {
     func plan(_ request: PlanRequest) async throws -> PlanResult
     /// `planJSON` is the /v1/plans response exactly as received.
     func planPDF(units: UnitSystem, timeFormat: TimeFormat, locationLabel: String, planJSON: Data, fallbackDate: String) async throws -> PlanPDF
+    /// Public endpoint: no session, no token.
+    func legal(ifNoneMatch etag: String?) async throws -> LegalFetch
 }
 
 // MARK: - Client
@@ -160,6 +162,23 @@ public actor APIClient: OdysseyAPI {
         }
         let name = PDFFilename.parse(contentDisposition: response.value(forHTTPHeaderField: "Content-Disposition"))
         return PlanPDF(data: data, filename: name ?? PDFFilename.fallback(date: fallbackDate))
+    }
+
+    /// The About / Legal text. Cacheable and unauthenticated — this request deliberately
+    /// carries no Authorization header, and revalidates with `If-None-Match`.
+    public func legal(ifNoneMatch etag: String? = nil) async throws -> LegalFetch {
+        var request = URLRequest(url: baseURL.appendingPathComponent("v1/legal"))
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let etag, !etag.isEmpty {
+            request.setValue(etag, forHTTPHeaderField: "If-None-Match")
+        }
+
+        let (data, response) = try await perform(request)
+        if response.statusCode == 304 { return .notModified }
+        guard (200..<300).contains(response.statusCode) else {
+            throw Self.error(from: data, response: response)
+        }
+        return .modified(try Self.decode(LegalContent.self, from: data), etag: response.value(forHTTPHeaderField: "ETag"))
     }
 
     // MARK: Plumbing
