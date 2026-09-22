@@ -175,9 +175,16 @@ a:hover { color: var(--ody-accent-400); }
 .ody-timefield-part:focus { outline: none; background: rgba(145, 132, 217, 0.14); }
 .ody-tile-tap { display: block; background: none; border: 0; padding: 0; color: inherit; font-family: inherit; cursor: pointer; text-align: left; }
 .ody-tile-tap:hover { color: #d2cefd; }
-.ody-temp > button { min-width: 0; padding: 3px 4px; font-size: 9px; letter-spacing: 0; text-transform: none; }
-.ody-temp { margin: 0 -5px 0 0; padding: 1px; flex: none; }
-.is-mobile .ody-temp > button { min-height: 0; min-width: 0; }
+/* The °C · °F switch is pinned to the weather tile's top corner, out of the temperature's
+   flow. Inline after the number it was pushed along by the number's width, so a two-digit
+   reading already spilled over the Daylight tile and 100° cleared it by 31px; pinned, it
+   holds the same spot from 5° to -100°, and the number keeps its baseline with the other
+   tiles. Matching .ody-seg's specificity is what keeps the buttons compact: that rule sets
+   a 40px min-width for KM · MI further down the file, and at equal specificity the later
+   rule would win. Mobile has no tile — it uses the weather chip in MobileChrome. */
+.ody-tile-wx { position: relative; }
+.ody-seg.ody-temp { position: absolute; top: 8px; right: 9px; margin: 0; padding: 1px; flex: none; }
+.ody-seg.ody-temp > button { min-width: 0; padding: 3px 4px; font-size: 9px; letter-spacing: 0; text-transform: none; }
 .is-mobile .ody-timefield-part { padding: 11px 0; }
 
 /* — KM · MI — */
