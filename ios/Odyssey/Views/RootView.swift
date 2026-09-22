@@ -74,6 +74,16 @@ struct RootView: View {
             // On launch, try the device first; the gate appears only if that fails.
             await model.useDeviceLocation()
         }
+        .task {
+            #if DEBUG
+            // `simctl launch … -odysseyPanel privacy` opens that panel straight away. The
+            // simulator does not expose the app's accessibility tree to macOS, so this is how a
+            // panel gets reviewed on a virtual device without guessing at tap coordinates.
+            if let raw = UserDefaults.standard.string(forKey: "odysseyPanel") {
+                legalSection = LegalPanelSection(rawValue: raw)
+            }
+            #endif
+        }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             await runClock()

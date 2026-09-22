@@ -114,6 +114,39 @@ public struct LegalContent: Codable, Sendable, Equatable {
         attributions = try container.decodeIfPresent([LegalAttribution].self, forKey: .attributions) ?? []
     }
 
+    /// Mirrors `init(from:)`, and has to: encoding used to be synthesised, which wrote
+    /// `LegalPolicy`'s own property name — `detail` — where the decoder looks for "sections"
+    /// and "items". Nothing noticed until a copy made the round trip, and
+    /// `UserDefaultsLegalStore` re-encodes the fetched content to keep it between launches. So
+    /// from the second launch on, the privacy sections and the cookies table came back empty
+    /// and the panel rendered prose alone, looking finished.
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(app, forKey: .app)
+        try container.encode(tagline, forKey: .tagline)
+        try container.encode(authors, forKey: .authors)
+        try container.encode(year, forKey: .year)
+        try container.encode(copyright, forKey: .copyright)
+        try container.encode(contactEmail, forKey: .contactEmail)
+        try container.encode(about, forKey: .about)
+        try Self.encodePolicy(privacy, into: &container, forKey: .privacy, itemsKey: "sections")
+        try Self.encodePolicy(cookies, into: &container, forKey: .cookies, itemsKey: "items")
+        try container.encode(disclaimer, forKey: .disclaimer)
+        try container.encode(attributions, forKey: .attributions)
+    }
+
+    private static func encodePolicy<Detail: Codable & Sendable & Equatable>(
+        _ policy: LegalPolicy<Detail>, into container: inout KeyedEncodingContainer<CodingKeys>,
+        forKey key: CodingKeys, itemsKey: String
+    ) throws {
+        guard let summaryKey = PolicyKey(stringValue: "summary"),
+              let detailKey = PolicyKey(stringValue: itemsKey)
+        else { return }
+        var nested = container.nestedContainer(keyedBy: PolicyKey.self, forKey: key)
+        try nested.encode(policy.summary, forKey: summaryKey)
+        try nested.encode(policy.detail, forKey: detailKey)
+    }
+
     /// The API nests each policy under its own item key ("sections", "items"); an older
     /// payload may send a bare array of strings, which still decodes as a summary.
     private static func policy<Detail: Codable & Sendable & Equatable>(
@@ -130,7 +163,12 @@ public struct LegalContent: Codable, Sendable, Equatable {
             return LegalPolicy()
         }
         let summary = (try? nested.decode([String].self, forKey: summaryKey)) ?? []
-        let detail = (try? nested.decode([Detail].self, forKey: detailKey)) ?? []
+        var detail = (try? nested.decode([Detail].self, forKey: detailKey)) ?? []
+        // A copy stored by the build that encoded this as "detail" still reads, so an installed
+        // app heals on the next launch instead of waiting for a fetch to replace the cache.
+        if detail.isEmpty, let storedKey = PolicyKey(stringValue: "detail") {
+            detail = (try? nested.decode([Detail].self, forKey: storedKey)) ?? []
+        }
         return LegalPolicy(summary: summary, detail: detail)
     }
 
