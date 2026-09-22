@@ -1,5 +1,5 @@
 import type { HoursStatus, HoursWindow, VenueHours } from '~/types/api'
-import { hhmmToMinutes, minutesToHhmm } from './time'
+import { formatClock, formatClockRange, hhmmToMinutes, minutesToHhmm, type TimeFormat } from './time'
 
 /** Closes within this many minutes → "closing soon" (design README, State). */
 export const CLOSING_SOON_MINUTES = 90
@@ -49,7 +49,7 @@ export function toSpans(today: HoursWindow[]): Span[] {
  * Re-derives a venue's status for the time the user is planning for, from today's windows.
  * Mirrors the API's rules so moving the time setter never needs a round-trip.
  */
-export function deriveStatus(hours: VenueHours, nowMinutes: number): DerivedStatus {
+export function deriveStatus(hours: VenueHours, nowMinutes: number, format: TimeFormat = '24h'): DerivedStatus {
   if (hours.alwaysOpen) return make('open', 'Always open')
   if (hours.today.length === 0) {
     return hours.status === 'unknown' ? make('unknown', 'Hours unavailable') : make('closed', 'Closed for today')
@@ -59,21 +59,21 @@ export function deriveStatus(hours: VenueHours, nowMinutes: number): DerivedStat
   const current = spans.find((s) => nowMinutes >= s.open && nowMinutes < s.close)
   if (current) {
     // A midnight close reads "24:00" (as the API and the design do), not "00:00".
-    const closes = current.close === 1440 ? '24:00' : minutesToHhmm(current.close)
+    const closes = formatClock(current.close === 1440 ? '24:00' : minutesToHhmm(current.close), format)
     return current.close - nowMinutes <= CLOSING_SOON_MINUTES
       ? make('closing_soon', `Closing soon · ${closes}`)
       : make('open', `Open until ${closes}`)
   }
 
   const next = spans.find((s) => s.open > nowMinutes)
-  return next ? make('closed', `Opens ${minutesToHhmm(next.open)}`) : make('closed', 'Closed for today')
+  return next ? make('closed', `Opens ${formatClock(minutesToHhmm(next.open), format)}`) : make('closed', 'Closed for today')
 }
 
 /** "10:00–18:00", "Open 24h", "12:00–15:00 · 19:00–23:00", or "—" when unknown. */
-export function hoursText(hours: VenueHours): string {
+export function hoursText(hours: VenueHours, format: TimeFormat = '24h'): string {
   if (hours.alwaysOpen) return 'Open 24h'
   if (hours.today.length === 0) return hours.status === 'unknown' ? '—' : 'Closed'
-  return hours.today.map((w) => `${w.open}–${w.close}`).join(' · ')
+  return hours.today.map((w) => formatClockRange(w.open, w.close, format)).join(' · ')
 }
 
 export interface BarSegment {

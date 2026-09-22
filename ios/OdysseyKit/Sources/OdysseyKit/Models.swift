@@ -208,11 +208,49 @@ public struct Hours: Codable, Sendable, Equatable {
     }
 }
 
+/// Something specific worth trying at a venue — a dish, a drink, an exhibit. Server-verified:
+/// either the venue's own reviews mention it, or it is well-established common knowledge.
+public struct TryThis: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public enum Source: String, Codable, Sendable, Equatable {
+        /// Praised in this venue's reviews / review summary / editorial text.
+        case reviews
+        /// Common knowledge for a famous place.
+        case wellKnown = "well_known"
+
+        public init(from decoder: Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = Source(rawValue: raw) ?? .wellKnown
+        }
+    }
+
+    public var name: String
+    public var source: Source
+
+    public init(name: String, source: Source) {
+        self.name = name
+        self.source = source
+    }
+
+    public var id: String { name }
+}
+
+public extension Collection<TryThis> {
+    /// Provenance line under the chips. Reviews win when the list mixes both.
+    var provenanceText: String? {
+        guard !isEmpty else { return nil }
+        return contains { $0.source == .reviews } ? "Praised in visitor reviews" : "Widely known"
+    }
+}
+
 public struct Venue: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var name: String
     public var kind: String
     public var blurb: String
+    /// What the place is known or famous for (≤120 chars), or nil.
+    public var knownFor: String?
+    /// 0–3 verified things worth trying. Often empty.
+    public var tryThis: [TryThis]
     public var location: Coordinate
     public var address: String?
     public var distanceMeters: Double
@@ -225,7 +263,8 @@ public struct Venue: Codable, Sendable, Equatable, Identifiable {
     public var websiteUrl: String?
 
     public init(
-        id: String, name: String, kind: String, blurb: String, location: Coordinate,
+        id: String, name: String, kind: String, blurb: String, knownFor: String? = nil,
+        tryThis: [TryThis] = [], location: Coordinate,
         address: String? = nil, distanceMeters: Double, walkMinutes: Int,
         rating: Double? = nil, ratingCount: Int? = nil, priceLevel: Int? = nil,
         hours: Hours, googleMapsUrl: String, websiteUrl: String? = nil
@@ -234,6 +273,8 @@ public struct Venue: Codable, Sendable, Equatable, Identifiable {
         self.name = name
         self.kind = kind
         self.blurb = blurb
+        self.knownFor = knownFor
+        self.tryThis = tryThis
         self.location = location
         self.address = address
         self.distanceMeters = distanceMeters
@@ -244,6 +285,27 @@ public struct Venue: Codable, Sendable, Equatable, Identifiable {
         self.hours = hours
         self.googleMapsUrl = googleMapsUrl
         self.websiteUrl = websiteUrl
+    }
+
+    /// `tryThis` is absent on older payloads — an empty list, not a decoding failure.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        kind = try container.decode(String.self, forKey: .kind)
+        blurb = try container.decode(String.self, forKey: .blurb)
+        knownFor = try container.decodeIfPresent(String.self, forKey: .knownFor)
+        tryThis = try container.decodeIfPresent([TryThis].self, forKey: .tryThis) ?? []
+        location = try container.decode(Coordinate.self, forKey: .location)
+        address = try container.decodeIfPresent(String.self, forKey: .address)
+        distanceMeters = try container.decode(Double.self, forKey: .distanceMeters)
+        walkMinutes = try container.decode(Int.self, forKey: .walkMinutes)
+        rating = try container.decodeIfPresent(Double.self, forKey: .rating)
+        ratingCount = try container.decodeIfPresent(Int.self, forKey: .ratingCount)
+        priceLevel = try container.decodeIfPresent(Int.self, forKey: .priceLevel)
+        hours = try container.decode(Hours.self, forKey: .hours)
+        googleMapsUrl = try container.decode(String.self, forKey: .googleMapsUrl)
+        websiteUrl = try container.decodeIfPresent(String.self, forKey: .websiteUrl)
     }
 }
 

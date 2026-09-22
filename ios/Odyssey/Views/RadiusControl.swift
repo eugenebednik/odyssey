@@ -40,7 +40,10 @@ struct RadiusSheet: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Search radius").odyMono(Theme.accent)
                 Spacer()
-                Text("≈ \(Format.walk(minutes: Format.walkMinutes(forMeters: radius.meters))) on foot").odyMono()
+                // Walking time only while walkable; driving time when driving; else nothing.
+                if let hint = radius.travelHint(mode: model.travelMode) {
+                    Text(hint).odyMono().textCase(nil)
+                }
             }
 
             HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -100,17 +103,13 @@ struct RadiusSheet: View {
         radius.value == radius.value.rounded() ? String(Int(radius.value)) : String(format: "%.1f", radius.value)
     }
 
-    // The slider is logarithmic: most of its travel covers walkable distances.
+    // Non-linear scale from OdysseyKit: 0.1 steps below 5, 0.5 to 20, 1 to 50, 5 above —
+    // precise at walking distances, yet it reaches 160 km / 100 mi.
     static func position(for radius: Radius) -> Double {
-        let range = radius.sliderRange
-        let value = min(range.upperBound, max(range.lowerBound, radius.value))
-        return log(value / range.lowerBound) / log(range.upperBound / range.lowerBound)
+        RadiusScale.position(for: radius.value, unit: radius.unit)
     }
 
-    /// Snapped by OdysseyKit: 0.1 below 5, 0.5 above, inside the unit's range.
     static func radius(at position: Double, unit: DistanceUnit) -> Radius {
-        let range = unit.radiusRange
-        let value = range.lowerBound * pow(range.upperBound / range.lowerBound, min(1, max(0, position)))
-        return Radius(value: value, unit: unit).snapped()
+        Radius(value: RadiusScale.value(at: position, unit: unit), unit: unit)
     }
 }

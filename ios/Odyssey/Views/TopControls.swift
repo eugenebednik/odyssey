@@ -56,8 +56,9 @@ struct TopControls: View {
 
     private func pillRow(withUnits: Bool) -> some View {
         HStack(spacing: 8) {
-            LocationPill(location: model.location) { model.changeLocation() }
-            TimePill(time: model.planningTime, deviceTime: model.deviceTime, source: model.timeSource, action: onChangeTime)
+            // Opens the change-location sheet; nothing is reset until a new place resolves.
+            LocationPill(location: model.location) { model.beginChangeLocation() }
+            TimePill(time: model.planningTime, clockText: model.planningClockText, deviceTime: model.deviceTime, source: model.timeSource, action: onChangeTime)
                 .layoutPriority(1)
             if withUnits {
                 UnitControl(model: model, solid: true).layoutPriority(1)
@@ -117,12 +118,14 @@ private struct LocationPill: View {
 /// The time setter's entry point — same glass pill language as the location pill.
 private struct TimePill: View {
     let time: WallClock
+    /// Already in the user's 12h / 24h format.
+    let clockText: String
     let deviceTime: WallClock
     let source: TimeSource
     let action: () -> Void
 
     private var text: String {
-        time.dateKey == deviceTime.dateKey ? time.clockText : "\(TimeSetterView.shortDate(time)) · \(time.clockText)"
+        time.dateKey == deviceTime.dateKey ? clockText : "\(TimeSetterView.shortDate(time)) · \(clockText)"
     }
 
     var body: some View {

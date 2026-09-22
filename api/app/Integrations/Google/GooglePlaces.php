@@ -22,6 +22,9 @@ class GooglePlaces implements PlacesProvider
         'places.formattedAddress', 'places.location', 'places.rating', 'places.userRatingCount',
         'places.priceLevel', 'places.regularOpeningHours.periods', 'places.currentOpeningHours.periods',
         'places.editorialSummary', 'places.googleMapsUri', 'places.websiteUri', 'places.businessStatus',
+        // Same billing tier as editorialSummary: what visitors actually praise.
+        'places.reviews.text.text', 'places.reviews.rating', 'places.reviewSummary.text.text',
+        'places.generativeSummary.overview.text',
     ];
 
     private const PRICE_LEVELS = [
@@ -65,10 +68,7 @@ class GooglePlaces implements PlacesProvider
                     'textQuery' => $query,
                     'pageSize' => max(1, min(20, $pageSize)),
                     'languageCode' => $this->language,
-                    'locationBias' => ['circle' => [
-                        'center' => ['latitude' => $center->lat, 'longitude' => $center->lng],
-                        'radius' => (float) min(50_000, $radiusMeters),
-                    ]],
+                    'locationRestriction' => ['rectangle' => self::boundingBox($center, $radiusMeters)],
                 ]),
             $textQueries,
         ));
@@ -108,6 +108,51 @@ class GooglePlaces implements PlacesProvider
         return $places;
     }
 
+    /**
+     * Up to four excerpts from positive reviews — praise is what tells us what to try.
+     *
+     * @param  list<array<string, mixed>>  $reviews
+     * @return list<string>
+     */
+    private static function reviewExcerpts(array $reviews): array
+    {
+        $excerpts = [];
+        foreach ($reviews as $review) {
+            $text = trim((string) ($review['text']['text'] ?? ''));
+            if ($text !== '' && ($review['rating'] ?? 5) >= 4) {
+                $excerpts[] = mb_substr(preg_replace('/\s+/u', ' ', $text), 0, 280);
+            }
+        }
+
+        return array_slice($excerpts, 0, 4);
+    }
+
+    /**
+     * The radar's bounding box. A circle is only accepted as a *bias* and only up to
+     * 50 km; a rectangle can be any size and is a hard limit. The caller still applies
+     * the exact circular cut. A box crossing the antimeridian has low.lng > high.lng,
+     * which is how Google expects it.
+     *
+     * @return array{low: array{latitude: float, longitude: float}, high: array{latitude: float, longitude: float}}
+     */
+    public static function boundingBox(Coordinates $center, int $radiusMeters): array
+    {
+        $dLat = $radiusMeters / 111_320;
+        $dLng = $radiusMeters / (111_320 * max(1e-6, cos(deg2rad($center->lat))));
+        $wrap = fn (float $lng) => $dLng >= 180 ? $lng : fmod($lng + 540, 360) - 180;
+
+        return [
+            'low' => [
+                'latitude' => max(-90.0, $center->lat - $dLat),
+                'longitude' => $dLng >= 180 ? -180.0 : $wrap($center->lng - $dLng),
+            ],
+            'high' => [
+                'latitude' => min(90.0, $center->lat + $dLat),
+                'longitude' => $dLng >= 180 ? 180.0 : $wrap($center->lng + $dLng),
+            ],
+        ];
+    }
+
     /** @param array<string, mixed> $raw */
     private function map(array $raw): ?Place
     {
@@ -138,6 +183,8 @@ class GooglePlaces implements PlacesProvider
             editorialSummary: $raw['editorialSummary']['text'] ?? null,
             googleMapsUrl: $raw['googleMapsUri'] ?? null,
             websiteUrl: $raw['websiteUri'] ?? null,
+            reviews: self::reviewExcerpts((array) ($raw['reviews'] ?? [])),
+            reviewSummary: $raw['reviewSummary']['text']['text'] ?? $raw['generativeSummary']['overview']['text'] ?? null,
         );
     }
 }

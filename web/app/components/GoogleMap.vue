@@ -24,6 +24,8 @@ const props = defineProps<{
   radius: Radius
   radiusMeters: number
   areaMoved?: boolean
+  /** The day plan's loop, when one is showing. */
+  planPath?: Coordinates[] | null
   padding: Padding
   mobile?: boolean
 }>()
@@ -58,6 +60,11 @@ let radar: HtmlOverlay | null = null
 let userPin: HtmlOverlay | null = null
 let route: google.maps.Polyline | null = null
 let areaLink: google.maps.Polyline | null = null
+let planLines: google.maps.Polyline[] = []
+let planTimer: ReturnType<typeof setInterval> | undefined
+let hadPlan = false
+/** A radar handle is mid-drag: re-framing now would move the map under the pointer. */
+let radarDragging = false
 let dashTimer: ReturnType<typeof setInterval> | undefined
 const pins = new Map<string, HtmlOverlay>()
 let listeners: google.maps.MapsEventListener[] = []
@@ -119,9 +126,15 @@ function frame() {
   tracker.reset()
   const area = new google.maps.Circle({ center: toLiteral(props.center), radius: props.radiusMeters }).getBounds()
   const bounds = new google.maps.LatLngBounds()
-  if (area) bounds.union(area)
-  bounds.extend(toLiteral(props.user))
-  for (const view of props.venues) bounds.extend(toLiteral(view.venue.location))
+  if (props.planPath?.length) {
+    // A plan on screen: frame the loop (the YOU pin is its start and finish).
+    for (const point of props.planPath) bounds.extend(toLiteral(point))
+    bounds.extend(toLiteral(props.user))
+  } else {
+    if (area) bounds.union(area)
+    bounds.extend(toLiteral(props.user))
+    for (const view of props.venues) bounds.extend(toLiteral(view.venue.location))
+  }
   map.fitBounds(bounds, { ...props.padding })
 }
 
@@ -146,7 +159,10 @@ function drawRadar() {
       label: formatRadius(props.radius),
       interactive: !props.mobile,
       moved: !!props.areaMoved,
-      onResize: (distancePx: number) => emit('preview-radius', radiusFromDrag(distancePx, mpp(), props.radius.unit)),
+      onResize: (distancePx: number) => {
+        radarDragging = true
+        emit('preview-radius', radiusFromDrag(distancePx, mpp(), props.radius.unit))
+      },
       onMove: (delta: Point) => props.center && emit('preview-center', moveByPixels(props.center, delta.x, delta.y, mpp())),
       'onResize-step': (direction: 1 | -1) => emit('preview-radius', stepRadius(props.radius, direction)),
       onNudge: (dir: Point) => {
@@ -154,6 +170,7 @@ function drawRadar() {
         if (props.center) emit('preview-center', offsetCoordinates(props.center, dir.x * by, -dir.y * by))
       },
       onCommit: () => {
+        radarDragging = false
         emit('commit-area')
         // Idle: re-frame for the new area now. With results showing, the fresh result set re-frames.
         if (!props.venues.length) frame()
@@ -244,13 +261,65 @@ function syncPins() {
   }
 }
 
+/** The slider grew the radius past the viewport: zoom out so the whole radar is visible again. */
+function fitGrownRadar() {
+  if (!map || !props.center || radarDragging || props.planPath?.length) return
+  const view = map.getBounds()
+  const area = new google.maps.Circle({ center: toLiteral(props.center), radius: props.radiusMeters }).getBounds()
+  if (view && area && !(view.contains(area.getNorthEast()) && view.contains(area.getSouthWest()))) frame()
+}
+
+/**
+ * The day's loop: a soft glow, the solid accent line, and light dashes flowing in travel direction.
+ * While it shows, the single "selected venue" route is hidden.
+ */
+function syncPlan() {
+  if (!map) return
+  clearInterval(planTimer)
+  for (const line of planLines) line.setMap(null)
+  planLines = []
+  const path = props.planPath?.map(toLiteral)
+  if (!path || path.length < 2) {
+    syncRoute(false)
+    // The plan was closed: back from the loop's framing to the search area's.
+    if (hadPlan) frame()
+    hadPlan = false
+    return
+  }
+  hadPlan = true
+  route?.setMap(null)
+  clearInterval(dashTimer)
+  const flow: google.maps.IconSequence = {
+    icon: { path: 'M 0,-1 0,1', strokeOpacity: 0.9, strokeColor: '#e7e5fe', strokeWeight: 1.2, scale: 2 },
+    offset: '0px',
+    repeat: '24px',
+  }
+  const base = { map, path, clickable: false, geodesic: true }
+  const flowLine = new google.maps.Polyline({ ...base, strokeOpacity: 0, icons: [flow], zIndex: 4 })
+  planLines = [
+    new google.maps.Polyline({ ...base, strokeColor: ACCENT, strokeOpacity: 0.28, strokeWeight: 8, zIndex: 2 }),
+    new google.maps.Polyline({ ...base, strokeColor: ACCENT, strokeOpacity: 1, strokeWeight: 2.5, zIndex: 3 }),
+    flowLine,
+  ]
+  if (!reducedMotion()) {
+    let step = 0
+    planTimer = setInterval(() => {
+      step = (step + 1) % 24
+      flowLine.set('icons', [{ ...flow, offset: `${step}px` }])
+    }, 60)
+  }
+  frame()
+}
+
 /** The route always runs from the USER (not the radar centre) to the selected venue. */
 function syncRoute(panIntoView: boolean) {
   if (!map) return
   clearInterval(dashTimer)
   const selected = props.venues.find((v) => v.selected)
-  if (!selected || !props.user) {
+  if (!selected || !props.user || props.planPath?.length) {
     route?.setMap(null)
+    // In a plan, focusing a stop still brings it into view.
+    if (selected && panIntoView && props.planPath?.length) reveal(toLiteral(selected.venue.location))
     return
   }
   const dash = dashed(ACCENT, 1, 1.5, '12px')
@@ -305,6 +374,7 @@ onMounted(async () => {
     onUserChanged()
     syncPins()
     syncRoute(false)
+    syncPlan()
   } catch {
     emit('failed')
   }
@@ -314,10 +384,14 @@ watch(tracker.panned, (panned) => emit('update:panned', panned), { immediate: tr
 watch([() => props.user?.lat, () => props.user?.lng], onUserChanged)
 watch([() => props.center?.lat, () => props.center?.lng, () => props.radiusMeters, () => props.radius.unit, () => props.areaMoved, () => props.mobile], syncArea)
 watch(() => [props.venues, props.mobile], syncPins, { deep: false })
+watch(() => props.planPath, syncPlan)
+watch(() => props.radiusMeters, fitGrownRadar)
 watch(() => props.venues.find((v) => v.selected)?.venue.id, () => syncRoute(true))
 
 onBeforeUnmount(() => {
   clearInterval(dashTimer)
+  clearInterval(planTimer)
+  for (const line of planLines) line.setMap(null)
   for (const listener of listeners) listener.remove()
   for (const pin of pins.values()) pin.setMap(null)
   pins.clear()

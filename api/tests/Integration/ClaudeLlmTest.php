@@ -1,6 +1,8 @@
 <?php
 
 use Anthropic\Client;
+use Anthropic\Core\BaseClient;
+use App\Contracts\LlmProvider;
 use App\Domain\LocalDateTime;
 use App\Domain\SearchPlan;
 use App\Exceptions\UpstreamException;
@@ -95,3 +97,22 @@ it('turns failures into upstream errors without leaking the key', function (Clos
     // The SDK itself rejects output cut off mid-JSON; either way it must surface as an upstream error.
     'truncated' => [fn () => new Response(200, [], json_encode(['id' => 'm', 'type' => 'message', 'role' => 'assistant', 'model' => 'claude-sonnet-5', 'content' => [['type' => 'text', 'text' => '{"intentKey":"eat']], 'stop_reason' => 'max_tokens', 'stop_sequence' => null, 'usage' => ['input_tokens' => 1, 'output_tokens' => 1]])), '[claude]'],
 ]);
+
+it('sends the workspace header only when one is configured', function () {
+    config(['odyssey.provider_mode' => 'auto', 'odyssey.llm.provider' => 'claude', 'odyssey.anthropic.key' => 'sk-ant-x']);
+
+    $header = function (?string $workspace): ?string {
+        config(['odyssey.anthropic.workspace_id' => $workspace]);
+        app()->forgetInstance(LlmProvider::class);
+
+        $llm = app(LlmProvider::class);
+        $client = (new ReflectionProperty(ClaudeLlm::class, 'client'))->getValue($llm);
+        $options = (new ReflectionProperty(BaseClient::class, 'options'))->getValue($client);
+
+        return $options->extraHeaders['anthropic-workspace-id'] ?? null;
+    };
+
+    expect($header('wrkspc_123'))->toBe('wrkspc_123')
+        ->and($header(null))->toBeNull()
+        ->and($header(''))->toBeNull();
+});

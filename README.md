@@ -7,11 +7,23 @@ the time you choose, on a live Google Map.
 - **Location** comes from the device; if unavailable (or wrong — VPNs!) you set it by hand. It
   can be changed at any time from the pill at the top of the map.
 - **Time** defaults to the device clock and is just as changeable: plan for tonight or tomorrow.
-- **Radius** is the radar on the map: resize it (drag on desktop, slider everywhere), in km or miles.
-- **Units** (metric / imperial) and **travel mode** (walking / driving times via Google Routes)
-  are one tap away on the main screen.
-- An **LLM** (Claude Sonnet by default; GPT-5.5 or Gemini optional) interprets the request and writes the copy;
-  **Google Places** supplies the facts — coordinates, opening hours, ratings — so venues are real.
+- **Radius** is the radar on the map: resize it (drag on desktop, slider everywhere), from a few
+  hundred metres up to 100 mi / 160 km.
+- **Units** (metric / imperial), **temperature** (°C / °F), **clock** (12-hour / 24-hour) and
+  **travel mode** (walking / driving times via Google Routes) are each their own setting, one tap
+  away on the main screen.
+- **Plan my day**: tick two to eight results and get the best round trip through them — out,
+  around and back without doubling back, scheduled around opening hours, drawn on the map and
+  exportable as a styled PDF that prints each stop's address and a Google Maps link. The LLM
+  judges how long each stop deserves and writes the notes; an exact optimiser working from real
+  Google travel times has the last word on the order.
+- Each venue carries its **address**, what it is **known for**, and up to three specific things
+  **worth trying** — dishes, drinks, exhibits. Those suggestions are verified server-side against
+  that venue's own reviews before they are shown, and labelled with where they came from, so the
+  list is trustworthy (and often empty) rather than invented.
+- An **LLM** (Claude Sonnet by default; GPT-5.5 or Gemini optional) interprets the request and
+  writes the copy; **Google Places** supplies the facts — coordinates, opening hours, ratings —
+  so the venues are real.
 - **No user data is stored.** No accounts, no database, no cookies. Sessions are anonymous,
   stateless tokens; the cache holds hashed, expiring query results only.
 
@@ -19,7 +31,7 @@ the time you choose, on a live Google Map.
 ┌────────────┐   ┌────────────┐        ┌──────────────────────────────┐
 │ web (Nuxt) │   │ iOS (Swift)│        │ Claude / OpenAI / Gemini     │
 └─────┬──────┘   └─────┬──────┘   ┌───▶│ Google Places · Geocoding    │
-      └───────┬────────┘          │    │ Google Weather               │
+      └───────┬────────┘          │    │ Google Routes · Weather      │
               ▼                   │    └──────────────────────────────┘
       ┌──────────────┐    ┌───────┴───────┐    ┌───────┐
       │ Nginx :8080  │───▶│ Laravel (FPM) │───▶│ Redis │  15-min response cache

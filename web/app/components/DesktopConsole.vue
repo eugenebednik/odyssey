@@ -17,15 +17,16 @@ const QUICK = ['I want to bike today', 'Show me museums', "I'm here and hungry",
       <div class="ody-logo" />
       <div style="font-weight: 500; font-size: 17px; letter-spacing: -0.01em">Odyssey</div>
       <UnitToggle :units="planner.units" style="margin-left: auto" @change="planner.setUnits" />
-      <TravelToggle v-if="planner.idle" :mode="planner.travelMode" @change="planner.setTravelMode" />
-      <TimeSetter :local-time="planner.localTime" :overridden="planner.timeOverridden" :compact="planner.idle" style="margin-left: 0" @set="planner.setTime" @now="planner.useNow" />
+      <!-- Results carry their own WALK · DRIVE next to the intent label; idle and the plan view get it here. -->
+      <TravelToggle v-if="planner.idle || planner.showingPlan" :mode="planner.travelMode" @change="planner.setTravelMode" />
+      <TimeSetter :local-time="planner.localTime" :overridden="planner.timeOverridden" :compact="planner.idle || planner.showingPlan" :format="planner.timeFormat" style="margin-left: 0" @set="planner.setTime" @now="planner.useNow" @format="planner.setTimeFormat" />
     </header>
 
     <div style="padding: 4px 22px 14px">
       <form style="position: relative" @submit.prevent="planner.submitPrompt()">
         <input
           v-model="planner.prompt" class="ody-in" placeholder="What do you feel like today?" aria-label="What do you feel like today?"
-          autocomplete="off" maxlength="200" style="padding-right: 136px"
+          autocomplete="off" data-1p-ignore data-lpignore="true" data-form-type="other" maxlength="200" style="padding-right: 136px"
         >
         <div style="position: absolute; right: 7px; top: 7px; display: flex; gap: 4px">
           <button type="button" class="btn btn-ghost" style="font-size: 12px" @click="planner.reset()">Clear</button>
@@ -38,15 +39,24 @@ const QUICK = ['I want to bike today', 'Show me museums', "I'm here and hungry",
           <button v-for="q in QUICK" :key="q" type="button" class="ody-chip2" @click="planner.submitPrompt(q)">{{ q }}</button>
         </div>
         <StatTiles
-          :context="planner.context" :radius="planner.radius" :now-minutes="planner.nowMinutes" @update-radius="planner.setRadius"
+          :context="planner.context" :radius="planner.radius" :now-minutes="planner.nowMinutes" :mode="planner.travelMode" :temperature-unit="planner.temperatureUnit" :time-format="planner.timeFormat"
+          @update-temperature="planner.setTemperatureUnit" @update-radius="planner.setRadius"
           @preview-radius="planner.previewRadius" @update-units="planner.setUnits"
         />
       </template>
     </div>
 
     <AgentSteps v-if="planner.thinking" :steps="planner.steps" style="padding: 6px 22px" />
+    <AgentSteps v-else-if="planner.planning" :steps="planner.planSteps" style="padding: 6px 22px" />
 
-    <div v-if="planner.hasResults && planner.result" class="ody-scroll ody-fx" style="flex: 1; min-height: 0; padding: 0 12px 16px">
+    <PlanView
+      v-else-if="planner.showingPlan && planner.plan" :plan="planner.plan" :unit="planner.radius.unit" :time-format="planner.timeFormat" :stale="planner.planStale"
+      :exporting="planner.exporting" :focused-id="planner.selectedId" @export="planner.exportPlan()" @back="planner.closePlan()"
+      @reset="planner.reset()" @replan="planner.planDay()" @focus="planner.focusVenue"
+    />
+
+    <template v-else-if="planner.hasResults && planner.result">
+    <div class="ody-scroll ody-fx" style="flex: 1; min-height: 0; padding: 0 12px 8px">
       <p style="padding: 4px 10px 12px; font-size: 13.5px; line-height: 1.55; color: #cfd3e5">{{ planner.result.summary }}</p>
       <div style="display: flex; align-items: center; gap: 10px; padding: 0 10px 10px">
         <span class="ody-mono" style="color: #9184d9">{{ planner.result.intent.label }}</span>
@@ -54,12 +64,15 @@ const QUICK = ['I want to bike today', 'Show me museums', "I'm here and hungry",
         <span style="flex: 1; height: 1px; background: linear-gradient(to right, rgba(145, 132, 217, 0.5), transparent)" />
         <span class="ody-mono">{{ planner.venues.length }} {{ planner.venues.length === 1 ? 'result' : 'results' }}</span>
       </div>
-      <ResultRow v-for="view in planner.venues" :key="view.venue.id" :view="view" :now-x="planner.nowX" :mode="planner.travelMode" @select="planner.select" />
-      <div style="padding: 14px 10px 0; display: flex; gap: 8px">
-        <button v-if="planner.venues.length" type="button" class="ody-glowbtn" style="flex: 1">Build my afternoon</button>
+      <ResultRow v-for="view in planner.venues" :key="view.venue.id" :view="view" :now-x="planner.nowX" :mode="planner.travelMode" @select="planner.select" @pick="planner.togglePick" />
+      <div v-if="!planner.canPickMore" class="ody-mono ody-pick-hint" data-test="pick-hint">8 stops max</div>
+    </div>
+      <!-- Outside the scroller: "Plan my day" stays in reach however long the list is. -->
+      <div style="padding: 10px 22px 14px; display: flex; gap: 8px">
+        <PlanButton v-if="planner.venues.length" :count="planner.pickedCount" :ready="planner.canPlan" style="flex: 1" @plan="planner.planDay()" />
         <button type="button" class="btn btn-secondary" @click="planner.reset()">New request</button>
       </div>
-    </div>
+    </template>
 
     <div class="ody-hair" style="opacity: 0.35; margin-top: auto" />
   </aside>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useIsMobile } from '~/composables/useIsMobile'
 import { panelPadding } from '~/lib/mapCamera'
 import { usePlannerStore } from '~/stores/planner'
@@ -18,6 +18,12 @@ watch(isMobile, (mobile) => {
   if (mobile) planner.recenterSearchArea()
 })
 
+/** Cancel / Esc / scrim: nothing changed, and focus goes back to the pill that opened the dialog. */
+function cancelLocationDialog() {
+  planner.cancelLocationDialog()
+  void nextTick(() => document.querySelector<HTMLElement>('.ody-pill[title="Change location"]')?.focus())
+}
+
 let clock: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
   void planner.init()
@@ -30,14 +36,16 @@ onBeforeUnmount(() => clearInterval(clock))
   <main class="ody-app" :class="{ 'is-mobile': isMobile }">
     <MapCanvas
       :user="planner.loc" :center="planner.center" :venues="planner.venues" :radius="planner.radius" :radius-meters="planner.radiusMeters"
-      :area-moved="planner.areaMoved" :padding="padding" :dimmed="!planner.hasLoc" :mobile="isMobile" @select="planner.select"
+      :area-moved="planner.areaMoved" :plan-path="planner.planPath" :padding="padding" :dimmed="!planner.hasLoc" :mobile="isMobile" @select="planner.select"
       @preview-radius="planner.previewRadius" @preview-center="planner.previewSearchCenter" @commit-area="planner.commitSearchArea()"
       @recenter-area="planner.recenterSearchArea()"
     />
 
+    <!-- First run: no location, not dismissible. From the pill: over the live screen, dismissible, changes nothing until a new place resolves. -->
     <LocationGate
-      v-if="planner.needsLoc" v-model="planner.locText" :busy="planner.locBusy" :mobile="isMobile" @submit="planner.submitLocation"
-      @use-device="planner.useDevice()"
+      v-if="planner.needsLoc || (planner.locDialog && !planner.locating)" v-model="planner.locText" :busy="planner.locBusy" :mobile="isMobile"
+      :current="planner.loc ? { name: planner.locNamed ? planner.loc.label : planner.placeName, source: planner.locSource } : null"
+      @submit="planner.submitLocation" @use-device="planner.useDevice()" @cancel="cancelLocationDialog"
     />
 
     <div
@@ -58,7 +66,7 @@ onBeforeUnmount(() => clearInterval(clock))
         />
         <DetailCard
           v-if="planner.selected" :key="planner.selected.venue.id" :view="planner.selected" :mode="planner.travelMode"
-          @change-mode="planner.setTravelMode"
+          @change-mode="planner.setTravelMode" @pick="planner.togglePick" @notify="planner.notify"
         />
       </template>
     </template>

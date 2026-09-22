@@ -2,8 +2,10 @@
 
 namespace App\Integrations\Llm;
 
+use App\Contracts\DayPlanner;
 use App\Contracts\LlmProvider;
 use App\Domain\Curation;
+use App\Domain\DayAdvice;
 use App\Domain\LocalDateTime;
 use App\Domain\SearchPlan;
 use App\Exceptions\UpstreamException;
@@ -12,7 +14,7 @@ use App\Exceptions\UpstreamException;
  * Shared behaviour for hosted LLMs: same prompts, same schemas, and the same
  * distrust of whatever comes back. Subclasses only know how to call their API.
  */
-abstract class StructuredLlm implements LlmProvider
+abstract class StructuredLlm implements DayPlanner, LlmProvider
 {
     public function __construct(protected readonly int $maxSearches) {}
 
@@ -53,5 +55,17 @@ abstract class StructuredLlm implements LlmProvider
 
         return Curation::fromUntrusted($data, array_column($candidates, 'id'), $limit)
             ?? throw new UpstreamException($this->name(), 'Curation contained no known venues.');
+    }
+
+    public function adviseDay(array $stops, array $minutes, LocalDateTime $at, string $mode, ?string $locationLabel): DayAdvice
+    {
+        $data = $this->generate(
+            'day_plan',
+            Prompts::daySystem(),
+            Prompts::dayUser(array_map(fn (array $s) => array_diff_key($s, ['defaultDwell' => 1]), $stops), $minutes, $at, $mode, $locationLabel),
+            Prompts::daySchema(),
+        );
+
+        return DayAdvice::fromUntrusted($data, array_column($stops, 'defaultDwell', 'id'));
     }
 }

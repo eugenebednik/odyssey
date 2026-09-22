@@ -8,8 +8,8 @@ const FEET_PER_METER = 3.28084
 export const WALK_METERS_PER_MINUTE = 80
 
 export const RADIUS_LIMITS: Record<DistanceUnit, { min: number; max: number; step: number }> = {
-  km: { min: 0.5, max: 50, step: 0.1 },
-  mi: { min: 0.3, max: 30, step: 0.1 },
+  km: { min: 0.5, max: 160, step: 0.1 },
+  mi: { min: 0.3, max: 100, step: 0.1 },
 }
 
 export const DEFAULT_RADIUS: Radius = { value: 2, unit: 'km' }
@@ -61,10 +61,18 @@ export function formatPriceLevel(level: number | null): string | null {
   return level === 0 ? 'Free' : '€'.repeat(Math.min(4, level))
 }
 
-/** °C, or °F when the user works in miles. */
-export function formatTemperature(weather: Weather | null, unit: DistanceUnit): string {
+export type TemperatureUnit = 'c' | 'f'
+
+/** The temperature unit is its own preference — it does not follow km / mi. */
+export function formatTemperature(weather: Weather | null, unit: TemperatureUnit): string {
   if (!weather) return '—'
-  return `${Math.round(unit === 'mi' ? weather.temperatureF : weather.temperatureC)}°`
+  return `${Math.round(unit === 'f' ? weather.temperatureF : weather.temperatureC)}°`
+}
+
+/** First-run default from the locale's region: the handful of places that think in Fahrenheit. */
+export function defaultTemperatureUnit(locale: string | undefined | null): TemperatureUnit {
+  const region = /[-_]([A-Za-z]{2})\b/.exec(locale ?? '')?.[1]?.toUpperCase()
+  return region && ['US', 'BS', 'BZ', 'KY', 'PW', 'LR', 'FM', 'MH'].includes(region) ? 'f' : 'c'
 }
 
 /** Daylight left at the planned time, e.g. "5h 28m"; "—" when unknown, "Dark" after sunset. */
@@ -104,4 +112,36 @@ export function directionsUrl(user: Coordinates | null, venue: Pick<Venue, 'id' 
   if (venue.id && !venue.id.startsWith('mock-')) params.set('destination_place_id', venue.id)
   params.set('travelmode', mode === 'drive' ? 'driving' : 'walking')
   return `https://www.google.com/maps/dir/?${params.toString()}`
+}
+
+/** City driving pace assumed for the radius hint (50 km/h). */
+export const DRIVE_METERS_PER_MINUTE = 50_000 / 60
+const WALKABLE_RADIUS: Record<DistanceUnit, number> = { km: 5, mi: 3 }
+
+/**
+ * Radius tile sub-label. A walking estimate only makes sense for a walkable radius; driving gets a
+ * by-car estimate; anything else just says the tile is adjustable.
+ */
+export function radiusHint(radius: Radius, mode: TravelMode): string | null {
+  const meters = radiusToMeters(radius)
+  if (mode === 'drive') return `≈ ${formatWalk(Math.max(1, Math.ceil(meters / DRIVE_METERS_PER_MINUTE)))} by car`
+  if (radius.value <= WALKABLE_RADIUS[radius.unit]) return `≈ ${formatWalk(walkMinutesFor(meters))} on foot`
+  return null
+}
+
+/** Plan summaries: "5h 35m", "45m". */
+export function formatDuration(minutes: number): string {
+  const total = Math.max(0, Math.round(minutes))
+  const h = Math.floor(total / 60)
+  const m = total % 60
+  if (h === 0) return `${m}m`
+  return m === 0 ? `${h}h` : `${h}h ${String(m).padStart(2, '0')}m`
+}
+
+/** "Sun 20 Sep" from `YYYY-MM-DD`, without going through a timezone. */
+export function formatPlanDate(date: string): string {
+  const [y, m, d] = date.split('-').map(Number)
+  if (!y || !m || !d) return date
+  const day = new Date(Date.UTC(y, m - 1, d))
+  return `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][day.getUTCDay()]} ${d} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m - 1]}`
 }

@@ -7,11 +7,23 @@ struct LocationGateView: View {
     @Bindable var model: PlannerModel
     let bottomSafeArea: CGFloat
 
+    /// A location is already known: this is the dismissible "change where you are" sheet, not
+    /// the first-run gate. Different copy, a Cancel button, and nothing is reset by opening it.
+    private var isChanging: Bool { model.isChangingLocation && model.location != nil }
+
     var body: some View {
         GeometryReader { proxy in
             ZStack(alignment: .bottom) {
-                UnknownPositionRing()
-                    .position(x: proxy.size.width / 2, y: proxy.size.height * 0.34)
+                if isChanging {
+                    // Tap outside = cancel. The map underneath stays live and undimmed.
+                    Color.black.opacity(0.25)
+                        .ignoresSafeArea()
+                        .onTapGesture { model.cancelChangeLocation() }
+                        .accessibilityHidden(true)
+                } else {
+                    UnknownPositionRing()
+                        .position(x: proxy.size.width / 2, y: proxy.size.height * 0.34)
+                }
 
                 sheet
             }
@@ -25,17 +37,33 @@ struct LocationGateView: View {
                 LogoMark(size: 22)
                 Text("Odyssey").odyFont(16, .medium).foregroundStyle(Theme.text)
                 Spacer()
-                Text("● No GPS").odyMono(Theme.warning)
+                if isChanging {
+                    Text("● Current location").odyMono(Theme.accent)
+                } else {
+                    Text("● No GPS").odyMono(Theme.warning)
+                }
             }
             .padding(.bottom, 18)
 
-            Text("Where are you?")
+            if isChanging, let location = model.location {
+                HStack(spacing: 8) {
+                    Text(location.placeName).odyFont(14, .medium).foregroundStyle(Theme.text).lineLimit(1)
+                    Text(location.source.tag).odyMono(location.source == .manual ? Theme.warning : Theme.accent).fixedSize()
+                }
+                .padding(.bottom, 10)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Current location: \(location.placeName), \(location.source.tag)")
+            }
+
+            Text(isChanging ? "Change where you are?" : "Where are you?")
                 .odyFont(24, .medium, relativeTo: .title)
                 .tracking(-0.48)
                 .foregroundStyle(Theme.text)
                 .accessibilityAddTraits(.isHeader)
 
-            Text("I couldn’t get your location. Tell me where you are and I’ll plan around it.")
+            Text(isChanging
+                 ? "Type a place or use your device. Your results stay until a new location is set."
+                 : "I couldn’t get your location. Tell me where you are and I’ll plan around it.")
                 .odyFont(13.5)
                 .lineSpacing(3)
                 .foregroundStyle(Theme.muted)
@@ -81,16 +109,40 @@ struct LocationGateView: View {
             Button {
                 Task { await model.useDeviceLocation() }
             } label: {
-                Text("Allow location access").frame(maxWidth: .infinity, minHeight: 32)
+                HStack(spacing: 8) {
+                    if model.isLocating { PulsingDots() }
+                    Text(isChanging ? "Use my device location" : "Allow location access")
+                }
+                .frame(maxWidth: .infinity, minHeight: 32)
             }
             .buttonStyle(SecondaryButtonStyle(cornerRadius: 14))
+            .disabled(model.isLocating)
             .padding(.top, 10)
+
+            if isChanging {
+                Button("Cancel") { model.cancelChangeLocation() }
+                    .buttonStyle(GhostButtonStyle(color: Theme.textTertiary))
+                    .frame(maxWidth: .infinity, minHeight: Theme.hitTarget)
+                    .padding(.top, 2)
+            }
         }
         .padding(.top, 24)
         .padding(.horizontal, 22)
         .padding(.bottom, max(34, bottomSafeArea + 12))
-        .overlay(alignment: .top) { AccentHairline() }
+        .overlay(alignment: .top) {
+            VStack(spacing: 8) {
+                AccentHairline()
+                if isChanging { Capsule().fill(Theme.mutedDeep).frame(width: 36, height: 4) }
+            }
+        }
         .glass(SheetShape())
+        // Swipe down to dismiss — only the change sheet; the first-run gate is not dismissible.
+        .gesture(
+            DragGesture(minimumDistance: 12).onEnded { value in
+                if isChanging, value.translation.height > 60 { model.cancelChangeLocation() }
+            }
+        )
+        .accessibilityAction(.escape) { if isChanging { model.cancelChangeLocation() } }
         .fadeUp()
         .animation(.easeOut(duration: 0.2), value: model.locationError)
     }

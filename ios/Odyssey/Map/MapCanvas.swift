@@ -6,11 +6,16 @@ import SwiftUI
 struct MapScene: Equatable {
     struct Pin: Equatable, Identifiable {
         let id: String
+        /// The list index, or the visiting order while a plan is shown.
         let indexText: String
         let name: String
         let coordinate: Coordinate
         let isClosed: Bool
         let isSelected: Bool
+        /// Ticked for "Plan my day" (or a stop of the shown plan): accent ring.
+        var isInDay = false
+        /// A plan is shown and this venue is not part of it.
+        var isDimmed = false
     }
 
     var user: Coordinate?
@@ -18,6 +23,9 @@ struct MapScene: Equatable {
     /// `2 km` / `1.2 mi`, in the chosen units — shown on the radar's edge.
     var radiusLabel: String
     var pins: [Pin]
+    /// The planned loop (road geometry, or straight segments) — drawn as the accent route while
+    /// a plan is shown. Empty otherwise: the route is then user → selected venue.
+    var planRoute: [Coordinate] = []
     /// Screen space under the top controls and the sheet; content is framed in what is left.
     var padding: MapPadding
     /// Latest programmatic camera move; acted on when `commandID` changes.
@@ -26,15 +34,24 @@ struct MapScene: Equatable {
 
     var selected: Pin? { pins.first { $0.isSelected } }
 
+    /// What the accent route connects: the planned loop, else user → selected venue.
+    var routeCoordinates: [Coordinate] {
+        if planRoute.count >= 2 { return planRoute }
+        guard let user, let selected else { return [] }
+        return [user, selected.coordinate]
+    }
+
     @MainActor
     init(model: PlannerModel, safeArea: EdgeInsets) {
         user = model.location?.coordinate
         radiusMeters = model.radius.meters
         radiusLabel = model.radius.displayText
         pins = model.venues.map {
-            Pin(id: $0.id, indexText: $0.indexText, name: $0.venue.name, coordinate: $0.venue.location,
-                isClosed: $0.hours.isClosed, isSelected: $0.isSelected)
+            Pin(id: $0.id, indexText: $0.badgeText, name: $0.venue.name, coordinate: $0.venue.location,
+                isClosed: $0.hours.isClosed, isSelected: $0.isSelected,
+                isInDay: $0.isInDay || $0.planOrder != nil, isDimmed: $0.isDimmed)
         }
+        planRoute = model.planRoute
         // The map is full-bleed, so the home-indicator area counts as covered too.
         let base = model.mapPadding
         padding = model.hasLocation
@@ -219,12 +236,19 @@ struct PinBadge: View {
                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(fill))
                 .overlay(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(pin.isSelected ? Theme.accent : Theme.mutedDeep, lineWidth: 1)
+                        .strokeBorder(pin.isSelected || pin.isInDay ? Theme.accent : Theme.mutedDeep, lineWidth: pin.isInDay && !pin.isSelected ? 1.5 : 1)
                 )
-                .shadow(color: pin.isSelected ? Theme.accent(0.55) : .black.opacity(0.5), radius: pin.isSelected ? 9 : 6, y: pin.isSelected ? 0 : 4)
+                // Ticked for the day: an accent ring just outside the badge.
+                .overlay(
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .strokeBorder(Theme.accent(pin.isInDay ? 0.55 : 0), lineWidth: 1)
+                        .padding(-3)
+                )
+                .shadow(color: pin.isSelected || pin.isInDay ? Theme.accent(0.55) : .black.opacity(0.5), radius: pin.isSelected ? 9 : 6, y: pin.isSelected || pin.isInDay ? 0 : 4)
             LinearGradient(colors: [fill, .clear], startPoint: .top, endPoint: .bottom)
                 .frame(width: 1, height: 10)
         }
+        .opacity(pin.isDimmed ? 0.38 : 1)
     }
 }
 

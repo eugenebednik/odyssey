@@ -1,8 +1,15 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { usePlannerStore } from '~/stores/planner'
+import { formatTemperature } from '~/utils/format'
 
 // 2b — pills + prompt over the map, glass sheet at the bottom.
 const planner = usePlannerStore()
+
+const weatherText = computed(() => {
+  const weather = planner.context?.weather
+  return weather ? `${formatTemperature(weather, planner.temperatureUnit)}${planner.temperatureUnit.toUpperCase()} · ${weather.condition}` : ''
+})
 
 const QUICK: { label: string; prompt: string }[] = [
   { label: 'Bike', prompt: 'I want to bike today' },
@@ -16,12 +23,12 @@ const QUICK: { label: string; prompt: string }[] = [
   <div style="position: absolute; top: calc(12px + env(safe-area-inset-top)); left: 0; right: 0; padding: 0 16px; display: flex; flex-direction: column; gap: 10px; align-items: stretch; z-index: 3">
     <div style="display: flex; justify-content: center; gap: 8px; min-width: 0">
       <LocationPill v-if="planner.loc" :label="planner.loc.label" :coords="planner.locNamed ? null : planner.loc" :source="planner.locSource" mobile style="min-width: 0" @change="planner.changeLocation()" />
-      <TimeSetter :local-time="planner.localTime" :overridden="planner.timeOverridden" mobile style="flex: none" @set="planner.setTime" @now="planner.useNow" />
+      <TimeSetter :local-time="planner.localTime" :overridden="planner.timeOverridden" :format="planner.timeFormat" mobile style="flex: none" @set="planner.setTime" @now="planner.useNow" @format="planner.setTimeFormat" />
     </div>
     <form style="position: relative" @submit.prevent="planner.submitPrompt()">
       <input
         v-model="planner.prompt" class="ody-in" placeholder="What do you feel like?" aria-label="What do you feel like?"
-        autocomplete="off" enterkeyhint="search" maxlength="200"
+        autocomplete="off" data-1p-ignore data-lpignore="true" data-form-type="other" enterkeyhint="search" maxlength="200"
         style="padding-right: 56px; background: rgba(22, 24, 38, 0.85); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px)"
       >
       <button type="submit" class="ody-glowbtn" aria-label="Plan" :disabled="planner.thinking" style="position: absolute; right: 6px; top: 6px; width: 40px; height: 40px; padding: 0; border-radius: 11px">→</button>
@@ -34,7 +41,7 @@ const QUICK: { label: string; prompt: string }[] = [
   <section
     class="ody-glass" aria-label="Results"
     style="position: absolute; left: 0; right: 0; bottom: 0; border-radius: 28px 28px 0 0; transition: height 0.35s cubic-bezier(0.2, 0.8, 0.2, 1); display: flex; flex-direction: column; overflow: hidden; z-index: 2; max-height: calc(100dvh - 150px)"
-    :style="{ height: `calc(${planner.sheetHeight}px + env(safe-area-inset-bottom))` }"
+    :style="{ height: `calc(${planner.sheetHeight}px + env(safe-area-inset-bottom))`, background: planner.showingPlan ? 'rgba(20, 22, 35, 0.9)' : undefined }"
   >
     <div class="ody-hair" style="position: absolute; left: 0; right: 0; top: 0" />
     <button
@@ -49,12 +56,20 @@ const QUICK: { label: string; prompt: string }[] = [
       <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px">
         <UnitToggle :units="planner.units" style="flex: none" @change="planner.setUnits" />
         <TravelToggle :mode="planner.travelMode" style="flex: none" @change="planner.setTravelMode" />
+        <!-- Weather has no tile on mobile: a compact chip, which is also the °C · °F switch. -->
+        <button
+          v-if="planner.context?.weather" type="button" class="ody-chip2" data-test="weather-chip" style="margin-left: auto; min-height: 36px; min-width: 0"
+          :aria-label="`${weatherText} — switch to ${planner.temperatureUnit === 'c' ? 'Fahrenheit' : 'Celsius'}`"
+          @click="planner.setTemperatureUnit(planner.temperatureUnit === 'c' ? 'f' : 'c')"
+        >
+          <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ weatherText }}</span>
+        </button>
       </div>
       <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px">
         <span class="ody-mono" style="color: #9184d9">Located</span>
         <span style="font-size: 13px; font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap" data-test="located">{{ planner.placeName }}</span>
         <RadiusControl
-          :radius="planner.radius" variant="chip" style="margin-left: auto; flex: none" @update="planner.setRadius" @preview="planner.previewRadius"
+          :radius="planner.radius" :mode="planner.travelMode" variant="chip" style="margin-left: auto; flex: none" @update="planner.setRadius" @preview="planner.previewRadius"
           @units="planner.setUnits"
         />
         <button type="button" class="btn btn-ghost" style="font-size: 12px; min-height: 36px" @click="planner.changeLocation()">Change</button>
@@ -65,8 +80,19 @@ const QUICK: { label: string; prompt: string }[] = [
     </div>
 
     <AgentSteps v-if="planner.thinking" :steps="planner.steps" style="padding: 6px 20px 16px; gap: 9px" />
+    <AgentSteps v-else-if="planner.planning" :steps="planner.planSteps" style="padding: 6px 20px 16px; gap: 9px" />
 
-    <template v-if="planner.hasResults && planner.result">
+    <div v-if="planner.showingPlan" style="padding: 0 20px 8px; display: flex; align-items: center; gap: 8px">
+      <UnitToggle :units="planner.units" style="flex: none" @change="planner.setUnits" />
+      <TravelToggle :mode="planner.travelMode" style="flex: none" @change="planner.setTravelMode" />
+    </div>
+    <PlanView
+      v-if="planner.showingPlan && planner.plan" :plan="planner.plan" :unit="planner.radius.unit" :time-format="planner.timeFormat" :stale="planner.planStale"
+      :exporting="planner.exporting" :focused-id="planner.selectedId" @export="planner.exportPlan()" @back="planner.closePlan()"
+      @reset="planner.reset()" @replan="planner.planDay()" @focus="planner.focusVenue"
+    />
+
+    <template v-else-if="planner.hasResults && planner.result && !planner.planning">
       <div style="padding: 0 20px 2px; display: flex; align-items: center; gap: 8px">
         <span class="ody-mono" style="color: #9184d9; white-space: nowrap">{{ planner.result.intent.label }}</span>
         <button
@@ -82,16 +108,21 @@ const QUICK: { label: string; prompt: string }[] = [
         <UnitToggle :units="planner.units" style="flex: none" @change="planner.setUnits" />
         <TravelToggle :mode="planner.travelMode" style="flex: none" @change="planner.setTravelMode" />
         <RadiusControl
-          :radius="planner.radius" variant="chip" style="margin-left: auto; flex: none" @update="planner.setRadius" @preview="planner.previewRadius"
+          :radius="planner.radius" :mode="planner.travelMode" variant="chip" style="margin-left: auto; flex: none" @update="planner.setRadius" @preview="planner.previewRadius"
           @units="planner.setUnits"
         />
       </div>
-      <DetailCard v-if="planner.selected" :view="planner.selected" :mode="planner.travelMode" compact />
-      <div class="ody-scroll" style="flex: 1; min-height: 0; padding: 0 8px 24px">
+      <DetailCard v-if="planner.selected" :view="planner.selected" :mode="planner.travelMode" compact @pick="planner.togglePick" @notify="planner.notify" />
+      <div class="ody-scroll" style="flex: 1; min-height: 0; padding: 0 8px 8px">
         <p v-if="!planner.venues.length || planner.sheet === 'full'" style="padding: 0 12px 10px; font-size: 13px; line-height: 1.5; color: #cfd3e5">
           {{ planner.result.summary }}
         </p>
-        <ResultRow v-for="view in planner.venues" :key="view.venue.id" :view="view" :now-x="planner.nowX" :mode="planner.travelMode" compact @select="planner.select" />
+        <ResultRow v-for="view in planner.venues" :key="view.venue.id" :view="view" :now-x="planner.nowX" :mode="planner.travelMode" compact @select="planner.select" @pick="planner.togglePick" />
+        <div v-if="!planner.canPickMore" class="ody-mono ody-pick-hint" data-test="pick-hint">8 stops max</div>
+      </div>
+      <!-- Outside the scroller: always in reach, however long the list is. -->
+      <div v-if="planner.venues.length" style="padding: 8px 12px calc(12px + env(safe-area-inset-bottom)); flex: none">
+        <PlanButton :count="planner.pickedCount" :ready="planner.canPlan" style="width: 100%; min-height: 44px" @plan="planner.planDay()" />
       </div>
     </template>
   </section>

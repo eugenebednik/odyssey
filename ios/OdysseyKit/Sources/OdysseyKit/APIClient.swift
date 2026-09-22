@@ -77,6 +77,9 @@ public protocol OdysseyAPI: Sendable {
     func context(location: Coordinate, localTime: String) async throws -> ContextResponse
     func searchVenues(_ request: VenueSearchRequest) async throws -> VenueSearchResponse
     func travelTimes(_ request: TravelTimesRequest) async throws -> TravelTimesResponse
+    func plan(_ request: PlanRequest) async throws -> PlanResult
+    /// `planJSON` is the /v1/plans response exactly as received.
+    func planPDF(units: UnitSystem, timeFormat: TimeFormat, locationLabel: String, planJSON: Data, fallbackDate: String) async throws -> PlanPDF
 }
 
 // MARK: - Client
@@ -138,25 +141,51 @@ public actor APIClient: OdysseyAPI {
         try await post("v1/travel-times", body: request)
     }
 
+    public func plan(_ request: PlanRequest) async throws -> PlanResult {
+        let (data, _) = try await send("v1/plans", payload: JSONEncoder().encode(request))
+        return PlanResult(plan: try Self.decode(DayPlan.self, from: data), rawJSON: data)
+    }
+
+    public func planPDF(units: UnitSystem, timeFormat: TimeFormat, locationLabel: String, planJSON: Data, fallbackDate: String) async throws -> PlanPDF {
+        // The plan goes back verbatim, so nothing the server sent is lost in a re-encode.
+        guard let plan = try? JSONSerialization.jsonObject(with: planJSON) as? [String: Any] else {
+            throw APIError.decoding(message: "The plan is not a JSON object.")
+        }
+        let body: [String: Any] = ["units": units.rawValue, "timeFormat": timeFormat.rawValue, "locationLabel": String(locationLabel.prefix(120)), "plan": plan]
+        let payload = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await send("v1/plans/pdf", payload: payload, accept: "application/pdf, application/json")
+        guard data.starts(with: Data("%PDF".utf8)) else {
+            throw APIError.decoding(message: "The export was not a PDF.")
+        }
+        let name = PDFFilename.parse(contentDisposition: response.value(forHTTPHeaderField: "Content-Disposition"))
+        return PlanPDF(data: data, filename: name ?? PDFFilename.fallback(date: fallbackDate))
+    }
+
     // MARK: Plumbing
 
     private func post<Body: Encodable & Sendable, Response: Decodable>(_ path: String, body: Body) async throws -> Response {
-        let payload = try JSONEncoder().encode(body)
+        let (data, _) = try await send(path, payload: JSONEncoder().encode(body))
+        return try Self.decode(Response.self, from: data)
+    }
 
+    /// The one authenticated request path — JSON and raw-data endpoints share the Bearer token,
+    /// the single 401 refresh-and-retry and the error mapping.
+    private func send(_ path: String, payload: Data, accept: String = "application/json") async throws -> (Data, HTTPURLResponse) {
         var token = try await validToken()
-        var (data, response) = try await perform(makeRequest(path, payload: payload, token: token))
+        var (data, response) = try await perform(makeRequest(path, payload: payload, token: token, accept: accept))
 
         // A rejected token is replaced once; a second 401 is surfaced to the caller.
         if response.statusCode == 401 {
             session = nil
             token = try await validToken()
-            (data, response) = try await perform(makeRequest(path, payload: payload, token: token))
+            (data, response) = try await perform(makeRequest(path, payload: payload, token: token, accept: accept))
         }
 
         guard (200..<300).contains(response.statusCode) else {
             throw Self.error(from: data, response: response)
         }
-        return try Self.decode(Response.self, from: data)
+        return (data, response)
     }
 
     private func validToken() async throws -> String {
@@ -184,13 +213,13 @@ public actor APIClient: OdysseyAPI {
         return try Self.decode(Session.self, from: data)
     }
 
-    private func makeRequest(_ path: String, payload: Data, token: String?) -> URLRequest {
+    private func makeRequest(_ path: String, payload: Data, token: String?, accept: String = "application/json") -> URLRequest {
         var request = URLRequest(url: baseURL.appendingPathComponent(path))
         request.httpMethod = "POST"
         request.httpBody = payload
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(accept, forHTTPHeaderField: "Accept")
         if let token {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }

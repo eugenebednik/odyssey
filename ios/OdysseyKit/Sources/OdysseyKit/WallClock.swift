@@ -53,6 +53,11 @@ public struct WallClock: Hashable, Sendable, Comparable {
 
     public var minutesOfDay: Int { hour * 60 + minute }
 
+    /// For display: `14:20` or `2:20 PM`.
+    public func clockText(_ format: TimeFormat) -> String {
+        Format.clock(minutes: minutesOfDay, format)
+    }
+
     public func date(in calendar: Calendar = .current) -> Date? {
         calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))
     }

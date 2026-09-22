@@ -72,6 +72,8 @@ return [
         // low | medium | high | xhigh | max — forwarded as output_config.effort ("" = API default)
         'effort' => env('ANTHROPIC_EFFORT', 'medium'),
         'timeout' => (float) env('ANTHROPIC_HTTP_TIMEOUT', 60),
+        // Required only for organisation-level keys that are not scoped to a workspace.
+        'workspace_id' => env('ANTHROPIC_WORKSPACE_ID'),
     ],
 
     'openai' => [
@@ -99,11 +101,17 @@ return [
         'default_limit' => (int) env('ODYSSEY_SEARCH_DEFAULT_LIMIT', 8),
         'max_searches' => (int) env('ODYSSEY_SEARCH_MAX_QUERIES', 4),
         'candidates_per_search' => (int) env('ODYSSEY_SEARCH_PAGE_SIZE', 20),
+        // How many front-runners get their review excerpts sent to the LLM ("what to try").
+        'review_candidates' => (int) env('ODYSSEY_SEARCH_REVIEW_CANDIDATES', 12),
+        // Venues with at least this many ratings may show well-established common knowledge
+        // ("Mona Lisa") that reviews do not happen to mention; it is labelled as such.
+        'famous_rating_count' => (int) env('ODYSSEY_FAMOUS_RATING_COUNT', 3000),
         'max_candidates_for_llm' => (int) env('ODYSSEY_SEARCH_MAX_CANDIDATES', 30),
         'closing_soon_minutes' => (int) env('ODYSSEY_CLOSING_SOON_MINUTES', 90),
         'walk_meters_per_minute' => (float) env('ODYSSEY_WALK_SPEED_M_PER_MIN', 80),
         'min_radius_meters' => 100,
-        'max_radius_meters' => 50_000,
+        // 100 miles (= 160.9 km): with driving in the mix the radar is no longer walk-sized.
+        'max_radius_meters' => 161_000,
     ],
 
     /*

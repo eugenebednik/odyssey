@@ -81,11 +81,21 @@ export interface VenueHours {
   today: HoursWindow[]
 }
 
+/** Something specific worth trying here — verified server-side against this venue's own reviews. */
+export interface TryThis {
+  name: string
+  source: 'reviews' | 'well_known'
+}
+
 export interface Venue {
   id: string
   name: string
   kind: string
   blurb: string
+  /** What the place is known for (≤120 chars), or null. */
+  knownFor: string | null
+  /** 0–3 verified suggestions; often empty. */
+  tryThis: TryThis[]
   location: Coordinates
   address: string | null
   distanceMeters: number
@@ -132,6 +142,77 @@ export interface TravelTimesResponse {
   mode: TravelMode
   source: string
   results: TravelTimeResult[]
+}
+
+export interface PlanStopRequest extends Coordinates {
+  id: string
+  name: string
+  kind: string
+  /** Straight from the search response. */
+  hours: VenueHours
+  /** Passed through as received so the plan and its PDF can show where to go, why, and what to try. */
+  address?: string | null
+  knownFor?: string | null
+  tryThis?: TryThis[]
+}
+
+export interface PlanRequest {
+  /** The traveller's real position: start and end of the loop. */
+  origin: Coordinates & { label?: string }
+  localTime: string
+  mode: TravelMode
+  /** 2–8, unique ids. */
+  stops: PlanStopRequest[]
+  /** So the API's warning sentences read in the user's clock. */
+  timeFormat?: '12h' | '24h'
+}
+
+export interface PlanStop {
+  id: string
+  order: number
+  name: string
+  kind: string
+  location: Coordinates
+  /** The leg TO this stop. */
+  travelMinutes: number
+  distanceMeters: number
+  arrive: string
+  depart: string
+  waitMinutes: number
+  dwellMinutes: number
+  note: string
+  warning: string | null
+  /** Echoed back from the request (nullable / absent when it was not sent). */
+  address?: string | null
+  knownFor?: string | null
+  tryThis?: TryThis[]
+}
+
+export interface PlanResponse {
+  headline: string
+  mode: TravelMode
+  date: string
+  startTime: string
+  endTime: string
+  endsNextDay: boolean
+  totalMinutes: number
+  travelMinutes: number
+  visitMinutes: number
+  waitMinutes: number
+  distanceMeters: number
+  stops: PlanStop[]
+  returnLeg: { travelMinutes: number; distanceMeters: number; arrive: string }
+  /** Google encoded polyline (precision 5) of the whole loop; null → draw straight segments. */
+  encodedPolyline: string | null
+  meta: { providers: Record<string, string> }
+}
+
+export interface PlanPdfRequest {
+  units: 'metric' | 'imperial'
+  timeFormat?: '12h' | '24h'
+  locationLabel: string
+  /** The plan exactly as received. */
+  plan: PlanResponse
 }
 
 export interface ApiErrorEnvelope {

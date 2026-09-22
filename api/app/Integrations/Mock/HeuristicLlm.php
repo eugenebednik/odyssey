@@ -2,8 +2,10 @@
 
 namespace App\Integrations\Mock;
 
+use App\Contracts\DayPlanner;
 use App\Contracts\LlmProvider;
 use App\Domain\Curation;
+use App\Domain\DayAdvice;
 use App\Domain\LocalDateTime;
 use App\Domain\SearchPlan;
 
@@ -11,7 +13,7 @@ use App\Domain\SearchPlan;
  * Keyword-based stand-in for the LLM. It is the provider for keyless local
  * development and the safety net when the real LLM fails mid-request.
  */
-class HeuristicLlm implements LlmProvider
+class HeuristicLlm implements DayPlanner, LlmProvider
 {
     private const INTENTS = [
         'cycling' => [
@@ -61,6 +63,8 @@ class HeuristicLlm implements LlmProvider
             'id' => $c['id'],
             'kind' => $c['kind'] ?? null,
             'blurb' => (string) ($c['about'] ?? ''),
+            'knownFor' => null,
+            'tryThis' => [], // naming dishes from reviews needs a language model
         ], array_slice($candidates, 0, $limit));
 
         $open = count(array_filter($picks, fn (array $p) => in_array(
@@ -77,5 +81,11 @@ class HeuristicLlm implements LlmProvider
         );
 
         return new Curation($summary, array_values($picks));
+    }
+
+    /** No opinions of its own: default visit lengths, the given order, no notes. The optimiser does the rest. */
+    public function adviseDay(array $stops, array $minutes, LocalDateTime $at, string $mode, ?string $locationLabel): DayAdvice
+    {
+        return DayAdvice::fromUntrusted([], array_column($stops, 'defaultDwell', 'id'));
     }
 }

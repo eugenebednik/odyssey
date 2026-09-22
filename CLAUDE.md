@@ -13,6 +13,9 @@ package). `docs/api-contract.md` is the source of truth — change it before any
 - **Opening status is never cached** — `VenueSearchService::present()` recomputes it per request.
 - LLM providers (`claude` default, `openai`, `gemini`) extend `StructuredLlm` and share `Prompts`;
   add a provider there, never in a controller or service.
+- Day plans: the LLM advises (dwell, notes, proposed order) but `RouteOptimizer` decides the
+  order; never let model output set geometry or times directly. The PDF is rendered from
+  validated, escaped client data with remote fetching disabled.
 - Only `App\Integrations` may make HTTP calls; controllers never touch providers directly.
 - Google Geocoding/Weather put the key in the URL: never include URLs or chained HTTP
   exceptions in `UpstreamException` messages.

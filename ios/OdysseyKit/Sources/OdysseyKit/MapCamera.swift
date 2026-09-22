@@ -88,6 +88,8 @@ public enum MapCameraCommand: Equatable, Sendable {
     case fit(GeoBounds)
     /// Pan to a coordinate, keeping the zoom (re-centre).
     case moveTo(Coordinate)
+    /// Zoom out to the radar only if it has outgrown the visible area (live radius slider).
+    case ensureRadar(center: Coordinate, radiusMeters: Double)
     /// Bring a coordinate into view — only acted on if it is currently off-screen, in which
     /// case the map fits `bounds` (user + venue, so the route is visible end to end).
     case reveal(Coordinate, bounds: GeoBounds)
@@ -144,21 +146,46 @@ public final class MapCameraModel {
     /// The radius changed. Without results the circle is re-framed; with results the search
     /// re-runs and `showResults` follows.
     public func setRadius(_ meters: Double, reframe: Bool = true) {
+        let grew = meters > radiusMeters
         radiusMeters = meters
-        // Live slider previews and unit switches resize the radar without moving the camera.
-        guard reframe, let user, results.isEmpty else { return }
+        guard let user else { return }
+        guard reframe, results.isEmpty else {
+            // Live slider previews and unit switches leave the camera alone — unless the radar
+            // has outgrown the viewport, which only the view can tell.
+            if grew {
+                command = .ensureRadar(center: user, radiusMeters: meters)
+                commandID += 1
+            }
+            return
+        }
         issue(.frame(center: user, radiusMeters: meters))
     }
 
     /// After a search: fit results + user. No results → back to the radius framing.
-    public func showResults(_ venues: [Coordinate]) {
+    public func showResults(_ venues: [Coordinate], includingRadar: Bool = false) {
         guard let user else { return }
         results = venues
-        guard let bounds = GeoBounds(coordinates: venues + [user]), !venues.isEmpty else {
+        guard var bounds = GeoBounds(coordinates: venues + [user]), !venues.isEmpty else {
             issue(.frame(center: user, radiusMeters: radiusMeters))
             return
         }
+        if includingRadar {
+            // After a radius change the whole (new) search area should be on screen too.
+            let radar = GeoBounds(center: user, radiusMeters: radiusMeters)
+            bounds = bounds.including(radar.southWest).including(radar.northEast)
+        }
         issue(.fit(bounds))
+    }
+
+    /// A day plan: fit the whole loop (route geometry, stops and the user).
+    public func showPlan(route: [Coordinate]) {
+        guard let user, let bounds = GeoBounds(coordinates: route + [user]) else { return }
+        issue(.fit(bounds))
+    }
+
+    /// "Back to results": frame the venues again.
+    public func showResultsAgain() {
+        showResults(results)
     }
 
     /// "New request": back to the radius framing around the user.
@@ -198,6 +225,13 @@ public final class MapCameraModel {
 
     /// Whether a `.reveal` should move the camera, given the region currently visible inside
     /// the padding. Unknown region → move, so a selection is never left hidden.
+    /// Whether the radar no longer fits inside the visible region.
+    public nonisolated static func radarOutgrows(center: Coordinate, radiusMeters: Double, visible: GeoBounds?) -> Bool {
+        guard let visible else { return true }
+        let box = GeoBounds(center: center, radiusMeters: radiusMeters)
+        return !(visible.contains(box.southWest) && visible.contains(box.northEast))
+    }
+
     public nonisolated static func needsReveal(_ coordinate: Coordinate, visible: GeoBounds?) -> Bool {
         guard let visible else { return true }
         return !visible.insetBy(fraction: revealEdgeFraction).contains(coordinate)
@@ -210,7 +244,8 @@ public final class MapCameraModel {
 /// pan / zoom / fit behaviour Google Maps provides, so both maps feel the same.
 public struct FlatMapCamera: Equatable, Sendable {
     public static let minMetersPerPoint = 0.25
-    public static let maxMetersPerPoint = 1_500.0
+    /// Far enough out for a 160 km radar on a phone.
+    public static let maxMetersPerPoint = 4_000.0
     /// Fitting never zooms in tighter than this, however close the pins are.
     public static let minFitSpanMeters = 300.0
 
@@ -303,6 +338,9 @@ public struct FlatMapCamera: Equatable, Sendable {
             return Self.fitting(bounds, in: size, padding: padding)
         case .moveTo(let coordinate):
             return moved(to: coordinate)
+        case .ensureRadar(let center, let radiusMeters):
+            guard MapCameraModel.radarOutgrows(center: center, radiusMeters: radiusMeters, visible: visibleBounds(in: size, padding: padding)) else { return self }
+            return Self.fitting(GeoBounds(center: center, radiusMeters: radiusMeters), in: size, padding: padding, margin: 24)
         case .reveal(let coordinate, let bounds):
             guard MapCameraModel.needsReveal(coordinate, visible: visibleBounds(in: size, padding: padding)) else { return self }
             return Self.fitting(bounds, in: size, padding: padding)

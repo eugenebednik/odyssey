@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError } from '~/lib/apiClient'
-import { SEARCH_AREA_DEBOUNCE_MS, SHEET_HEIGHTS, createPlanner, isCoordinateLabel, type PlannerDeps, type Prefs } from '~/lib/planner'
+import { MAX_STOPS, SEARCH_AREA_DEBOUNCE_MS, SHEET_HEIGHTS, createPlanner, isCoordinateLabel, type PlannerDeps, type Prefs } from '~/lib/planner'
 import type {
-  LocationSearchResponse, ReverseLocationResponse, TravelTimesRequest, TravelTimesResponse, VenueSearchRequest, VenueSearchResponse,
+  LocationSearchResponse, PlanPdfRequest, PlanRequest, PlanResponse, ReverseLocationResponse, TravelTimesRequest, TravelTimesResponse, VenueSearchRequest, VenueSearchResponse,
 } from '~/types/api'
-import { LISBON, makeHours, makeResponse, makeVenue } from '../fixtures'
+import { LISBON, makeHours, makePlan, makeResponse, makeVenue } from '../fixtures'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -23,6 +23,7 @@ const flush = async () => {
 function setup(options: { position?: 'ok' | 'denied'; saved?: Partial<Prefs> | null; locale?: string } = {}) {
   const clock = { now: new Date(2026, 8, 20, 14, 20) }
   const saved: Prefs[] = []
+  const files: { blob: Blob; filename: string }[] = []
   const api = {
     searchLocations: vi.fn(async (query: string): Promise<LocationSearchResponse> => ({ results: [{ ...LISBON, label: `${query} (found)` }] })),
     reverseLocation: vi.fn(async (): Promise<ReverseLocationResponse> => ({ location: LISBON })),
@@ -32,6 +33,8 @@ function setup(options: { position?: 'ok' | 'denied'; saved?: Partial<Prefs> | n
       timeZone: 'Europe/Lisbon',
     })),
     searchVenues: vi.fn(async (_request: VenueSearchRequest): Promise<VenueSearchResponse> => makeResponse()),
+    planDay: vi.fn(async (request: PlanRequest): Promise<PlanResponse> => makePlan({ mode: request.mode })),
+    planPdf: vi.fn(async (_request: PlanPdfRequest) => ({ blob: new Blob(['%PDF']), filename: 'odyssey-day-plan-2026-09-20.pdf' as string | null })),
     travelTimes: vi.fn(async (request: TravelTimesRequest): Promise<TravelTimesResponse> => ({
       mode: request.mode,
       source: 'google',
@@ -47,8 +50,9 @@ function setup(options: { position?: 'ok' | 'denied'; saved?: Partial<Prefs> | n
     now: () => clock.now,
     prefs: { load: () => options.saved ?? null, save: (p) => void saved.push(p) },
     locale: () => options.locale,
+    saveFile: (blob, filename) => void files.push({ blob, filename }),
   }
-  return { planner: createPlanner(deps), api, deps, clock, saved }
+  return { planner: createPlanner(deps), api, deps, clock, saved, files }
 }
 
 describe('location gate → locating → idle', () => {
@@ -222,14 +226,20 @@ describe('idle → thinking → results', () => {
     expect(planner.sheetHeight.value).toBe(SHEET_HEIGHTS.idle)
   })
 
-  it('the location pill returns to the gate and clears results', async () => {
+  it('the location pill opens the change dialog and resets NOTHING', async () => {
     const { planner } = await located()
     await planner.submitPrompt('museums')
+    planner.select('v1')
+    planner.togglePick('v1')
     planner.changeLocation()
-    expect(planner.needsLoc.value).toBe(true)
-    expect(planner.result.value).toBeNull()
-    expect(planner.prompt.value).toBe('')
-    expect(planner.context.value).toBeNull()
+    expect(planner.locDialog.value).toBe(true)
+    expect(planner.needsLoc.value).toBe(false) // not the first-run gate
+    expect(planner.loc.value).toEqual(LISBON)
+    expect(planner.hasResults.value).toBe(true)
+    expect(planner.prompt.value).toBe('museums')
+    expect(planner.selectedId.value).toBe('v1')
+    expect(planner.pickedIds.value).toEqual(['v1'])
+    expect(planner.context.value).not.toBeNull()
   })
 
   it('drops a response that arrives after the user moved on', async () => {
@@ -237,12 +247,12 @@ describe('idle → thinking → results', () => {
     const slow = deferred<VenueSearchResponse>()
     api.searchVenues.mockReturnValueOnce(slow.promise)
     const pending = planner.submitPrompt('museums')
-    planner.changeLocation()
+    planner.reset()
     slow.resolve(makeResponse())
     await pending
     expect(planner.result.value).toBeNull()
     expect(planner.thinking.value).toBe(false)
-    expect(planner.needsLoc.value).toBe(true)
+    expect(planner.idle.value).toBe(true)
   })
 })
 
@@ -349,15 +359,15 @@ describe('radius', () => {
     expect(setup().planner.radius.value).toEqual({ value: 2, unit: 'km' })
     const { planner } = setup({ saved: { radius: { value: 900, unit: 'mi' } } })
     await planner.init()
-    expect(planner.radius.value).toEqual({ value: 30, unit: 'mi' })
-    expect(planner.radiusMeters.value).toBe(48280)
+    expect(planner.radius.value).toEqual({ value: 100, unit: 'mi' })
+    expect(planner.radiusMeters.value).toBe(160934)
   })
 
   it('persists changes and only the radius', async () => {
     const { planner, saved } = setup()
     await planner.init()
     await planner.setRadius({ value: 5, unit: 'km' })
-    expect(saved).toEqual([{ radius: { value: 5, unit: 'km' }, travelMode: 'walk' }])
+    expect(saved).toEqual([{ radius: { value: 5, unit: 'km' }, travelMode: 'walk', timeFormat: '24h', temperatureUnit: 'c' }])
   })
 
   it('does not search in idle, re-searches when results are showing', async () => {
@@ -433,7 +443,7 @@ describe('units (KM · MI)', () => {
     expect(planner.venues.value[0]?.dist).toBe('0.4 mi')
     expect(api.searchVenues).not.toHaveBeenCalled()
     expect(api.travelTimes).not.toHaveBeenCalled()
-    expect(saved.at(-1)).toEqual({ radius: { value: 1.2, unit: 'mi' }, travelMode: 'walk' })
+    expect(saved.at(-1)).toMatchObject({ radius: { value: 1.2, unit: 'mi' }, travelMode: 'walk' })
 
     planner.setUnits('imperial') // no-op
     planner.setUnits('metric')
@@ -478,7 +488,7 @@ describe('radar = search area', () => {
     planner.previewRadius({ value: 7.3, unit: 'km' })
     expect(planner.radius.value).toEqual({ value: 7.5, unit: 'km' }) // 0.5 steps from 5 up
     planner.previewRadius({ value: 400, unit: 'km' })
-    expect(planner.radius.value.value).toBe(50)
+    expect(planner.radius.value.value).toBe(160)
     expect(api.searchVenues).not.toHaveBeenCalled()
 
     planner.previewRadius({ value: 4, unit: 'km' })
@@ -596,8 +606,10 @@ describe('radar = search area', () => {
     await planner.submitLocation('Porto')
     expect(planner.searchCenter.value).toBeNull()
     planner.previewSearchCenter(elsewhere)
-    planner.changeLocation()
-    expect(planner.searchCenter.value).toBeNull()
+    planner.changeLocation() // just the dialog: the radar stays where the user dragged it
+    expect(planner.searchCenter.value).toEqual(elsewhere)
+    planner.cancelLocationDialog()
+    expect(planner.searchCenter.value).toEqual(elsewhere)
   })
 })
 
@@ -764,5 +776,435 @@ describe('naming the location', () => {
     await planner.submitLocation('my hotel')
     expect(planner.placeName.value).toBe('my hotel')
     expect(planner.locNamed.value).toBe(false)
+  })
+})
+
+describe('plan my day — picking', () => {
+  const many = () => makeResponse(Array.from({ length: 10 }, (_, i) => makeVenue({ id: `p${i}`, name: `Place ${i}` })))
+
+  async function withResults(response = makeResponse()) {
+    const ctx = setup()
+    await ctx.planner.init()
+    ctx.api.searchVenues.mockResolvedValueOnce(response)
+    await ctx.planner.submitPrompt('museums')
+    await flush()
+    return ctx
+  }
+
+  it('ticking is separate from focusing a row', async () => {
+    const { planner } = await withResults()
+    planner.togglePick('v1')
+    expect(planner.pickedIds.value).toEqual(['v1'])
+    expect(planner.selectedId.value).toBeNull() // no detail card
+    expect(planner.venues.value.map((v) => v.picked)).toEqual([true, false])
+
+    planner.select('v2')
+    expect(planner.pickedIds.value).toEqual(['v1']) // focusing does not tick
+    planner.togglePick('v1')
+    expect(planner.pickedIds.value).toEqual([])
+    planner.togglePick('nope') // not a result
+    expect(planner.pickedIds.value).toEqual([])
+  })
+
+  it(`at most ${MAX_STOPS}: the remaining boxes disable, un-ticking frees one`, async () => {
+    const { planner } = await withResults(many())
+    for (let i = 0; i < 10; i++) planner.togglePick(`p${i}`)
+    expect(planner.pickedCount.value).toBe(8)
+    expect(planner.canPickMore.value).toBe(false)
+    expect(planner.venues.value.filter((v) => v.pickDisabled).map((v) => v.venue.id)).toEqual(['p8', 'p9'])
+    expect(planner.venues.value[0]?.pickDisabled).toBe(false) // a ticked box can always be un-ticked
+
+    planner.togglePick('p0')
+    expect(planner.canPickMore.value).toBe(true)
+    expect(planner.venues.value.some((v) => v.pickDisabled)).toBe(false)
+  })
+
+  it('the button needs at least two', async () => {
+    const { planner } = await withResults()
+    expect(planner.canPlan.value).toBe(false)
+    planner.togglePick('v1')
+    expect(planner.canPlan.value).toBe(false)
+    planner.togglePick('v2')
+    expect(planner.canPlan.value).toBe(true)
+  })
+
+  it('picks survive time, unit, clock-format and travel-mode changes', async () => {
+    const { planner } = await withResults()
+    planner.togglePick('v1')
+    planner.togglePick('v2')
+    await planner.setTime('2026-09-20T17:00')
+    planner.setUnits('imperial')
+    planner.setTimeFormat('12h')
+    planner.setTemperatureUnit('f')
+    await planner.setTravelMode('drive')
+    planner.select('v1')
+    expect(planner.pickedIds.value).toEqual(['v1', 'v2'])
+  })
+
+  it('cleared by "New request", by a new search and by a new location — not by opening or cancelling the dialog', async () => {
+    const a = await withResults()
+    a.planner.togglePick('v1')
+    a.planner.reset()
+    expect(a.planner.pickedIds.value).toEqual([])
+
+    const b = await withResults()
+    b.planner.togglePick('v1')
+    await b.planner.submitPrompt('somewhere to eat')
+    expect(b.planner.pickedIds.value).toEqual([])
+
+    const c = await withResults()
+    c.planner.togglePick('v1')
+    c.planner.changeLocation()
+    c.planner.cancelLocationDialog()
+    expect(c.planner.pickedIds.value).toEqual(['v1'])
+    c.planner.changeLocation()
+    await c.planner.submitLocation('Porto')
+    expect(c.planner.pickedIds.value).toEqual([])
+    expect(c.planner.locDialog.value).toBe(false)
+  })
+})
+
+describe('plan my day — the plan', () => {
+  async function picked(options: Parameters<typeof setup>[0] = {}) {
+    const ctx = setup(options)
+    await ctx.planner.init()
+    await ctx.planner.submitPrompt('museums')
+    await flush()
+    ctx.planner.togglePick('v2')
+    ctx.planner.togglePick('v1')
+    return ctx
+  }
+
+  it('does nothing with fewer than two picks', async () => {
+    const { planner, api } = await picked()
+    planner.togglePick('v1')
+    await planner.planDay()
+    expect(api.planDay).not.toHaveBeenCalled()
+  })
+
+  it('payload: origin is the USER (with label) even when the radar is moved; planning time, mode, clock format, hours as received', async () => {
+    const { planner, api } = await picked()
+    planner.previewSearchCenter({ lat: LISBON.lat + 0.05, lng: LISBON.lng + 0.05 })
+    await planner.setTime('2026-09-20T10:00')
+    await planner.setTravelMode('drive')
+    planner.setTimeFormat('12h')
+    await planner.planDay()
+
+    const [first, second] = makeResponse().venues
+    // Everything the plan and its PDF show travels with the stop, exactly as the search returned it.
+    const extras = {
+      address: 'R. Example 1, Lisboa',
+      knownFor: 'Impressionist collection and rooftop view',
+      tryThis: [{ name: 'Water Lilies room', source: 'reviews' }],
+    }
+    expect(api.planDay).toHaveBeenCalledWith({
+      origin: { lat: LISBON.lat, lng: LISBON.lng, label: 'Alfama · Lisbon' },
+      localTime: '2026-09-20T10:00',
+      mode: 'drive',
+      timeFormat: '12h',
+      stops: [ // result order, not tick order — the API decides the visiting order
+        { id: 'v1', name: 'City Museum of Art', kind: 'Art museum', lat: 38.7139, lng: -9.1334, hours: first!.hours, ...extras },
+        { id: 'v2', name: 'Museum of Design', kind: 'Art museum', lat: 38.7139, lng: -9.1334, hours: second!.hours, ...extras },
+      ],
+    })
+  })
+
+  it('a venue with nothing extra sends nulls / an empty list, never invented values', async () => {
+    const { planner, api } = setup()
+    await planner.init()
+    api.searchVenues.mockResolvedValueOnce(makeResponse([
+      makeVenue({ id: 'b1', address: null, knownFor: null, tryThis: [] }),
+      makeVenue({ id: 'b2', address: null, knownFor: null, tryThis: [] }),
+    ]))
+    await planner.submitPrompt('museums')
+    await flush()
+    planner.togglePick('b1')
+    planner.togglePick('b2')
+    await planner.planDay()
+    expect(api.planDay.mock.calls[0]![0].stops[0]).toMatchObject({ address: null, knownFor: null, tryThis: [] })
+  })
+
+  it('shows the planning steps, then the plan: full sheet, order badges, others dimmed, selection cleared', async () => {
+    const { planner, api } = await picked()
+    api.searchVenues.mockResolvedValueOnce(makeResponse([makeVenue(), makeVenue({ id: 'v2' }), makeVenue({ id: 'v3', name: 'Elsewhere' })]))
+    await planner.submitPrompt('museums again')
+    planner.togglePick('v1')
+    planner.togglePick('v2')
+    planner.select('v3')
+    const gate = deferred<PlanResponse>()
+    api.planDay.mockReturnValueOnce(gate.promise)
+
+    const pending = planner.planDay()
+    expect(planner.planning.value).toBe(true)
+    expect(planner.canPlan.value).toBe(false)
+    expect(planner.planSteps.value.map((s) => s.text)).toEqual([
+      'Measuring the roads between your picks', 'Working out how long each deserves', 'Closing the loop back to you',
+    ])
+    expect(planner.sheetHeight.value).toBe(SHEET_HEIGHTS.thinking)
+    gate.resolve(makePlan())
+    await pending
+
+    expect(planner.showingPlan.value).toBe(true)
+    expect(planner.planSteps.value).toEqual([])
+    expect(planner.sheetHeight.value).toBe(SHEET_HEIGHTS.full)
+    expect(planner.selectedId.value).toBeNull()
+    expect(planner.venues.value.map((v) => [v.venue.id, v.planOrder, v.dimmed])).toEqual([['v1', 2, false], ['v2', 1, false], ['v3', null, true]])
+  })
+
+  it('draws the loop: straight legs user → stops → user without a polyline, the road geometry with one', async () => {
+    const { planner, api } = await picked()
+    await planner.planDay()
+    const home = { lat: LISBON.lat, lng: LISBON.lng }
+    expect(planner.planPath.value).toEqual([home, { lat: 38.7139, lng: -9.1334 }, { lat: 38.716, lng: -9.129 }, home])
+
+    api.planDay.mockResolvedValueOnce(makePlan({ encodedPolyline: '_p~iF~ps|U_ulLnnqC_mqNvxq`@' }))
+    await planner.planDay()
+    expect(planner.planPath.value).toEqual([{ lat: 38.5, lng: -120.2 }, { lat: 40.7, lng: -120.95 }, { lat: 43.252, lng: -126.453 }])
+    planner.closePlan()
+    expect(planner.planPath.value).toBeNull()
+  })
+
+  it('an error stays on the results with a quiet notice', async () => {
+    const { planner, api } = await picked()
+    api.planDay.mockRejectedValueOnce(new ApiError({ code: 'rate_limited', status: 429, message: 'x', retryAfter: 30 }))
+    await planner.planDay()
+    expect(planner.plan.value).toBeNull()
+    expect(planner.planning.value).toBe(false)
+    expect(planner.hasResults.value).toBe(true)
+    expect(planner.pickedIds.value).toEqual(['v2', 'v1'])
+    expect(planner.notice.value?.label).toBe('Slow down')
+  })
+
+  it('ignores a plan that arrives after the user moved on', async () => {
+    const { planner, api } = await picked()
+    const slow = deferred<PlanResponse>()
+    api.planDay.mockReturnValueOnce(slow.promise)
+    const pending = planner.planDay()
+    planner.reset()
+    slow.resolve(makePlan())
+    await pending
+    expect(planner.plan.value).toBeNull()
+    expect(planner.planning.value).toBe(false)
+  })
+
+  it('"Back to results" keeps the picks; "New request" drops everything', async () => {
+    const { planner } = await picked()
+    await planner.planDay()
+    planner.closePlan()
+    expect(planner.showingPlan.value).toBe(false)
+    expect(planner.hasResults.value).toBe(true)
+    expect(planner.pickedIds.value).toEqual(['v2', 'v1'])
+    expect(planner.venues.value.every((v) => v.planOrder === null && !v.dimmed)).toBe(true)
+
+    await planner.planDay()
+    planner.reset()
+    expect(planner.plan.value).toBeNull()
+    expect(planner.pickedIds.value).toEqual([])
+  })
+
+  it('stale: a different travel mode or planning time flags it — and never refetches by itself', async () => {
+    const { planner, api } = await picked()
+    await planner.planDay()
+    expect(planner.planStale.value).toBe(false)
+    api.planDay.mockClear()
+
+    await planner.setTravelMode('drive')
+    expect(planner.planStale.value).toBe(true)
+    await planner.setTravelMode('walk') // back to what the plan was made for
+    expect(planner.planStale.value).toBe(false)
+
+    await planner.setTime('2026-09-20T16:00')
+    expect(planner.planStale.value).toBe(true)
+    expect(api.planDay).not.toHaveBeenCalled()
+    expect(planner.showingPlan.value).toBe(true)
+
+    await planner.planDay() // Re-plan
+    expect(api.planDay).toHaveBeenCalledWith(expect.objectContaining({ localTime: '2026-09-20T16:00' }))
+    expect(planner.planStale.value).toBe(false)
+  })
+
+  it('not stale for things that do not change the plan: units, clock format, the ticking clock', async () => {
+    const { planner, clock } = await picked()
+    await planner.planDay()
+    planner.setUnits('imperial')
+    planner.setTimeFormat('12h')
+    clock.now = new Date(2026, 8, 20, 14, 45)
+    await planner.tick()
+    expect(planner.planStale.value).toBe(false)
+  })
+
+  it('focusing a stop card selects that venue (and a second click keeps it)', async () => {
+    const { planner } = await picked()
+    await planner.planDay()
+    planner.focusVenue('v2')
+    planner.focusVenue('v2')
+    expect(planner.selectedId.value).toBe('v2')
+    planner.focusVenue('ghost')
+    expect(planner.selectedId.value).toBe('v2')
+  })
+
+  it('export: sends the plan exactly as received with units + clock format, and saves under the server\'s file name', async () => {
+    const { planner, api, files } = await picked()
+    const received = makePlan({ headline: 'Exactly this object.' })
+    api.planDay.mockResolvedValueOnce(received)
+    await planner.planDay()
+    planner.setUnits('imperial')
+    planner.setTimeFormat('12h')
+
+    const pending = planner.exportPlan()
+    expect(planner.exporting.value).toBe(true)
+    await pending
+    expect(planner.exporting.value).toBe(false)
+    const body = api.planPdf.mock.calls[0]![0]
+    expect(body).toEqual({ units: 'imperial', timeFormat: '12h', locationLabel: 'Lisbon', plan: received })
+    expect(JSON.stringify(body.plan)).toBe(JSON.stringify(received)) // byte-for-byte what the API sent
+    // The stops' address / knownFor / tryThis reach the PDF renderer unstripped.
+    expect(body.plan.stops[0]).toMatchObject({ address: 'R. Example 1, Lisboa', knownFor: 'Portuguese pavement show' })
+    expect(files.map((f) => f.filename)).toEqual(['odyssey-day-plan-2026-09-20.pdf'])
+  })
+
+  it('export: falls back to a dated file name; an error becomes a notice and the plan stays', async () => {
+    const { planner, api, files } = await picked()
+    await planner.planDay()
+    api.planPdf.mockResolvedValueOnce({ blob: new Blob(['x']), filename: null })
+    await planner.exportPlan()
+    expect(files.at(-1)?.filename).toBe('odyssey-day-plan-2026-09-20.pdf')
+
+    api.planPdf.mockRejectedValueOnce(new ApiError({ code: 'upstream_failed', status: 502, message: 'x' }))
+    await planner.exportPlan()
+    expect(planner.notice.value?.label).toBe('Service unavailable')
+    expect(planner.exporting.value).toBe(false)
+    expect(planner.showingPlan.value).toBe(true)
+    expect(files).toHaveLength(1)
+  })
+})
+
+describe('change-location dialog', () => {
+  async function busy() {
+    const ctx = setup()
+    await ctx.planner.init()
+    await ctx.planner.submitPrompt('museums')
+    await flush()
+    ctx.planner.togglePick('v1')
+    ctx.planner.togglePick('v2')
+    await ctx.planner.planDay()
+    ctx.planner.previewSearchCenter({ lat: LISBON.lat + 0.02, lng: LISBON.lng })
+    return ctx
+  }
+
+  it('cannot open (or cancel) without a location: that is the first-run gate', () => {
+    const { planner } = setup()
+    planner.changeLocation()
+    expect(planner.locDialog.value).toBe(false)
+    expect(planner.needsLoc.value).toBe(true)
+    planner.cancelLocationDialog()
+    expect(planner.needsLoc.value).toBe(true)
+  })
+
+  it('open + cancel leaves plan, results, picks, radar and context exactly as they were', async () => {
+    const { planner, api } = await busy()
+    const before = { plan: planner.plan.value, result: planner.result.value, picks: planner.pickedIds.value, center: planner.searchCenter.value, context: planner.context.value }
+    api.context.mockClear()
+    planner.changeLocation()
+    planner.locText.value = 'Por'
+    planner.cancelLocationDialog()
+
+    expect(planner.locDialog.value).toBe(false)
+    expect(planner.locText.value).toBe('')
+    expect({ plan: planner.plan.value, result: planner.result.value, picks: planner.pickedIds.value, center: planner.searchCenter.value, context: planner.context.value }).toEqual(before)
+    expect(planner.loc.value).toEqual(LISBON)
+    expect(api.context).not.toHaveBeenCalled()
+  })
+
+  it('a place that is not found keeps the dialog open and everything intact', async () => {
+    const { planner, api } = await busy()
+    planner.changeLocation()
+    api.searchLocations.mockResolvedValueOnce({ results: [] })
+    await planner.submitLocation('Nowhereville')
+    expect(planner.locDialog.value).toBe(true)
+    expect(planner.showingPlan.value).toBe(true)
+    expect(planner.notice.value?.label).toBe('Not found')
+  })
+
+  it('a failed device retry while a location exists: toast, nothing lost', async () => {
+    const { planner, deps } = await busy()
+    planner.changeLocation()
+    vi.mocked(deps.getPosition).mockRejectedValueOnce(new Error('denied'))
+    await planner.useDevice()
+    expect(planner.notice.value?.label).toBe('Location unavailable')
+    expect(planner.loc.value).toEqual(LISBON)
+    expect(planner.showingPlan.value).toBe(true)
+    expect(planner.pickedIds.value).toEqual(['v1', 'v2'])
+    expect(planner.needsLoc.value).toBe(false)
+  })
+
+  it('only a NEW location clears results, picks and plan, recentres the radar and closes the dialog', async () => {
+    const { planner } = await busy()
+    planner.changeLocation()
+    await planner.submitLocation('Porto')
+    expect(planner.loc.value?.label).toBe('Porto (found)')
+    expect(planner.locDialog.value).toBe(false)
+    expect(planner.result.value).toBeNull()
+    expect(planner.plan.value).toBeNull()
+    expect(planner.pickedIds.value).toEqual([])
+    expect(planner.searchCenter.value).toBeNull()
+  })
+})
+
+describe('clock format and temperature unit', () => {
+  it.each([
+    ['en-US', '12h', 'f', 'imperial'],
+    ['en-GB', '24h', 'c', 'imperial'],
+    ['de-DE', '24h', 'c', 'metric'],
+    ['ja-JP', '24h', 'c', 'metric'],
+  ] as const)('first run in %s → %s, °%s, %s', async (locale, timeFormat, temperatureUnit, units) => {
+    const { planner } = setup({ locale })
+    await planner.init()
+    expect([planner.timeFormat.value, planner.temperatureUnit.value, planner.units.value]).toEqual([timeFormat, temperatureUnit, units])
+  })
+
+  it('migration: old stored preferences (no clock / temperature keys) fall back to the locale — °F is NOT inferred from miles', async () => {
+    const { planner } = setup({ locale: 'en-GB', saved: { radius: { value: 3, unit: 'mi' }, travelMode: 'drive' } })
+    await planner.init()
+    expect(planner.units.value).toBe('imperial')
+    expect(planner.temperatureUnit.value).toBe('c')
+    expect(planner.timeFormat.value).toBe('24h')
+  })
+
+  it('stored choices beat the locale, and changes persist', async () => {
+    const { planner, saved } = setup({ locale: 'en-US', saved: { timeFormat: '24h', temperatureUnit: 'c' } })
+    await planner.init()
+    expect([planner.timeFormat.value, planner.temperatureUnit.value]).toEqual(['24h', 'c'])
+    planner.setTimeFormat('12h')
+    planner.setTemperatureUnit('f')
+    planner.setTimeFormat('12h') // no-op
+    expect(saved.map((p) => [p.timeFormat, p.temperatureUnit])).toEqual([['12h', 'c'], ['12h', 'f']])
+  })
+
+  it('temperature is independent of KM · MI', async () => {
+    const { planner } = setup({ locale: 'de-DE' })
+    await planner.init()
+    planner.setUnits('imperial')
+    expect(planner.temperatureUnit.value).toBe('c')
+    planner.setTemperatureUnit('f')
+    planner.setUnits('metric')
+    expect(planner.temperatureUnit.value).toBe('f')
+  })
+
+  it('12-hour format re-words the clock and every venue status locally — nothing is fetched', async () => {
+    const { planner, api } = setup()
+    await planner.init()
+    await planner.submitPrompt('museums')
+    await flush()
+    api.searchVenues.mockClear()
+    api.travelTimes.mockClear()
+    expect(planner.clock.value).toBe('14:20')
+
+    planner.setTimeFormat('12h')
+    expect(planner.clock.value).toBe('2:20 PM')
+    expect(planner.venues.value[0]).toMatchObject({ hoursText: '10:00 AM–6:00 PM', status: { statusText: 'Open until 6:00 PM' } })
+    expect(planner.localTime.value).toBe('2026-09-20T14:20') // state and the API stay 24-hour
+    expect(api.searchVenues).not.toHaveBeenCalled()
+    expect(api.travelTimes).not.toHaveBeenCalled()
   })
 })
