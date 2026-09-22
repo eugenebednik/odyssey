@@ -1,0 +1,52 @@
+# Odyssey API on Fly.io — nginx + php-fpm in one machine (the `fly` target of api/Dockerfile).
+# Deploy:  flyctl deploy -c fly/api.toml
+# Secrets are set with `flyctl secrets set` and never live in this file; see docs/deploy-fly.md.
+
+app = 'odyssey-planner-api'
+primary_region = 'yyz'
+
+[build]
+  # Deployed with `flyctl deploy ./api -c fly/api.toml`: the build context is the api/
+  # directory, so this path — and every COPY in the Dockerfile — is relative to it.
+  # Path is relative to this config file; the build context is the working directory
+  # passed to flyctl, so every COPY inside the Dockerfile resolves against api/.
+  dockerfile = '../api/Dockerfile'
+  build-target = 'fly'
+
+[env]
+  APP_ENV = 'production'
+  APP_DEBUG = 'false'
+  LOG_CHANNEL = 'stderr'
+  LOG_LEVEL = 'info'
+  # Fly terminates TLS at its edge and forwards over the private network, so the
+  # X-Forwarded-* headers are the only way to see the real client IP — which the
+  # per-IP rate limits depend on.
+  TRUSTED_PROXIES = '*'
+  # File-backed cache: same keys and TTLs as Redis, and with a single machine there is
+  # nothing to share. Fly's managed Redis starts at $10/mo — switch CACHE_STORE to 'redis'
+  # and set REDIS_URL as a secret if this ever scales past one machine.
+  CACHE_STORE = 'file'
+  # Fail loudly rather than quietly serving mock venues if a key goes missing.
+  ODYSSEY_PROVIDER_MODE = 'live'
+  # Measured: the wait is dominated by generating the curation JSON (~1.2k output tokens),
+  # not by reasoning depth, so 'low' costs little in quality and less per search.
+  ANTHROPIC_EFFORT = 'low'
+  PHP_FPM_MAX_CHILDREN = '8'
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = 'suspend'
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[http_service.checks]]
+    interval = '30s'
+    timeout = '5s'
+    grace_period = '20s'
+    method = 'GET'
+    path = '/healthz'
+
+[[vm]]
+  size = 'shared-cpu-1x'
+  memory = '512mb'

@@ -54,7 +54,8 @@ struct PlannerModelTests {
 
         #expect(model.phase == .idle)
         #expect(model.location == PlannerLocation(label: "Alfama · Lisbon", coordinate: Coordinate(lat: 38.7118, lng: -9.13), source: .device))
-        #expect(model.location?.source.tag == "device")
+        // A device value carries no tag: only an override earns a word on the pill.
+        #expect(model.location?.source.tag == nil)
         #expect(!model.isLocating)
         #expect(!model.isMapDimmed)
         #expect(model.locationError == nil)

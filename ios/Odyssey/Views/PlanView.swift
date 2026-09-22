@@ -67,16 +67,24 @@ struct PlanSheetContent: View {
 
     private var footer: some View {
         HStack(spacing: 6) {
+            // Builds the PDF, then hands it to the system share sheet — Messages, Mail,
+            // Save to Files, Print, AirDrop. The icon is the platform's own share glyph.
             Button(action: onExport) {
                 HStack(spacing: 6) {
-                    if model.isExportingPlan { PulsingDots() }
-                    Text(model.isExportingPlan ? "Preparing…" : "Export PDF")
+                    if model.isExportingPlan {
+                        PulsingDots()
+                        Text("Preparing…")
+                    } else {
+                        Image(systemName: "square.and.arrow.up").font(.system(size: 14, weight: .medium))
+                        Text("Share")
+                    }
                 }
                 .frame(maxWidth: .infinity, minHeight: 26)
             }
             .buttonStyle(GlowButtonStyle())
             .frame(minHeight: Theme.hitTarget)
             .disabled(model.isExportingPlan)
+            .accessibilityLabel(model.isExportingPlan ? "Preparing the plan to share" : "Share this day plan")
 
             Button {
                 model.backToResults()

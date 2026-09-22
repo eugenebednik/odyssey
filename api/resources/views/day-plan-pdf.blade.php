@@ -40,6 +40,7 @@
     .time { font-size: 12pt; color: #d2cefd; }
     .leg { color: #75798c; font-size: 8.5pt; padding: 0 0 0 52pt; }
     /* Fixed, so it sits at the foot of every page instead of spilling onto a new one. */
+    .cr { color: #4a4d5a; }
     .foot { position: fixed; left: 42pt; right: 42pt; bottom: 16pt; color: #595d6c; font-size: 8pt; line-height: 1.4; }
 </style>
 </head>
@@ -89,6 +90,9 @@
     </table>
 
 </div>
-<div class="foot">Times are estimates from today's published opening hours — check before you set out. Made with Odyssey.</div>
+<div class="foot">
+    Times are estimates from today's published opening hours — check before you set out.
+    <span class="cr">{{ $copyright }}</span>
+</div>
 </body>
 </html>

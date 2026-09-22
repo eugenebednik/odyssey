@@ -96,10 +96,9 @@ private struct LocationPill: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
-                Text(location?.source.tag ?? "")
-                    .odyMono(location?.source == .manual ? Theme.warning : Theme.accent)
-                    .lineLimit(1)
-                    .fixedSize()
+                if let tag = location?.source.tag {
+                    Text(tag).odyMono(Theme.warning).lineLimit(1).fixedSize()
+                }
                 Text("✎").odyFont(11).foregroundStyle(Theme.textTertiary)
             }
             .padding(.leading, 10)
@@ -110,7 +109,7 @@ private struct LocationPill: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Location: \(location?.pillText ?? "unknown"), \(location?.source.tag ?? "")")
+        .accessibilityLabel("Location: \(location?.pillText ?? "unknown")\(location?.source == .manual ? ", set by you" : "")")
         .accessibilityHint("Change location")
     }
 }
@@ -134,10 +133,9 @@ private struct TimePill: View {
                 Text(text)
                     .odyMono(source == .manual ? Theme.warning : Theme.accent, size: 11, tracking: 0.6, uppercase: false)
                     .fixedSize()
-                Text(source.tag)
-                    .odyMono(source == .manual ? Theme.warning : Theme.accent)
-                    .lineLimit(1)
-                    .fixedSize()
+                if let tag = source.tag {
+                    Text(tag).odyMono(Theme.warning).lineLimit(1).fixedSize()
+                }
             }
             .padding(.horizontal, 12)
             .frame(minHeight: 36)

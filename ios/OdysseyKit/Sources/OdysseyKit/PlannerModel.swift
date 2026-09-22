@@ -84,7 +84,9 @@ public enum LocationSource: Sendable, Equatable {
     /// Typed or picked by the user — shown as "set by you" in the warning tint.
     case manual
 
-    public var tag: String { self == .device ? "device" : "set by you" }
+    /// nil for a device value: the default state needs no label, and saying "device"
+    /// on every pill was noise. An override is the only thing worth calling out.
+    public var tag: String? { self == .device ? nil : "set by you" }
 }
 
 public struct PlannerLocation: Sendable, Equatable {
@@ -136,7 +138,8 @@ public enum TimeSource: Sendable, Equatable {
     case device
     case manual
 
-    public var tag: String { self == .device ? "device" : "set by you" }
+    /// nil for the device clock — see LocationSource.tag.
+    public var tag: String? { self == .device ? nil : "set by you" }
 }
 
 public enum SheetDetent: Sendable, Equatable {
