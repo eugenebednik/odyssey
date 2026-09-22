@@ -13,13 +13,15 @@ const QUICK = ['I want to bike today', 'Show me museums', "I'm here and hungry",
     style="position: absolute; left: 20px; top: 20px; bottom: 20px; width: 410px; border-radius: 18px; display: flex; flex-direction: column; overflow: hidden; z-index: 2"
   >
     <div class="ody-hair" style="opacity: 0.7" />
+    <!-- One line, always: an overridden clock is tinted rather than captioned, which keeps
+         the row inside the 410px panel with the wordmark intact. -->
     <header style="display: flex; align-items: center; gap: 8px; padding: 14px 12px 10px 20px; white-space: nowrap">
       <div class="ody-logo" />
       <div style="font-weight: 500; font-size: 17px; letter-spacing: -0.01em">Odyssey</div>
       <UnitToggle :units="planner.units" style="margin-left: auto" @change="planner.setUnits" />
       <!-- Results carry their own WALK · DRIVE next to the intent label; idle and the plan view get it here. -->
       <TravelToggle v-if="planner.idle || planner.showingPlan" :mode="planner.travelMode" @change="planner.setTravelMode" />
-      <TimeSetter :local-time="planner.localTime" :overridden="planner.timeOverridden" :compact="planner.idle || planner.showingPlan" :format="planner.timeFormat" style="margin-left: 0" @set="planner.setTime" @now="planner.useNow" @format="planner.setTimeFormat" />
+      <TimeSetter :local-time="planner.localTime" :overridden="planner.timeOverridden" :format="planner.timeFormat" style="margin-left: auto" @set="planner.setTime" @now="planner.useNow" @format="planner.setTimeFormat" />
     </header>
 
     <div style="padding: 4px 22px 14px">

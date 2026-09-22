@@ -3,10 +3,28 @@ import SwiftUI
 
 /// Which section the panel opens on.
 enum LegalPanelSection: String, Identifiable, CaseIterable {
-    case about, legal
+    case about, privacy, cookies, legal
 
     var id: String { rawValue }
-    var title: String { self == .about ? "About" : "Legal" }
+
+    var title: String {
+        switch self {
+        case .about: "About"
+        case .privacy: "Privacy"
+        case .cookies: "Cookies"
+        case .legal: "Legal"
+        }
+    }
+
+    /// The heading the panel scrolls to — longer than the footer label where that reads better.
+    var heading: String {
+        switch self {
+        case .about: "About"
+        case .privacy: "Privacy policy"
+        case .cookies: "Cookies and local storage"
+        case .legal: "Legal"
+        }
+    }
 }
 
 /// About / Legal in the existing glass dialog language. The body scrolls; Close stays pinned.
@@ -32,13 +50,49 @@ struct LegalPanelView: View {
                         }
 
                         if !content.privacy.isEmpty {
-                            subHeading("Your data")
-                            ForEach(Array(content.privacy.enumerated()), id: \.offset) { _, paragraph in
+                            sectionHeading(LegalPanelSection.privacy.heading)
+                                .id(LegalPanelSection.privacy)
+                                .padding(.top, 22)
+
+                            ForEach(Array(content.privacy.summary.enumerated()), id: \.offset) { _, paragraph in
                                 paragraphText(paragraph)
+                            }
+                            ForEach(content.privacy.detail) { block in
+                                subHeading(block.heading)
+                                paragraphText(block.body)
                             }
                         }
 
-                        sectionHeading("Legal").id(LegalPanelSection.legal).padding(.top, 22)
+                        if !content.cookies.isEmpty {
+                            sectionHeading(LegalPanelSection.cookies.heading)
+                                .id(LegalPanelSection.cookies)
+                                .padding(.top, 22)
+
+                            ForEach(Array(content.cookies.summary.enumerated()), id: \.offset) { _, paragraph in
+                                paragraphText(paragraph)
+                            }
+                            VStack(alignment: .leading, spacing: 10) {
+                                ForEach(content.cookies.detail) { item in
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(item.name).odyMono(Theme.accentText, uppercase: false)
+                                            Text(item.kind).odyMono(Theme.mutedDeep, uppercase: false)
+                                        }
+                                        Text(item.purpose)
+                                            .odyFont(12.5)
+                                            .lineSpacing(3)
+                                            .foregroundStyle(Theme.textSecondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Text(item.retention)
+                                            .odyFont(12)
+                                            .foregroundStyle(Theme.mutedDeep)
+                                    }
+                                }
+                            }
+                            .padding(.top, 4)
+                        }
+
+                        sectionHeading(LegalPanelSection.legal.heading).id(LegalPanelSection.legal).padding(.top, 22)
 
                         ForEach(content.disclaimer) { block in
                             subHeading(block.heading)
@@ -145,7 +199,8 @@ struct LegalPanelView: View {
     }
 }
 
-/// Quiet footer at the bottom of the idle sheet: About · Legal, then the copyright line.
+/// Quiet footer at the bottom of the idle sheet: About · Privacy · Cookies · Legal, then
+/// the copyright line.
 /// Deliberately the smallest type on screen — it must not compete with the controls above it.
 struct LegalFooter: View {
     let copyright: String
@@ -154,9 +209,10 @@ struct LegalFooter: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
-                footerButton(.about)
-                Text("·").odyMono(Theme.mutedDeep)
-                footerButton(.legal)
+                ForEach(Array(LegalPanelSection.allCases.enumerated()), id: \.element.id) { index, section in
+                    if index > 0 { Text("·").odyMono(Theme.mutedDeep) }
+                    footerButton(section)
+                }
                 Spacer(minLength: 0)
             }
             .padding(.vertical, -11) // 44pt targets without the visual weight

@@ -9,3 +9,8 @@ API_BASE_URL = http:/$()/localhost:8080
 // Google Maps SDK for iOS key (restrict it to this bundle id). Leave empty to run with the
 // built-in placeholder map — no keys needed.
 GMS_API_KEY =
+
+// Apple Developer Team ID, needed only to install on a physical iPhone. Add your Apple ID in
+// Xcode → Settings → Accounts, then read the ID from the account's team list (or from
+// `security find-identity -v -p codesigning`, shown in brackets). Leave empty for the simulator.
+DEVELOPMENT_TEAM =

@@ -9,15 +9,20 @@ defineEmits<{ change: [] }>()
 </script>
 
 <template>
-  <button type="button" class="ody-glass ody-pill" title="Change location" @click="$emit('change')">
+  <button
+    type="button" class="ody-glass ody-pill"
+    :title="source === 'manual' ? 'Change location (edited)' : 'Change location'"
+    :aria-label="`Location: ${label}${source === 'manual' ? ', edited' : ''}. Change location`"
+    @click="$emit('change')"
+  >
     <span class="ody-pill-dot" />
-    <span v-if="coords" class="ody-mono ody-pill-coords" data-test="coords">
+    <span v-if="coords" class="ody-mono ody-pill-coords" :class="{ 'is-edited': source === 'manual' }" data-test="coords">
       <span>Lat</span> {{ coords.lat.toFixed(4) }} <span>·</span> <span>Lng</span> {{ coords.lng.toFixed(4) }}
     </span>
-    <span v-else class="ody-pill-name" data-test="name">{{ label }}</span>
-    <span class="ody-mono" :class="source === 'manual' ? 'ody-src-manual' : 'ody-src-device'" data-test="source">
-      {{ source === 'manual' ? 'set by you' : 'device' }}
-    </span>
+    <span v-else class="ody-pill-name" :class="{ 'is-edited': source === 'manual' }" data-test="name">{{ label }}</span>
+    <!-- Amber on the name itself is the signal, as on the clock; the pencil is the hint that
+         it can be changed. The state is spelled out in the button's label for screen readers. -->
+    <span v-if="source === 'manual'" class="ody-mono is-edited" data-test="source" aria-hidden="true">✎</span>
     <span class="ody-pill-action"><template v-if="!mobile">Change </template>✎</span>
   </button>
 </template>

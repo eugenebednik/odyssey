@@ -5,18 +5,17 @@ import TimeSetter from '~/components/TimeSetter.vue'
 const live = { localTime: '2026-09-20T14:20', overridden: false }
 
 describe('TimeSetter', () => {
-  it('shows the clock tagged "device" and keeps the popover closed', () => {
+  it('shows the clock untagged when it is the device clock, and keeps the popover closed', () => {
     const w = mount(TimeSetter, { props: live })
     expect(w.get('[data-test=time-trigger]').text()).toContain('14:20')
-    expect(w.get('[data-test=source]').text()).toBe('device')
-    expect(w.get('[data-test=source]').classes()).toContain('ody-src-device')
+    expect(w.find('[data-test=source]').exists()).toBe(false)
     expect(w.find('[data-test=time-popover]').exists()).toBe(false)
   })
 
-  it('an override is tagged "set by you" in amber, like the location pill', () => {
+  it('tints an overridden clock amber and marks it with a pencil', () => {
     const w = mount(TimeSetter, { props: { localTime: '2026-09-20T17:00', overridden: true } })
-    expect(w.get('[data-test=source]').text()).toBe('set by you')
-    expect(w.get('[data-test=source]').classes()).toContain('ody-src-manual')
+    expect(w.get('[data-test=source]').text()).toBe('✎')
+    expect(w.get('.ody-clock-time').classes()).toContain('is-edited')
   })
 
   it('opens a "Planning for" popover with the current date and time', async () => {
@@ -95,11 +94,25 @@ describe('TimeSetter', () => {
     expect(w.emitted('set')).toEqual([['2026-09-20T02:20']])
   })
 
-  it('mobile: a pill that only shows the tag once overridden', () => {
+  it('mobile: the pill tints its time once overridden', () => {
     const w = mount(TimeSetter, { props: { ...live, mobile: true } })
     expect(w.get('[data-test=time-trigger]').classes()).toContain('ody-pill')
     expect(w.find('[data-test=source]').exists()).toBe(false)
+    // The mobile pill already ends in a pencil, so the tint alone marks an override.
     const set = mount(TimeSetter, { props: { localTime: '2026-09-20T17:00', overridden: true, mobile: true } })
-    expect(set.get('[data-test=source]').text()).toBe('set by you')
+    expect(set.get('.ody-mono').classes()).toContain('is-edited')
+  })
+})
+
+describe('popover stays inside the console', () => {
+  it('anchors to the clock\'s right edge', () => {
+    const w = mount(TimeSetter, { props: { localTime: '2026-09-20T14:20', overridden: true } })
+    w.get('[data-test=time-trigger]').trigger('click')
+
+    return w.vm.$nextTick().then(() => {
+      // The panel clips at 410px and the popover is 304px wide, so it has to grow leftward
+      // from the clock's right edge — which means the clock must stay right-aligned.
+      expect(w.get('[data-test=time-popover]').attributes('style')).toContain('right: 0')
+    })
   })
 })

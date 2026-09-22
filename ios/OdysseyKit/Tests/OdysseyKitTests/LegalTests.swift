@@ -26,9 +26,33 @@ struct LegalContentTests {
         #expect(content.year == 2026)
         #expect(content.copyright == "© 2026 Roman Javadyan and Eugene Bednik. All rights reserved.")
         #expect(content.about.count == 2)
-        #expect(content.privacy == ["Odyssey has no accounts and keeps no personal data."])
+        #expect(content.privacy.summary == ["Odyssey has no accounts and keeps no personal data."])
         #expect(content.disclaimer == [LegalSection(heading: "No warranty", body: "Provided as is.")])
         #expect(content.attributions == [LegalAttribution(name: "Google Maps Platform", detail: "Maps, places, hours.")])
+    }
+
+    @Test func nestedPoliciesDecode() throws {
+        let json = #"""
+        {"app":"Odyssey","tagline":"t","year":2026,"copyright":"c","contactEmail":"a@b.c",
+         "privacy":{"summary":["No accounts."],"sections":[{"heading":"Your rights","body":"Write to a@b.c."}]},
+         "cookies":{"summary":["No cookies."],"items":[{"name":"odyssey.prefs","kind":"Local storage","purpose":"Choices.","retention":"Until cleared."}]}}
+        """#
+        let content = try APIClient.decode(LegalContent.self, from: Data(json.utf8))
+
+        #expect(content.contactEmail == "a@b.c")
+        #expect(content.privacy.summary == ["No accounts."])
+        #expect(content.privacy.detail.first?.heading == "Your rights")
+        #expect(content.cookies.detail.first?.name == "odyssey.prefs")
+        #expect(content.cookies.detail.first?.retention == "Until cleared.")
+    }
+
+    @Test func aBarePolicyArrayStillReadsAsASummary() throws {
+        // Tolerates the shape the API used before the policies gained their own sections.
+        let json = #"{"app":"Odyssey","tagline":"t","year":2026,"copyright":"c","privacy":["Old flat text."]}"#
+        let content = try APIClient.decode(LegalContent.self, from: Data(json.utf8))
+
+        #expect(content.privacy.summary == ["Old flat text."])
+        #expect(content.privacy.detail.isEmpty)
     }
 
     @Test func missingListsDecodeAsEmpty() throws {
@@ -47,6 +71,13 @@ struct LegalContentTests {
         #expect(!bundled.copyright.isEmpty)
         #expect(bundled.about.count >= 2)
         #expect(!bundled.privacy.isEmpty)
+        #expect(bundled.privacy.detail.count >= 5)
+        #expect(bundled.privacy.detail.allSatisfy { !$0.heading.isEmpty && !$0.body.isEmpty })
+        #expect(!bundled.cookies.isEmpty)
+        #expect(bundled.cookies.detail.contains { $0.name == "odyssey.prefs" })
+        #expect(bundled.contactEmail.contains("@"))
+        // The policy has to say where a rights request goes.
+        #expect(bundled.privacy.detail.contains { $0.body.contains(bundled.contactEmail) })
         #expect(bundled.disclaimer.count >= 4)
         #expect(bundled.disclaimer.allSatisfy { !$0.heading.isEmpty && !$0.body.isEmpty })
         #expect(bundled.attributions.contains { $0.name == "Google Maps Platform" })

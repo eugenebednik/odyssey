@@ -3,18 +3,17 @@ import { describe, expect, it } from 'vitest'
 import LocationPill from '~/components/LocationPill.vue'
 
 describe('LocationPill', () => {
-  it('tags a device fix in accent', () => {
+  it('leaves a device fix untagged — the default needs no label', () => {
     const w = mount(LocationPill, { props: { label: 'Alfama · Lisbon', source: 'device' } })
     expect(w.text()).toContain('Alfama · Lisbon')
-    expect(w.get('[data-test=source]').text()).toBe('device')
-    expect(w.get('[data-test=source]').classes()).toContain('ody-src-device')
+    expect(w.find('[data-test=source]').exists()).toBe(false)
+    expect(w.text()).not.toContain('device')
     expect(w.text()).toContain('Change')
   })
 
-  it('tags a manual location "set by you" in amber', () => {
+  it('tints a manually set location amber', () => {
     const w = mount(LocationPill, { props: { label: 'Porto', source: 'manual' } })
-    expect(w.get('[data-test=source]').text()).toBe('set by you')
-    expect(w.get('[data-test=source]').classes()).toContain('ody-src-manual')
+    expect(w.get('[data-test=name]').classes()).toContain('is-edited')
   })
 
   it('no place name: shows the position itself, explicitly labelled, then the source tag', () => {
@@ -22,7 +21,7 @@ describe('LocationPill', () => {
     expect(w.get('[data-test=coords]').text().replace(/\s+/g, ' ')).toBe('Lat 42.2076 · Lng -83.3608')
     expect(w.get('[data-test=coords]').classes()).toContain('ody-mono')
     expect(w.find('[data-test=name]').exists()).toBe(false)
-    expect(w.get('[data-test=source]').text()).toBe('device')
+    expect(w.find('[data-test=source]').exists()).toBe(false)
   })
 
   it('a known place keeps showing its name', () => {

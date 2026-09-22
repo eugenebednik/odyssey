@@ -11,8 +11,13 @@ const CONTENT: LegalContent = {
   authors: ['Roman Javadyan', 'Eugene Bednik'],
   year: 2026,
   copyright: '© 2026 Roman Javadyan and Eugene Bednik. All rights reserved.',
+  cookies: {
+    summary: ['Odyssey sets no cookies.', 'Two things are kept in local storage.'],
+    items: [{ name: 'odyssey.prefs', kind: 'Local storage · first-party', purpose: 'Your display choices.', retention: 'Until you clear your browser data.' }],
+  },
   about: ['Odyssey is a travel companion.', 'Pick a few and it plans the day.'],
-  privacy: ['No accounts, no personal data.'],
+  contactEmail: 'privacy@example.com',
+  privacy: { summary: ['No accounts.'], sections: [{ heading: 'Your rights', body: 'Nothing identifies you.' }] },
   disclaimer: [
     { heading: 'No warranty', body: 'Provided as is.' },
     { heading: 'Information can be wrong', body: 'Confirm hours with the venue.' },
@@ -49,7 +54,8 @@ describe('AboutPanel', () => {
     expect(w.get('#about-title').text()).toBe('Odyssey')
     expect(w.text()).toContain('What is open around you, right now.')
     expect(w.findAll('[data-test=about-para]').map((p) => p.text())).toEqual(CONTENT.about)
-    expect(w.findAll('[data-test=privacy-para]').map((p) => p.text())).toEqual(CONTENT.privacy)
+    expect(w.findAll('[data-test=privacy-para]').map((p) => p.text())).toEqual(CONTENT.privacy.summary)
+    expect(w.findAll('[data-test=privacy-section]')).toHaveLength(CONTENT.privacy.sections.length)
     expect(w.findAll('[data-test=disclaimer-heading]').map((h) => h.text())).toEqual(['No warranty', 'Information can be wrong'])
     expect(w.findAll('[data-test=disclaimer-body]').map((b) => b.text())).toEqual(['Provided as is.', 'Confirm hours with the venue.'])
     expect(w.findAll('[data-test=attribution]').map((a) => a.text())).toEqual([
@@ -131,4 +137,41 @@ describe('reachable before a location exists', () => {
 
     expect(gate.emitted('about')).toEqual([['legal'], ['about']])
   })
+})
+
+describe('footer links', () => {
+  it('offers About, Privacy, Cookies and Legal, and each opens its own section', async () => {
+    const row = mount(AboutRow, { props: { copyright: CONTENT.copyright } })
+
+    expect(row.text()).toContain('About')
+    expect(row.text()).toContain('Privacy')
+    expect(row.text()).toContain('Cookies')
+    expect(row.text()).toContain('Legal')
+
+    for (const section of ['about', 'privacy', 'cookies', 'legal'] as const) {
+      await row.find(`[data-test=open-${section}]`).trigger('click')
+    }
+    expect(row.emitted('open')).toEqual([['about'], ['privacy'], ['cookies'], ['legal']])
+  })
+
+  it('renders the cookie policy as a table of what is stored', () => {
+    const w = mount(AboutPanel, { props: { content: CONTENT, section: 'cookies' } })
+
+    expect(w.findAll('[data-test=cookies-para]').map((p) => p.text())).toEqual(CONTENT.cookies.summary)
+    expect(w.findAll('[data-test=cookies-item]')).toHaveLength(CONTENT.cookies.items.length)
+    expect(w.get('[data-test=cookies-item]').text()).toContain('odyssey.prefs')
+  })
+})
+
+it('links the contact address so a rights request is one tap away', () => {
+  const content = {
+    ...CONTENT,
+    privacy: { summary: ['x'], sections: [{ heading: 'Your rights', body: `Write to ${CONTENT.contactEmail} about it.` }] },
+  }
+  const w = mount(AboutPanel, { props: { content, section: 'privacy' } })
+  const mail = w.get('.ody-about-mail')
+
+  expect(mail.attributes('href')).toBe(`mailto:${CONTENT.contactEmail}`)
+  // The heading shares the block, so check the paragraph: the address must read once, intact.
+  expect(w.get('[data-test=privacy-section] p').text()).toBe(`Write to ${CONTENT.contactEmail} about it.`)
 })

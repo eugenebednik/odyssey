@@ -6,7 +6,9 @@ use Illuminate\Support\Carbon;
 it('serves the notice without a token', function () {
     $response = $this->getJson('/v1/legal')->assertOk()->assertJsonStructure([
         'app', 'tagline', 'authors', 'year', 'copyright',
-        'about', 'privacy',
+        'about',
+        'privacy' => ['summary', 'sections' => [['heading', 'body']]],
+        'cookies' => ['summary', 'items' => [['name', 'kind', 'purpose', 'retention']]],
         'disclaimer' => [['heading', 'body']],
         'attributions' => [['name', 'detail']],
     ]);
@@ -29,10 +31,24 @@ it('names both authors in the about text', function () {
     expect(implode(' ', LegalContent::toArray()['about']))->toContain('Roman Javadyan and Eugene Bednik');
 });
 
-it('says plainly that nothing personal is kept', function () {
-    $privacy = implode(' ', LegalContent::toArray()['privacy']);
+it('states the privacy basics plainly', function () {
+    $privacy = LegalContent::toArray()['privacy'];
+    $all = implode(' ', $privacy['summary']).' '.implode(' ', array_column($privacy['sections'], 'body'));
 
-    expect($privacy)->toContain('no accounts')->toContain('no personal data');
+    expect(implode(' ', $privacy['summary']))->toContain('no accounts')->toContain('stores no personal data');
+
+    // The headings the GDPR expects a policy to answer.
+    expect(array_column($privacy['sections'], 'heading'))
+        ->toContain('What is collected, and why', 'Lawful basis', 'Who else sees it', 'How long anything is kept', 'Your rights');
+
+    // A policy with no contact route is not a policy: the address appears where rights are claimed.
+    expect(LegalContent::toArray()['contactEmail'])->toBe('zaedra.eve@gmail.com');
+    expect(collect($privacy['sections'])->firstWhere('heading', 'Your rights')['body'])->toContain('zaedra.eve@gmail.com');
+    expect(collect($privacy['sections'])->firstWhere('heading', 'Changes and contact')['body'])->toContain('zaedra.eve@gmail.com');
+
+    expect($all)->toContain('GDPR')
+        ->toContain('data protection authority')
+        ->toContain('never cached or stored');   // review text
 });
 
 it('is cacheable for a day and revalidates for free', function () {
@@ -56,4 +72,21 @@ it('still refuses to let anything with a location be stored', function () {
     }
 
     expect($this->getJson('/healthz')->headers->get('Cache-Control'))->toContain('no-store');
+});
+
+it('describes storage truthfully: no cookies, and what local storage holds', function () {
+    $cookies = LegalContent::toArray()['cookies'];
+    $summary = implode(' ', $cookies['summary']);
+
+    expect($summary)->toContain('sets no cookies')
+        ->toContain('no analytics')
+        ->toContain('strictly necessary')
+        // Google is a third party and gets named rather than glossed over.
+        ->toContain('Google');
+
+    expect(array_column($cookies['items'], 'name'))->toBe(['odyssey.prefs', 'odyssey.legal', 'Session token']);
+
+    foreach ($cookies['items'] as $item) {
+        expect($item['kind'])->not->toBeEmpty()->and($item['purpose'])->not->toBeEmpty()->and($item['retention'])->not->toBeEmpty();
+    }
 });

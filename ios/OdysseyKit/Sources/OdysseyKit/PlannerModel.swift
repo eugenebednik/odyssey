@@ -81,12 +81,12 @@ public final class UserDefaultsPreferences: PreferencesStoring, @unchecked Senda
 
 public enum LocationSource: Sendable, Equatable {
     case device
-    /// Typed or picked by the user — shown as "set by you" in the warning tint.
+    /// Typed or picked by the user — shown in the warning tint wherever it appears.
     case manual
 
-    /// nil for a device value: the default state needs no label, and saying "device"
-    /// on every pill was noise. An override is the only thing worth calling out.
-    public var tag: String? { self == .device ? nil : "set by you" }
+    /// True when the value came from the user rather than the device. Views tint anything
+    /// edited amber instead of captioning it: the words cost width the pills do not have.
+    public var isEdited: Bool { self == .manual }
 }
 
 public struct PlannerLocation: Sendable, Equatable {
@@ -138,8 +138,8 @@ public enum TimeSource: Sendable, Equatable {
     case device
     case manual
 
-    /// nil for the device clock — see LocationSource.tag.
-    public var tag: String? { self == .device ? nil : "set by you" }
+    /// See LocationSource.isEdited.
+    public var isEdited: Bool { self == .manual }
 }
 
 public enum SheetDetent: Sendable, Equatable {

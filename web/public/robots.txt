@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://odyssey-web.fly.dev/sitemap.xml

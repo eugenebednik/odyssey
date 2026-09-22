@@ -8,8 +8,13 @@ const CONTENT: LegalContent = {
   authors: ['A', 'B'],
   year: 2026,
   copyright: '© 2026 A and B. All rights reserved.',
+  cookies: {
+    summary: ['Odyssey sets no cookies.'],
+    items: [{ name: 'odyssey.prefs', kind: 'Local storage · first-party', purpose: 'Display choices.', retention: 'Until cleared.' }],
+  },
   about: ['About one.', 'About two.'],
-  privacy: ['No accounts.'],
+  contactEmail: 'privacy@example.com',
+  privacy: { summary: ['No accounts.'], sections: [{ heading: 'Your rights', body: 'Nothing identifies you.' }] },
   disclaimer: [{ heading: 'No warranty', body: 'As is.' }],
   attributions: [{ name: 'Google Maps Platform', detail: 'Maps and places.' }],
 }
@@ -145,7 +150,10 @@ describe('content validation and browser storage', () => {
 
   it('the bundled copy is complete — the panel works offline on a first run', () => {
     expect(BUNDLED_LEGAL.about.length).toBeGreaterThan(0)
-    expect(BUNDLED_LEGAL.privacy.length).toBeGreaterThan(0)
+    expect(BUNDLED_LEGAL.privacy.summary.length).toBeGreaterThan(0)
+    expect(BUNDLED_LEGAL.privacy.sections.length).toBeGreaterThan(0)
+    expect(BUNDLED_LEGAL.cookies.summary.length).toBeGreaterThan(0)
+    expect(BUNDLED_LEGAL.cookies.items.length).toBeGreaterThan(0)
     expect(BUNDLED_LEGAL.disclaimer.length).toBeGreaterThan(0)
     expect(BUNDLED_LEGAL.attributions.length).toBeGreaterThan(0)
     expect(BUNDLED_LEGAL.copyright).toContain('©')

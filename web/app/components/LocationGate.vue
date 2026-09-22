@@ -15,7 +15,7 @@ const props = defineProps<{
   current?: { name: string; source: LocationSource } | null
   copyright?: string
 }>()
-const emit = defineEmits<{ 'update:modelValue': [value: string]; submit: [text: string]; 'use-device': []; cancel: []; about: [section: 'about' | 'legal'] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: string]; submit: [text: string]; 'use-device': []; cancel: []; about: [section: 'about' | 'privacy' | 'cookies' | 'legal'] }>()
 
 const DESKTOP_CHIPS = ['Lisbon · Alfama', 'Porto · Ribeira', 'Barcelona · Gràcia']
 const MOBILE_CHIPS = ['Lisbon', 'Porto', 'Barcelona']
@@ -95,8 +95,10 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown, true))
       <template v-if="changing && current">
         <div class="ody-gate-current" data-test="gate-current">
           <span class="ody-pill-dot" />
-          <span style="font-size: 14px; font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ current.name }}</span>
-          <span class="ody-mono" :class="current.source === 'manual' ? 'ody-src-manual' : 'ody-src-device'">{{ current.source === 'manual' ? 'set by you' : 'device' }}</span>
+          <span
+            :class="{ 'is-edited': current.source === 'manual' }"
+            style="font-size: 14px; font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+          >{{ current.name }}</span>
         </div>
         <p class="ody-gate-copy">Type a new place and I’ll plan around it instead. Nothing changes until you set one.</p>
       </template>

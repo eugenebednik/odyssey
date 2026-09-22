@@ -4,12 +4,14 @@ import type { LegalContent } from '~/lib/legal'
 
 // About and Legal in one modal, in the change-location dialog's language. Everything is rendered as
 // text — the payload comes off the network.
-const props = defineProps<{ content: LegalContent; section?: 'about' | 'legal' }>()
+const props = defineProps<{ content: LegalContent; section?: 'about' | 'privacy' | 'cookies' | 'legal' }>()
 const emit = defineEmits<{ close: [] }>()
 
 const dialog = ref<HTMLElement | null>(null)
 const body = ref<HTMLElement | null>(null)
 const legal = ref<HTMLElement | null>(null)
+const cookies = ref<HTMLElement | null>(null)
+const privacy = ref<HTMLElement | null>(null)
 const closeButton = ref<HTMLElement | null>(null)
 
 const focusable = () =>
@@ -39,9 +41,9 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
-/** "Legal" opens on the legal section; "About" at the top. */
-function showSection(section: 'about' | 'legal') {
-  const target = section === 'legal' ? legal.value : null
+/** Each footer link opens the panel at its own section; "About" starts at the top. */
+function showSection(section: 'about' | 'privacy' | 'cookies' | 'legal') {
+  const target = { legal: legal.value, cookies: cookies.value, privacy: privacy.value, about: null }[section]
   if (!body.value) return
   body.value.scrollTop = target ? target.offsetTop - body.value.offsetTop : 0
 }
@@ -78,8 +80,27 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown, true))
         <h2 class="ody-mono ody-about-h" data-test="about-heading">About</h2>
         <p v-for="(para, i) in content.about" :key="`a${i}`" class="ody-about-p" data-test="about-para">{{ para }}</p>
 
-        <h3 class="ody-about-sub">Privacy</h3>
-        <p v-for="(para, i) in content.privacy" :key="`p${i}`" class="ody-about-p" data-test="privacy-para">{{ para }}</p>
+        <h2 ref="privacy" class="ody-mono ody-about-h" data-test="privacy-heading">Privacy policy</h2>
+        <p v-for="(para, i) in content.privacy.summary" :key="`p${i}`" class="ody-about-p" data-test="privacy-para">{{ para }}</p>
+        <div v-for="(block, i) in content.privacy.sections" :key="`ps${i}`" data-test="privacy-section">
+          <h3 class="ody-about-sub">{{ block.heading }}</h3>
+          <!-- The address is the only thing linked: split on it so the rest stays plain text. -->
+          <p class="ody-about-p">
+            <template v-for="(part, j) in block.body.split(content.contactEmail)" :key="j">
+              <span v-if="j > 0"><a class="ody-about-mail" :href="`mailto:${content.contactEmail}`">{{ content.contactEmail }}</a></span>{{ part }}
+            </template>
+          </p>
+        </div>
+
+        <h2 ref="cookies" class="ody-mono ody-about-h" data-test="cookies-heading">Cookies and local storage</h2>
+        <p v-for="(para, i) in content.cookies.summary" :key="`c${i}`" class="ody-about-p" data-test="cookies-para">{{ para }}</p>
+        <ul class="ody-about-list" data-test="cookies-items">
+          <li v-for="item in content.cookies.items" :key="item.name" data-test="cookies-item">
+            <span class="ody-mono" style="color: #d2cefd">{{ item.name }}</span>
+            <span style="color: #75798c"> — {{ item.kind }}</span><br>
+            {{ item.purpose }} <span style="color: #75798c">{{ item.retention }}</span>
+          </li>
+        </ul>
 
         <h2 ref="legal" class="ody-mono ody-about-h" data-test="legal-heading">Legal</h2>
         <div v-for="(block, i) in content.disclaimer" :key="`d${i}`" data-test="disclaimer">

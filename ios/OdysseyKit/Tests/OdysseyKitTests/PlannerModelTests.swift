@@ -54,8 +54,8 @@ struct PlannerModelTests {
 
         #expect(model.phase == .idle)
         #expect(model.location == PlannerLocation(label: "Alfama · Lisbon", coordinate: Coordinate(lat: 38.7118, lng: -9.13), source: .device))
-        // A device value carries no tag: only an override earns a word on the pill.
-        #expect(model.location?.source.tag == nil)
+        // A device value is not "edited": the views leave it in the plain tint.
+        #expect(model.location?.source.isEdited == false)
         #expect(!model.isLocating)
         #expect(!model.isMapDimmed)
         #expect(model.locationError == nil)
@@ -101,7 +101,7 @@ struct PlannerModelTests {
         #expect(api.locationQueries == ["Lisbon Alfama"])
         #expect(model.location?.label == "Alfama · Lisbon")
         #expect(model.location?.source == .manual)
-        #expect(model.location?.source.tag == "set by you")
+        #expect(model.location?.source.isEdited == true)
         #expect(model.locationText.isEmpty)
         #expect(model.phase == .idle)
     }
@@ -380,7 +380,7 @@ struct PlannerModelTests {
         await model.setTime(WallClock(year: 2026, month: 9, day: 20, hour: 17, minute: 0))
 
         #expect(model.timeSource == .manual)
-        #expect(model.timeSource.tag == "set by you")
+        #expect(model.timeSource.isEdited == true)
         #expect(model.planningTime.clockText == "17:00")
         #expect(model.venues[0].hours.status == .closingSoon)
         #expect(model.venues[0].hours.statusText == "Closing soon · 18:00")

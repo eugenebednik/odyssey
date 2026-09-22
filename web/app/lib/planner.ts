@@ -139,7 +139,7 @@ export function createPlanner(deps: PlannerDeps) {
   // — about / legal —
   const legal = ref<LegalContent>(BUNDLED_LEGAL)
   /** null = closed; otherwise the section to open on. */
-  const aboutSection = ref<'about' | 'legal' | null>(null)
+  const aboutSection = ref<'about' | 'privacy' | 'cookies' | 'legal' | null>(null)
 
   const radius = ref<Radius>({ ...DEFAULT_RADIUS })
   // The radar's centre. null = on the user; set once the user drags the search area elsewhere.
@@ -671,7 +671,7 @@ export function createPlanner(deps: PlannerDeps) {
     if (wasMoved) commitSearchArea()
   }
 
-  function openAbout(section: 'about' | 'legal' = 'about') {
+  function openAbout(section: 'about' | 'privacy' | 'cookies' | 'legal' = 'about') {
     aboutSection.value = section
   }
 

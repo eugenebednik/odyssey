@@ -28,6 +28,36 @@ public struct LegalAttribution: Codable, Sendable, Equatable, Identifiable {
     public var id: String { name }
 }
 
+/// One entry in the cookies-and-storage table: what is kept, where, why and for how long.
+public struct LegalStorageItem: Codable, Sendable, Equatable, Identifiable {
+    public var name: String
+    public var kind: String
+    public var purpose: String
+    public var retention: String
+
+    public init(name: String, kind: String, purpose: String, retention: String) {
+        self.name = name
+        self.kind = kind
+        self.purpose = purpose
+        self.retention = retention
+    }
+
+    public var id: String { name }
+}
+
+/// A prose summary plus, for cookies, the table of what is stored.
+public struct LegalPolicy<Detail: Codable & Sendable & Equatable>: Codable, Sendable, Equatable {
+    public var summary: [String]
+    public var detail: [Detail]
+
+    public init(summary: [String] = [], detail: [Detail] = []) {
+        self.summary = summary
+        self.detail = detail
+    }
+
+    public var isEmpty: Bool { summary.isEmpty && detail.isEmpty }
+}
+
 public struct LegalContent: Codable, Sendable, Equatable {
     public var app: String
     public var tagline: String
@@ -35,24 +65,37 @@ public struct LegalContent: Codable, Sendable, Equatable {
     public var year: Int
     /// Computed per request server-side, so the notice stays current on its own.
     public var copyright: String
+    /// Where a privacy or GDPR rights request goes.
+    public var contactEmail: String
     public var about: [String]
-    public var privacy: [String]
+    public var privacy: LegalPolicy<LegalSection>
+    public var cookies: LegalPolicy<LegalStorageItem>
     public var disclaimer: [LegalSection]
     public var attributions: [LegalAttribution]
 
     public init(
         app: String, tagline: String, authors: [String] = [], year: Int, copyright: String,
-        about: [String] = [], privacy: [String] = [], disclaimer: [LegalSection] = [], attributions: [LegalAttribution] = []
+        contactEmail: String = "", about: [String] = [], privacy: LegalPolicy<LegalSection> = .init(),
+        cookies: LegalPolicy<LegalStorageItem> = .init(), disclaimer: [LegalSection] = [],
+        attributions: [LegalAttribution] = []
     ) {
         self.app = app
         self.tagline = tagline
         self.authors = authors
         self.year = year
         self.copyright = copyright
+        self.contactEmail = contactEmail
         self.about = about
         self.privacy = privacy
+        self.cookies = cookies
         self.disclaimer = disclaimer
         self.attributions = attributions
+    }
+
+    /// Spelled out rather than synthesised: the nested policies are decoded by hand below,
+    /// which needs these keys to be nameable.
+    enum CodingKeys: String, CodingKey {
+        case app, tagline, authors, year, copyright, contactEmail, about, privacy, cookies, disclaimer, attributions
     }
 
     /// Lists may be absent on an older payload — empty, not a decoding failure.
@@ -63,10 +106,39 @@ public struct LegalContent: Codable, Sendable, Equatable {
         authors = try container.decodeIfPresent([String].self, forKey: .authors) ?? []
         year = try container.decodeIfPresent(Int.self, forKey: .year) ?? Calendar(identifier: .gregorian).component(.year, from: Date())
         copyright = try container.decodeIfPresent(String.self, forKey: .copyright) ?? ""
+        contactEmail = try container.decodeIfPresent(String.self, forKey: .contactEmail) ?? ""
         about = try container.decodeIfPresent([String].self, forKey: .about) ?? []
-        privacy = try container.decodeIfPresent([String].self, forKey: .privacy) ?? []
+        privacy = Self.policy(container, CodingKeys.privacy, itemsKey: "sections")
+        cookies = Self.policy(container, CodingKeys.cookies, itemsKey: "items")
         disclaimer = try container.decodeIfPresent([LegalSection].self, forKey: .disclaimer) ?? []
         attributions = try container.decodeIfPresent([LegalAttribution].self, forKey: .attributions) ?? []
+    }
+
+    /// The API nests each policy under its own item key ("sections", "items"); an older
+    /// payload may send a bare array of strings, which still decodes as a summary.
+    private static func policy<Detail: Codable & Sendable & Equatable>(
+        _ container: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys, itemsKey: String
+    ) -> LegalPolicy<Detail> {
+        // An older payload sent a bare array of strings; that still reads as a summary.
+        if let strings = try? container.decode([String].self, forKey: key) {
+            return LegalPolicy(summary: strings)
+        }
+        guard let nested = try? container.nestedContainer(keyedBy: PolicyKey.self, forKey: key),
+              let summaryKey = PolicyKey(stringValue: "summary"),
+              let detailKey = PolicyKey(stringValue: itemsKey)
+        else {
+            return LegalPolicy()
+        }
+        let summary = (try? nested.decode([String].self, forKey: summaryKey)) ?? []
+        let detail = (try? nested.decode([Detail].self, forKey: detailKey)) ?? []
+        return LegalPolicy(summary: summary, detail: detail)
+    }
+
+    private struct PolicyKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
     }
 
     /// The last known response, compiled in so the panel works before the first fetch and with
@@ -76,7 +148,7 @@ public struct LegalContent: Codable, Sendable, Equatable {
             ?? LegalContent(app: "Odyssey", tagline: "What is open around you, right now.", year: 2026, copyright: "© 2026 Roman Javadyan and Eugene Bednik. All rights reserved.")
     }()
 
-    static let bundledJSON = """
+    static let bundledJSON = #"""
     {
       "app": "Odyssey",
       "tagline": "What is open around you, right now.",
@@ -86,16 +158,80 @@ public struct LegalContent: Codable, Sendable, Equatable {
       ],
       "year": 2026,
       "copyright": "© 2026 Roman Javadyan and Eugene Bednik. All rights reserved.",
+      "contactEmail": "zaedra.eve@gmail.com",
       "about": [
         "Odyssey is a travel companion. Tell it what you feel like doing — museums, a bike ride, somewhere to eat — and it works out where you are, what is actually open at the time you choose, and where those places sit on the map.",
         "Pick a few and it plans the day: a single loop out from where you are and back again, ordered to keep the travelling short and to reach each place while it is still open. You can export the result as a PDF to carry with you.",
         "Built by Roman Javadyan and Eugene Bednik."
       ],
-      "privacy": [
-        "Odyssey has no accounts and keeps no personal data. There is no profile, no history and no advertising.",
-        "Your location and your request are used to answer the question in front of you. Searches are cached for a short time under a one-way hash of the rounded location and the request text, so a repeated search can be answered without asking the same question again. Nothing in that cache identifies you, and it expires on its own.",
-        "Answering a search means sending the request and the surrounding area to the services listed below."
-      ],
+      "privacy": {
+        "summary": [
+          "Odyssey has no accounts, no profiles and no advertising, and it stores no personal data about you. There is nothing to log into and nothing to delete.",
+          "It needs two things to answer a question: roughly where you are, and what you asked for. Both are used for that answer and then let go."
+        ],
+        "sections": [
+          {
+            "heading": "What is collected, and why",
+            "body": "Your approximate location — from your device, or whatever place you type in — and the words of your request, plus your device clock and the display choices you make. These exist to answer the question in front of you: to find what is open near you at the time you picked, and to order a route between the places you choose. Nothing is collected for any other purpose."
+          },
+          {
+            "heading": "What is not collected",
+            "body": "No name, email address, phone number, account or password. No advertising or analytics identifiers, no cross-site tracking, no device fingerprinting, and no history of your searches or your movements. We cannot tell one visitor from another, and we do not try to."
+          },
+          {
+            "heading": "Lawful basis",
+            "body": "Processing your location and request is necessary to deliver the service you have asked for at the moment you ask for it. Where consent is the appropriate basis — for example your browser or phone asking whether to share your location — you give it to your device, and you can withdraw it there at any time. Odyssey works without location access: you can type a place instead."
+          },
+          {
+            "heading": "Who else sees it",
+            "body": "Answering a search means sending the search area and your request to the services listed under \"Data and services\" below: Google Maps Platform for places, addresses, opening hours, travel times and the map itself, and a large language model provider for interpreting the request and writing the descriptions. They act as processors for that request and are bound by their own terms; we ask the model provider not to retain the request for training. Nothing is sold, rented or shared with anyone for marketing."
+          },
+          {
+            "heading": "How long anything is kept",
+            "body": "Answers are cached briefly — around fifteen minutes — under a one-way hash of a rounded location and the request text, so that repeating a search does not repeat the work. That cache holds no identifier of any kind and expires by itself. Review text from venues is never cached or stored. Server logs record that a request happened, not what it contained: coordinates never appear in a URL or a log line."
+          },
+          {
+            "heading": "Your rights",
+            "body": "Under the GDPR and similar laws you may ask for access to, correction of, or erasure of your personal data, and may object to its processing or ask for it to be restricted or ported. Requests go to zaedra.eve@gmail.com. Because Odyssey holds nothing that identifies you, there is in practice nothing for us to hand over, correct or erase. The display choices kept in your browser are removed whenever you clear your browser data, and you can revoke location access in your browser or phone settings. You may also complain to your local data protection authority."
+          },
+          {
+            "heading": "Children",
+            "body": "Odyssey is not directed at children and asks for no personal information from anyone, of any age."
+          },
+          {
+            "heading": "Changes and contact",
+            "body": "If this policy changes, the version here changes with it — it is served live rather than bundled, so what you are reading is current. For any privacy question, or to exercise any of the rights above, write to zaedra.eve@gmail.com. We will answer within one month, as the GDPR requires."
+          }
+        ]
+      },
+      "cookies": {
+        "summary": [
+          "Odyssey sets no cookies. There is no analytics, no advertising and no tracking of any kind, and nothing is shared with anyone for those purposes.",
+          "Two things are kept in your browser's local storage so the app behaves the way you left it. Both stay on your device, are readable only by this site, and are never sent to us. Clearing your browser data removes them.",
+          "Because these only remember choices you made yourself, they are what the ePrivacy rules call strictly necessary, and no consent is required for them. We tell you about them anyway.",
+          "The map is loaded from Google Maps, and Google may set its own cookies or storage when it does. That is outside our control and is governed by Google's own privacy policy."
+        ],
+        "items": [
+          {
+            "name": "odyssey.prefs",
+            "kind": "Local storage · first-party",
+            "purpose": "Your display choices: search radius, kilometres or miles, °C or °F, the 12- or 24-hour clock, and walking or driving. Nothing about you or where you have been.",
+            "retention": "Until you clear your browser data."
+          },
+          {
+            "name": "odyssey.legal",
+            "kind": "Local storage · first-party",
+            "purpose": "A copy of this notice and its version tag, so the About and Legal panels open instantly and work offline.",
+            "retention": "Until you clear your browser data."
+          },
+          {
+            "name": "Session token",
+            "kind": "In memory only",
+            "purpose": "A short-lived anonymous token that lets the app call our API. It is held in memory, never written to disk, and identifies a session rather than a person.",
+            "retention": "Discarded when you close the tab."
+          }
+        ]
+      },
       "disclaimer": [
         {
           "heading": "No warranty",
@@ -133,7 +269,7 @@ public struct LegalContent: Codable, Sendable, Equatable {
         }
       ]
     }
-    """
+    """#
 }
 
 /// What a conditional GET came back with.
