@@ -19,20 +19,20 @@ const sunset = computed(() => (props.context?.daylight ? `Sunset ${formatClock(p
 
 <template>
   <div style="margin-top: 20px; display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr) minmax(0, 1fr); gap: 10px">
-    <div class="ody-tile" data-test="tile-weather">
+    <div class="ody-tile ody-tile-wx" data-test="tile-weather">
       <div class="ody-mono">Weather</div>
-      <!-- The tile is the °C · °F switch: tap the value, or pick a side. (The header row is too narrow for the control.) -->
-      <div style="display: flex; align-items: center; gap: 4px; margin-top: 4px">
-        <button
-          type="button" class="ody-tile-value ody-tile-tap" data-test="temp-value" style="margin-top: 0"
-          :aria-label="`${temperature} — switch to ${tempUnit === 'c' ? 'Fahrenheit' : 'Celsius'}`" @click="$emit('update-temperature', tempUnit === 'c' ? 'f' : 'c')"
-        >
-          {{ temperature }}
-        </button>
-        <div class="ody-seg ody-units ody-temp" role="group" aria-label="Temperature unit" data-test="temp-toggle" style="margin-left: auto">
-          <button type="button" data-test="temp-c" :aria-pressed="tempUnit === 'c'" @click="$emit('update-temperature', 'c')">°C</button>
-          <button type="button" data-test="temp-f" :aria-pressed="tempUnit === 'f'" @click="$emit('update-temperature', 'f')">°F</button>
-        </div>
+      <!-- Two ways to switch: tap the value, or pick a side. The switch is pinned to the tile
+           corner (see .ody-seg.ody-temp) rather than sitting beside the number, so the number's
+           width cannot move it — a three-digit °F reading used to shove it onto the next tile. -->
+      <button
+        type="button" class="ody-tile-value ody-tile-tap" data-test="temp-value"
+        :aria-label="`${temperature} — switch to ${tempUnit === 'c' ? 'Fahrenheit' : 'Celsius'}`" @click="$emit('update-temperature', tempUnit === 'c' ? 'f' : 'c')"
+      >
+        {{ temperature }}
+      </button>
+      <div class="ody-seg ody-units ody-temp" role="group" aria-label="Temperature unit" data-test="temp-toggle">
+        <button type="button" data-test="temp-c" :aria-pressed="tempUnit === 'c'" @click="$emit('update-temperature', 'c')">°C</button>
+        <button type="button" data-test="temp-f" :aria-pressed="tempUnit === 'f'" @click="$emit('update-temperature', 'f')">°F</button>
       </div>
       <div class="ody-tile-sub">{{ condition }}</div>
     </div>

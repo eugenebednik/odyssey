@@ -24,6 +24,19 @@ describe('StatTiles', () => {
     expect(w.emitted('update-temperature')?.at(-1)).toEqual(['c'])
   })
 
+  // Regression: the switch used to sit inline after the number, so its position followed the
+  // number's width — 100°F pushed it 31px past the tile, over the Daylight tile next door.
+  it('the °C · °F switch is pinned to the tile, not laid out after the number', () => {
+    const w = mount(StatTiles, { props: { ...base, temperatureUnit: 'f' } })
+    const tile = w.get('[data-test=tile-weather]')
+    // .ody-tile-wx is the positioning context the pinned switch resolves against.
+    expect(tile.classes()).toContain('ody-tile-wx')
+    const toggle = w.get('[data-test=temp-toggle]')
+    // A direct child of the tile: no shared row with the value, so the value cannot displace it.
+    expect(toggle.element.parentElement).toBe(tile.element)
+    expect(w.get('[data-test=temp-value]').element.parentElement).toBe(tile.element)
+  })
+
   it('temperature does NOT follow the distance unit', async () => {
     const w = mount(StatTiles, { props: { ...base, radius: { value: 1.2, unit: 'mi' }, temperatureUnit: 'c' } })
     expect(w.get('[data-test=temp-value]').text()).toBe('16°')
