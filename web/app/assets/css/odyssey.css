@@ -285,7 +285,6 @@ a:hover { color: var(--ody-accent-400); }
 .is-mobile .ody-pill-dot { width: 7px; height: 7px; }
 .is-mobile .ody-pill-name { font-size: 12.5px; }
 .is-mobile .ody-pill-action { font-size: 11px; }
-.ody-src-device { color: #9184d9; }
 .ody-src-manual { color: #e4c78a; }
 
 /* — stat tiles — */
@@ -550,6 +549,11 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
 }
 .ody-clock:hover, .ody-clock[aria-expanded="true"] { border-color: rgba(145, 132, 217, 0.35); background: rgba(145, 132, 217, 0.06); }
 .ody-clock-time { color: #9184d9; font-size: 11px; }
+/* Amber means "you set this", accent or plain text means the app worked it out. One tint
+   across every overridable value — location and time — so the distinction is learnable. */
+.is-edited, .ody-clock-edited { color: #e4c78a; }
+.ody-clock-time.is-edited { color: #e4c78a; }
+.ody-clock-edited { font-size: 11px; line-height: 1; }
 
 .ody-range { -webkit-appearance: none; appearance: none; width: 100%; height: 24px; background: transparent; cursor: pointer; margin: 0; }
 .ody-range::-webkit-slider-runnable-track { height: 3px; border-radius: 2px; background: linear-gradient(to right, #9184d9 var(--fill, 0%), rgba(233, 233, 237, 0.10) var(--fill, 0%)); }
@@ -585,3 +589,6 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
   .ody-ring { opacity: 0.25; }
   .ody-dot { opacity: 0.7; }
 }
+
+.ody-about-mail { color: #9184d9; text-decoration: none; border-bottom: 1px solid rgba(145, 132, 217, 0.4); }
+.ody-about-mail:hover { color: #b5abfc; }

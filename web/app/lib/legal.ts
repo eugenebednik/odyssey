@@ -11,7 +11,9 @@ export interface LegalContent {
   year: number
   copyright: string
   about: string[]
-  privacy: string[]
+  contactEmail: string
+  privacy: { summary: string[]; sections: { heading: string; body: string }[] }
+  cookies: { summary: string[]; items: { name: string; kind: string; purpose: string; retention: string }[] }
   disclaimer: { heading: string; body: string }[]
   attributions: { name: string; detail: string }[]
 }
@@ -60,7 +62,14 @@ export function isLegalContent(value: unknown): value is LegalContent {
     typeof c.copyright === 'string' &&
     typeof c.year === 'number' &&
     strings(c.about) &&
-    strings(c.privacy) &&
+    typeof c.contactEmail === 'string' &&
+    !!c.privacy && strings(c.privacy.summary) &&
+    Array.isArray(c.privacy.sections) &&
+    c.privacy.sections.every((x) => typeof x?.heading === 'string' && typeof x?.body === 'string') &&
+    !!c.cookies && strings(c.cookies.summary) &&
+    Array.isArray(c.cookies.items) &&
+    c.cookies.items.every((i) => typeof i?.name === 'string' && typeof i?.kind === 'string'
+      && typeof i?.purpose === 'string' && typeof i?.retention === 'string') &&
     strings(c.authors) &&
     Array.isArray(c.disclaimer) &&
     c.disclaimer.every((d) => typeof d?.heading === 'string' && typeof d?.body === 'string') &&

@@ -41,6 +41,11 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.eugenebednik.odyssey
+        # Running on a real device needs a team. Automatic signing plus a DEVELOPMENT_TEAM
+        # in Config.xcconfig is enough — a free Apple ID's Personal Team works, with the
+        # usual 7-day limit on the installed build. The simulator needs neither.
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: $(DEVELOPMENT_TEAM)
         PRODUCT_NAME: Odyssey
         TARGETED_DEVICE_FAMILY: "1" # iPhone
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

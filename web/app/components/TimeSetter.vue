@@ -4,9 +4,10 @@ import { useDismiss } from '~/composables/useDismiss'
 import { datePart, formatClock, isLocalTime, joinLocalTime, timePart, type LocalTime, type TimeFormat } from '~/utils/time'
 
 // Not in the mockups: the planned time must be changeable, exactly like the location. It borrows
-// the location pill's language — live clock is tagged "device" (accent), an override "set by you"
+// the location pill's language — anything the user set is tinted amber; anything the app
+// worked out is left in accent or plain text
 // (amber) — so it reads as part of the same design.
-const props = withDefaults(defineProps<{ localTime: LocalTime; overridden: boolean; format?: TimeFormat; mobile?: boolean; compact?: boolean }>(), { format: '24h' })
+const props = withDefaults(defineProps<{ localTime: LocalTime; overridden: boolean; format?: TimeFormat; mobile?: boolean }>(), { format: '24h' })
 const emit = defineEmits<{ set: [value: LocalTime]; now: []; format: [format: TimeFormat] }>()
 
 const open = ref(false)
@@ -41,21 +42,22 @@ function backToNow() {
   <div ref="root" style="position: relative" :style="mobile ? undefined : { marginLeft: 'auto' }">
     <button
       v-if="mobile" type="button" class="ody-glass ody-pill" data-test="time-trigger" aria-haspopup="dialog"
-      :aria-expanded="open" title="Change time" @click="open = !open"
+      :aria-expanded="open" :title="overridden ? 'Change time (edited)' : 'Change time'"
+      :aria-label="`Planning time ${shown}${overridden ? ', edited' : ''}. Change time`" @click="open = !open"
     >
-      <span class="ody-mono" style="color: #9184d9; font-size: 11px">{{ shown }}</span>
-      <span v-if="overridden" class="ody-mono ody-src-manual" data-test="source">set by you</span>
+      <span class="ody-mono" :class="{ 'is-edited': overridden }" style="color: #9184d9; font-size: 11px">{{ shown }}</span>
       <span class="ody-pill-action">✎</span>
     </button>
     <button
       v-else type="button" class="ody-clock" data-test="time-trigger" aria-haspopup="dialog" :aria-expanded="open"
-      title="Change time" @click="open = !open"
+      :title="overridden ? 'Change time (edited)' : 'Change time'"
+      :aria-label="`Planning time ${shown}${overridden ? ', edited' : ''}. Change time`" @click="open = !open"
     >
-      <span class="ody-mono ody-clock-time">{{ shown }}</span>
-      <!-- `compact` (the idle header also holds KM·MI and WALK·DRIVE): the live tag is dropped, an override shrinks to "set". -->
-      <span v-if="!compact || overridden" class="ody-mono" :class="overridden ? 'ody-src-manual' : 'ody-src-device'" data-test="source">
-        {{ overridden ? (compact ? 'set' : 'set by you') : 'device' }}
-      </span>
+      <!-- An override is shown by tinting the time amber and adding a pencil, rather than
+           spelling it out: the words cost ~70px the 410px panel does not have. Screen
+           readers still get it, from the button's label. -->
+      <span class="ody-mono ody-clock-time" :class="{ 'is-edited': overridden }">{{ shown }}</span>
+      <span v-if="overridden" class="ody-clock-edited" data-test="source" aria-hidden="true">✎</span>
     </button>
 
     <div
@@ -65,9 +67,7 @@ function backToNow() {
       <div class="ody-hair" />
       <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px">
         <span class="ody-mono" style="color: #9184d9">Planning for</span>
-        <span class="ody-mono" :class="overridden ? 'ody-src-manual' : 'ody-src-device'" style="margin-left: auto">
-          {{ overridden ? 'set by you' : 'device time' }}
-        </span>
+        <span v-if="overridden" class="ody-mono is-edited" style="margin-left: auto">edited</span>
       </div>
       <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px">
         <label>

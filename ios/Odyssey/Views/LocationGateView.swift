@@ -47,14 +47,14 @@ struct LocationGateView: View {
 
             if isChanging, let location = model.location {
                 HStack(spacing: 8) {
-                    Text(location.placeName).odyFont(14, .medium).foregroundStyle(Theme.text).lineLimit(1)
-                    if let tag = location.source.tag {
-                        Text(tag).odyMono(Theme.warning).fixedSize()
-                    }
+                    Text(location.placeName)
+                        .odyFont(14, .medium)
+                        .foregroundStyle(location.source.isEdited ? Theme.warning : Theme.text)
+                        .lineLimit(1)
                 }
                 .padding(.bottom, 10)
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel("Current location: \(location.placeName)\(location.source == .manual ? ", set by you" : "")")
+                .accessibilityLabel("Current location: \(location.placeName)\(location.source.isEdited ? ", edited" : "")")
             }
 
             Text(isChanging ? "Change where you are?" : "Where are you?")

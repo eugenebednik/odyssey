@@ -19,8 +19,8 @@ struct TimeSetterView: View {
             HStack {
                 Text("Planning time").odyMono(Theme.accent)
                 Spacer()
-                if let tag = model.timeSource.tag {
-                    Text(tag).odyMono(Theme.warning)
+                if model.timeSource.isEdited {
+                    Text("edited").odyMono(Theme.warning)
                 }
             }
 

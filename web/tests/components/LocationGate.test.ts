@@ -77,19 +77,20 @@ describe('LocationGate — dialog modes', () => {
     w.unmount()
   })
 
-  it('change: accent "Current location", the new title, and the current place with its source tag', () => {
+  it('change: accent "Current location", the new title, and the current place (untagged when from the device)', () => {
     const w = mount(LocationGate, { props: { modelValue: '', current } })
     expect(w.get('[data-test=gate-tag]').text()).toBe('● Current location')
     expect(w.get('[data-test=gate-tag]').attributes('style')).toContain('#9184d9')
     expect(w.text()).not.toContain('Location unavailable')
     expect(w.get('h1').text()).toBe('Change where you are?')
     expect(w.get('[data-test=gate-current]').text()).toContain('Alfama · Lisbon')
-    expect(w.get('[data-test=gate-current] .ody-mono').text()).toBe('device')
-    expect(w.get('[data-test=gate-current] .ody-mono').classes()).toContain('ody-src-device')
+    // No tag at all for a device fix — only an override is labelled.
+    expect(w.find('[data-test=gate-current] .ody-mono').exists()).toBe(false)
+    expect(w.get('[data-test=gate-current]').text()).toBe('Alfama · Lisbon')
     expect(w.get('[role=dialog]').attributes()).toMatchObject({ 'aria-modal': 'true', 'data-mode': 'change' })
 
     const manual = mount(LocationGate, { props: { modelValue: '', current: { name: 'Porto', source: 'manual' } } })
-    expect(manual.get('[data-test=gate-current] .ody-mono').text()).toBe('set by you')
+    expect(manual.get('[data-test=gate-current] span:nth-child(2)').classes()).toContain('is-edited')
   })
 
   it('change: Cancel, Esc and the scrim all just cancel — nothing is submitted', async () => {

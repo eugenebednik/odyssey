@@ -16,6 +16,9 @@ final class LegalContent
 {
     public const AUTHORS = ['Roman Javadyan', 'Eugene Bednik'];
 
+    /** Where privacy requests and GDPR rights requests go. */
+    public const CONTACT_EMAIL = 'removed@example.com';
+
     /** @return array<string, mixed> */
     public static function toArray(): array
     {
@@ -27,8 +30,10 @@ final class LegalContent
             'authors' => self::AUTHORS,
             'year' => $year,
             'copyright' => sprintf('© %d %s. All rights reserved.', $year, self::authorList()),
+            'contactEmail' => self::CONTACT_EMAIL,
             'about' => self::about(),
             'privacy' => self::privacy(),
+            'cookies' => self::cookies(),
             'disclaimer' => self::disclaimer(),
             'attributions' => self::attributions(),
         ];
@@ -49,13 +54,92 @@ final class LegalContent
         ];
     }
 
-    /** @return list<string> */
+    /**
+     * The privacy policy. Structured the way the GDPR expects — what is collected, why, on
+     * what basis, who receives it, how long it is kept, and what rights you have — but kept
+     * short, because the app genuinely holds very little.
+     *
+     * @return array{summary: list<string>, sections: list<array{heading: string, body: string}>}
+     */
     private static function privacy(): array
     {
         return [
-            'Odyssey has no accounts and keeps no personal data. There is no profile, no history and no advertising.',
-            'Your location and your request are used to answer the question in front of you. Searches are cached for a short time under a one-way hash of the rounded location and the request text, so a repeated search can be answered without asking the same question again. Nothing in that cache identifies you, and it expires on its own.',
-            'Answering a search means sending the request and the surrounding area to the services listed below.',
+            'summary' => [
+                'Odyssey has no accounts, no profiles and no advertising, and it stores no personal data about you. There is nothing to log into and nothing to delete.',
+                'It needs two things to answer a question: roughly where you are, and what you asked for. Both are used for that answer and then let go.',
+            ],
+            'sections' => [
+                [
+                    'heading' => 'What is collected, and why',
+                    'body' => 'Your approximate location — from your device, or whatever place you type in — and the words of your request, plus your device clock and the display choices you make. These exist to answer the question in front of you: to find what is open near you at the time you picked, and to order a route between the places you choose. Nothing is collected for any other purpose.',
+                ],
+                [
+                    'heading' => 'What is not collected',
+                    'body' => 'No name, email address, phone number, account or password. No advertising or analytics identifiers, no cross-site tracking, no device fingerprinting, and no history of your searches or your movements. We cannot tell one visitor from another, and we do not try to.',
+                ],
+                [
+                    'heading' => 'Lawful basis',
+                    'body' => 'Processing your location and request is necessary to deliver the service you have asked for at the moment you ask for it. Where consent is the appropriate basis — for example your browser or phone asking whether to share your location — you give it to your device, and you can withdraw it there at any time. Odyssey works without location access: you can type a place instead.',
+                ],
+                [
+                    'heading' => 'Who else sees it',
+                    'body' => 'Answering a search means sending the search area and your request to the services listed under "Data and services" below: Google Maps Platform for places, addresses, opening hours, travel times and the map itself, and a large language model provider for interpreting the request and writing the descriptions. They act as processors for that request and are bound by their own terms; we ask the model provider not to retain the request for training. Nothing is sold, rented or shared with anyone for marketing.',
+                ],
+                [
+                    'heading' => 'How long anything is kept',
+                    'body' => 'Answers are cached briefly — around fifteen minutes — under a one-way hash of a rounded location and the request text, so that repeating a search does not repeat the work. That cache holds no identifier of any kind and expires by itself. Review text from venues is never cached or stored. Server logs record that a request happened, not what it contained: coordinates never appear in a URL or a log line.',
+                ],
+                [
+                    'heading' => 'Your rights',
+                    'body' => 'Under the GDPR and similar laws you may ask for access to, correction of, or erasure of your personal data, and may object to its processing or ask for it to be restricted or ported. Requests go to '.self::CONTACT_EMAIL.'. Because Odyssey holds nothing that identifies you, there is in practice nothing for us to hand over, correct or erase. The display choices kept in your browser are removed whenever you clear your browser data, and you can revoke location access in your browser or phone settings. You may also complain to your local data protection authority.',
+                ],
+                [
+                    'heading' => 'Children',
+                    'body' => 'Odyssey is not directed at children and asks for no personal information from anyone, of any age.',
+                ],
+                [
+                    'heading' => 'Changes and contact',
+                    'body' => 'If this policy changes, the version here changes with it — it is served live rather than bundled, so what you are reading is current. For any privacy question, or to exercise any of the rights above, write to '.self::CONTACT_EMAIL.'. We will answer within one month, as the GDPR requires.',
+                ],
+            ],
+        ];
+    }
+
+    /**
+     * Cookies and local storage. ePrivacy covers both, so this describes what is actually
+     * stored rather than the usual cookie boilerplate: there are no cookies to describe.
+     *
+     * @return array{summary: list<string>, items: list<array{name: string, kind: string, purpose: string, retention: string}>}
+     */
+    private static function cookies(): array
+    {
+        return [
+            'summary' => [
+                'Odyssey sets no cookies. There is no analytics, no advertising and no tracking of any kind, and nothing is shared with anyone for those purposes.',
+                'Two things are kept in your browser\'s local storage so the app behaves the way you left it. Both stay on your device, are readable only by this site, and are never sent to us. Clearing your browser data removes them.',
+                'Because these only remember choices you made yourself, they are what the ePrivacy rules call strictly necessary, and no consent is required for them. We tell you about them anyway.',
+                'The map is loaded from Google Maps, and Google may set its own cookies or storage when it does. That is outside our control and is governed by Google\'s own privacy policy.',
+            ],
+            'items' => [
+                [
+                    'name' => 'odyssey.prefs',
+                    'kind' => 'Local storage · first-party',
+                    'purpose' => 'Your display choices: search radius, kilometres or miles, °C or °F, the 12- or 24-hour clock, and walking or driving. Nothing about you or where you have been.',
+                    'retention' => 'Until you clear your browser data.',
+                ],
+                [
+                    'name' => 'odyssey.legal',
+                    'kind' => 'Local storage · first-party',
+                    'purpose' => 'A copy of this notice and its version tag, so the About and Legal panels open instantly and work offline.',
+                    'retention' => 'Until you clear your browser data.',
+                ],
+                [
+                    'name' => 'Session token',
+                    'kind' => 'In memory only',
+                    'purpose' => 'A short-lived anonymous token that lets the app call our API. It is held in memory, never written to disk, and identifies a session rather than a person.',
+                    'retention' => 'Discarded when you close the tab.',
+                ],
+            ],
         ];
     }
 

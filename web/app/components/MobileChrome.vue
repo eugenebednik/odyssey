@@ -67,7 +67,10 @@ const QUICK: { label: string; prompt: string }[] = [
       </div>
       <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px">
         <span class="ody-mono" style="color: #9184d9">Located</span>
-        <span style="font-size: 13px; font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap" data-test="located">{{ planner.placeName }}</span>
+        <span
+          class="ody-mono-none" :class="{ 'is-edited': planner.locSource === 'manual' }" data-test="located"
+          style="font-size: 13px; font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+        >{{ planner.placeName }}</span>
         <RadiusControl
           :radius="planner.radius" :mode="planner.travelMode" variant="chip" style="margin-left: auto; flex: none" @update="planner.setRadius" @preview="planner.previewRadius"
           @units="planner.setUnits"
@@ -102,7 +105,7 @@ const QUICK: { label: string; prompt: string }[] = [
           style="font: 10px ui-monospace, Menlo, monospace; letter-spacing: 0.12em; text-transform: uppercase; color: #b2b6ca; padding: 2px 4px; min-width: 0; min-height: 36px"
           @click="planner.changeLocation()"
         >
-          <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ planner.placeName }}</span>&nbsp;✎
+          <span :class="{ 'is-edited': planner.locSource === 'manual' }" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ planner.placeName }}</span>&nbsp;✎
         </button>
         <button type="button" class="btn btn-ghost" style="margin-left: auto; font-size: 12px; white-space: nowrap; min-height: 36px" @click="planner.reset()">New request</button>
       </div>

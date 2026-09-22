@@ -92,14 +92,11 @@ private struct LocationPill: View {
                 } else {
                     Text(location?.pillText ?? "")
                         .odyFont(12.5, .medium)
-                        .foregroundStyle(Theme.text)
+                        .foregroundStyle(location?.source.isEdited == true ? Theme.warning : Theme.text)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
-                if let tag = location?.source.tag {
-                    Text(tag).odyMono(Theme.warning).lineLimit(1).fixedSize()
-                }
-                Text("✎").odyFont(11).foregroundStyle(Theme.textTertiary)
+                Text("✎").odyFont(11).foregroundStyle(location?.source.isEdited == true ? Theme.warning : Theme.textTertiary)
             }
             .padding(.leading, 10)
             .padding(.trailing, 12)
@@ -109,7 +106,7 @@ private struct LocationPill: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Location: \(location?.pillText ?? "unknown")\(location?.source == .manual ? ", set by you" : "")")
+        .accessibilityLabel("Location: \(location?.pillText ?? "unknown")\(location?.source.isEdited == true ? ", edited" : "")")
         .accessibilityHint("Change location")
     }
 }
@@ -131,10 +128,10 @@ private struct TimePill: View {
         Button(action: action) {
             HStack(spacing: 8) {
                 Text(text)
-                    .odyMono(source == .manual ? Theme.warning : Theme.accent, size: 11, tracking: 0.6, uppercase: false)
+                    .odyMono(source.isEdited ? Theme.warning : Theme.accent, size: 11, tracking: 0.6, uppercase: false)
                     .fixedSize()
-                if let tag = source.tag {
-                    Text(tag).odyMono(Theme.warning).lineLimit(1).fixedSize()
+                if source.isEdited {
+                    Text("✎").odyFont(11).foregroundStyle(Theme.warning)
                 }
             }
             .padding(.horizontal, 12)
@@ -144,7 +141,7 @@ private struct TimePill: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Planning time \(text), \(source == .manual ? "set by you" : "from your device")")
+        .accessibilityLabel("Planning time \(text)\(source.isEdited ? ", edited" : "")")
         .accessibilityHint("Change time")
     }
 }

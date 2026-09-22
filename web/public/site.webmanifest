@@ -1,0 +1,13 @@
+{
+  "name": "Odyssey",
+  "short_name": "Odyssey",
+  "description": "What is open around you, right now.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f1019",
+  "theme_color": "#0f1019",
+  "icons": [
+    { "src": "/favicon.svg", "type": "image/svg+xml", "sizes": "any", "purpose": "any" },
+    { "src": "/apple-touch-icon.png", "type": "image/png", "sizes": "180x180" }
+  ]
+}
