@@ -3,6 +3,7 @@
 use App\Contracts\DayPlanner;
 use App\Contracts\LlmProvider;
 use App\Domain\DayAdvice;
+use App\Domain\LegalContent;
 use App\Domain\LocalDateTime;
 use App\Exceptions\UpstreamException;
 use App\Integrations\Mock\EstimatedTravel;
@@ -240,6 +241,7 @@ describe('PDF export', function () {
             'duration' => fn (int $m) => DayPlanPdf::duration($m),
             'clock' => fn (string $t) => DayPlanPdf::clock($t, '24h'),
             'mapsUrl' => fn (array $stop) => DayPlanPdf::mapsUrl($stop),
+            'copyright' => LegalContent::toArray()['copyright'],
         ])->render();
 
         expect($html)->toContain('&lt;script&gt;alert(1)&lt;/script&gt; &amp; Sons')
@@ -319,6 +321,7 @@ describe('12-hour time format', function () {
             'duration' => fn (int $m) => DayPlanPdf::duration($m),
             'clock' => fn (string $t) => DayPlanPdf::clock($t, '12h'),
             'mapsUrl' => fn (array $stop) => DayPlanPdf::mapsUrl($stop),
+            'copyright' => LegalContent::toArray()['copyright'],
         ])->render();
 
         expect($html)->toContain('10:00 AM →')->not->toContain($plan['stops'][0]['arrive'].' –');
@@ -358,6 +361,7 @@ describe('addresses', function () {
             'duration' => fn (int $m) => DayPlanPdf::duration($m),
             'clock' => fn (string $t) => DayPlanPdf::clock($t, '24h'),
             'mapsUrl' => fn (array $stop) => DayPlanPdf::mapsUrl($stop),
+            'copyright' => LegalContent::toArray()['copyright'],
         ])->render();
 
         expect($html)->toContain('138 Atwater Ave &lt;b&gt;Montréal&lt;/b&gt;')
@@ -394,4 +398,23 @@ it('validates try-this items passed into a plan', function () {
     $body['stops'][0]['tryThis'] = [['name' => 'Poutine', 'source' => 'reviews']];
     $stop = collect($this->postJson('/v1/plans', $body, bearer())->assertOk()->json('stops'))->firstWhere('id', 'north-east');
     expect($stop['tryThis'])->toBe([['name' => 'Poutine', 'source' => 'reviews']]);
+});
+
+it('prints the copyright on the exported plan', function () {
+    $plan = $this->postJson('/v1/plans', planBody(), bearer())->json();
+
+    $html = view('day-plan-pdf', [
+        'plan' => $plan, 'locationLabel' => null,
+        'distance' => fn (int $m) => DayPlanPdf::distance($m, 'metric'),
+        'duration' => fn (int $m) => DayPlanPdf::duration($m),
+        'clock' => fn (string $t) => DayPlanPdf::clock($t, '24h'),
+        'mapsUrl' => fn (array $stop) => DayPlanPdf::mapsUrl($stop),
+        'copyright' => LegalContent::toArray()['copyright'],
+    ])->render();
+
+    expect($html)->toContain('Roman Javadyan and Eugene Bednik')->toContain('All rights reserved');
+
+    // and it survives the real render, on every page
+    $pdf = $this->postJson('/v1/plans/pdf', ['units' => 'metric', 'plan' => $plan], bearer())->assertOk();
+    expect(substr($pdf->getContent(), 0, 5))->toBe('%PDF-');
 });

@@ -55,31 +55,17 @@ targets:
           INFOPLIST_FILE: Odyssey/Resources/Info.plist
 
   # Runs the OdysseyKit suite (Swift Testing) from Xcode / xcodebuild as well as `swift test`.
-  OdysseyKitTests:
-    type: bundle.unit-test
-    platform: iOS
-    sources:
-      - OdysseyKit/Tests/OdysseyKitTests
-    dependencies:
-      - package: OdysseyKit
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.eugenebednik.odyssey.kit-tests
-        GENERATE_INFOPLIST_FILE: YES
-        TEST_HOST: ""
-        BUNDLE_LOADER: ""
 
 schemes:
   Odyssey:
     build:
       targets:
         Odyssey: all
-        OdysseyKitTests: [test]
     run:
       config: Debug
+    # Tests live in the OdysseyKit package and run with `./scripts/test.sh` (Swift Testing).
+    # An XCTest bundle here discovers none of them and would report a false pass.
     test:
       config: Debug
-      targets:
-        - OdysseyKitTests
     archive:
       config: Release

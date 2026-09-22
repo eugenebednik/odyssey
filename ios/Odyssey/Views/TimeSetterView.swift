@@ -19,7 +19,9 @@ struct TimeSetterView: View {
             HStack {
                 Text("Planning time").odyMono(Theme.accent)
                 Spacer()
-                Text(model.timeSource.tag).odyMono(model.timeSource == .manual ? Theme.warning : Theme.accent)
+                if let tag = model.timeSource.tag {
+                    Text(tag).odyMono(Theme.warning)
+                }
             }
 
             Text("When are you heading out?")

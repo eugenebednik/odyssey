@@ -63,3 +63,25 @@ ENV PHP_FPM_UPSTREAM=api:9000
 EXPOSE 8080
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
     CMD wget -qO- http://127.0.0.1:8080/nginx-health || exit 1
+
+# ---- Fly.io: nginx + php-fpm in one container ------------------------------------------------
+# Fly runs a single image per app, so the two processes that compose splits into separate
+# services live together here. Same nginx config, same php-fpm pool, same app code.
+FROM runtime AS fly
+USER root
+RUN apk add --no-cache nginx gettext \
+    # nginx opens its compiled-in log path before it ever reads our config, so that
+    # directory has to exist and be writable even though the logs go to stderr.
+    && mkdir -p /etc/nginx/templates /etc/nginx/http.d /var/lib/nginx/tmp /var/log/nginx /run/nginx \
+    && chown -R www-data:www-data /var/lib/nginx /var/log/nginx /run/nginx /etc/nginx/http.d
+COPY docker/nginx/default.conf.template /etc/nginx/templates/default.conf.template
+COPY docker/nginx/nginx.conf /etc/nginx/nginx.conf
+COPY docker/fly-entrypoint.sh /usr/local/bin/odyssey-fly
+RUN chmod +x /usr/local/bin/odyssey-fly
+USER www-data
+ENV PHP_FPM_UPSTREAM=127.0.0.1:9000
+EXPOSE 8080
+HEALTHCHECK --interval=15s --timeout=3s --start-period=25s --retries=3 \
+    CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
+ENTRYPOINT ["odyssey-fly"]
+CMD []

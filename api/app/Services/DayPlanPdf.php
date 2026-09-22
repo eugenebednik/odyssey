@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Domain\LegalContent;
 use Dompdf\Dompdf;
 use Dompdf\Options;
 
@@ -26,6 +27,7 @@ class DayPlanPdf
             'duration' => fn (int $minutes) => self::duration($minutes),
             'mapsUrl' => fn (array $stop) => self::mapsUrl($stop),
             'clock' => fn (string $time) => self::clock($time, $data['timeFormat'] ?? '24h'),
+            'copyright' => LegalContent::toArray()['copyright'],
         ])->render(), 'UTF-8');
         $pdf->setPaper('A4');
         $pdf->render();
