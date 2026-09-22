@@ -16,6 +16,18 @@ private let payload = """
 }
 """
 
+private let nestedPayload = #"""
+{"app":"Odyssey","tagline":"t","year":2026,"copyright":"c","contactEmail":"a@b.c",
+ "privacy":{"summary":["No accounts."],"sections":[{"heading":"Your rights","body":"Write to a@b.c."}]},
+ "cookies":{"summary":["No cookies."],"items":[{"name":"odyssey.prefs","kind":"Local storage","purpose":"Choices.","retention":"Until cleared."}]}}
+"""#
+
+/// The shape the synthesised encoder wrote into UserDefaults before `encode(to:)` existed.
+private let legacyStoredPayload = #"""
+{"app":"Odyssey","tagline":"t","year":2026,"copyright":"c",
+ "cookies":{"summary":["No cookies."],"detail":[{"name":"odyssey.prefs","kind":"Local storage","purpose":"Choices.","retention":"Until cleared."}]}}
+"""#
+
 @Suite("Legal content: decoding and the bundled copy")
 struct LegalContentTests {
     @Test func decodesTheContractPayload() throws {
@@ -53,6 +65,42 @@ struct LegalContentTests {
 
         #expect(content.privacy.summary == ["Old flat text."])
         #expect(content.privacy.detail.isEmpty)
+    }
+
+    // UserDefaultsLegalStore keeps the fetched copy by re-encoding it, so anything the encoder
+    // drops is gone from the second launch onwards — which is how the cookies table and the
+    // privacy sections went missing on a device while the first run looked correct.
+    @Test func aStoredCopySurvivesTheRoundTrip() throws {
+        let original = try APIClient.decode(LegalContent.self, from: Data(nestedPayload.utf8))
+
+        let encoded = try JSONEncoder().encode(original)
+        let reloaded = try JSONDecoder().decode(LegalContent.self, from: encoded)
+
+        // Stored under the API's own key names, so the cached copy and a fresh response are the
+        // same shape. Synthesised encoding wrote LegalPolicy's property name, "detail", instead.
+        let json = try #require(String(data: encoded, encoding: .utf8))
+        #expect(json.contains("\"items\""))
+        #expect(json.contains("\"sections\""))
+        #expect(!json.contains("\"detail\""))
+        #expect(reloaded == original)
+        #expect(reloaded.privacy.detail.first?.heading == "Your rights")
+        #expect(reloaded.cookies.detail.first?.name == "odyssey.prefs")
+    }
+
+    // A copy already stored in the shape the old encoder wrote still reads, so an app that has
+    // been run before heals on its next launch rather than showing prose with no table.
+    @Test func aCopyStoredUnderTheOldKeyStillReads() throws {
+        let content = try JSONDecoder().decode(LegalContent.self, from: Data(legacyStoredPayload.utf8))
+
+        #expect(content.cookies.detail.first?.name == "odyssey.prefs")
+    }
+
+    // The compiled-in copy is what the panel shows before the first fetch, so it has to carry
+    // the cookies table too — not just the prose. Decoding of that nested shape is covered by
+    // nestedPoliciesDecode above; this guards the bundled copy going stale against it.
+    @Test func theBundledCopyCarriesTheCookiesTable() {
+        #expect(LegalContent.bundled.cookies.detail.count == 3)
+        #expect(LegalContent.bundled.cookies.detail.map(\.name).contains("odyssey.prefs"))
     }
 
     @Test func missingListsDecodeAsEmpty() throws {
