@@ -20,6 +20,10 @@ public protocol PreferencesStoring: Sendable {
     func saveRadius(_ radius: Radius)
     func loadTravelMode() -> TravelMode?
     func saveTravelMode(_ mode: TravelMode)
+    func loadTimeFormat() -> TimeFormat?
+    func saveTimeFormat(_ format: TimeFormat)
+    func loadTemperatureUnit() -> TemperatureUnit?
+    func saveTemperatureUnit(_ unit: TemperatureUnit)
 }
 
 public final class UserDefaultsPreferences: PreferencesStoring, @unchecked Sendable {
@@ -27,6 +31,8 @@ public final class UserDefaultsPreferences: PreferencesStoring, @unchecked Senda
     private let valueKey = "odyssey.radius.value"
     private let unitKey = "odyssey.radius.unit"
     private let modeKey = "odyssey.travel.mode"
+    private let timeFormatKey = "odyssey.time.format"
+    private let temperatureKey = "odyssey.temperature.unit"
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -51,6 +57,23 @@ public final class UserDefaultsPreferences: PreferencesStoring, @unchecked Senda
 
     public func saveTravelMode(_ mode: TravelMode) {
         defaults.set(mode.rawValue, forKey: modeKey)
+    }
+
+    // Stores written before these keys existed simply return nil → locale defaults apply.
+    public func loadTimeFormat() -> TimeFormat? {
+        defaults.string(forKey: timeFormatKey).flatMap(TimeFormat.init(rawValue:))
+    }
+
+    public func saveTimeFormat(_ format: TimeFormat) {
+        defaults.set(format.rawValue, forKey: timeFormatKey)
+    }
+
+    public func loadTemperatureUnit() -> TemperatureUnit? {
+        defaults.string(forKey: temperatureKey).flatMap(TemperatureUnit.init(rawValue:))
+    }
+
+    public func saveTemperatureUnit(_ unit: TemperatureUnit) {
+        defaults.set(unit.rawValue, forKey: temperatureKey)
     }
 }
 
@@ -120,8 +143,17 @@ public enum SheetDetent: Sendable, Equatable {
     case half, full
 }
 
+/// The inputs a plan depends on besides the stops. The device clock ticking does not count —
+/// only the user moving the time setter does.
+public struct PlanBasis: Sendable, Equatable {
+    public var mode: TravelMode
+    public var timeOverride: WallClock?
+}
+
 public enum PlannerPhase: Sendable, Equatable {
     case needsLocation, locating, idle, thinking, results
+    /// "Plan my day": waiting for the plan, then showing it.
+    case planning, plan
 }
 
 public struct PlannerStep: Sendable, Equatable, Identifiable {
@@ -145,8 +177,16 @@ public struct VenuePresentation: Sendable, Equatable, Identifiable {
     public var travelText: String
     public var travelMode: TravelMode
     public var isSelected: Bool
+    /// Ticked for "Plan my day".
+    public var isInDay: Bool = false
+    /// Visiting order while a plan is shown.
+    public var planOrder: Int?
+    /// A plan is shown and this venue is not part of it.
+    public var isDimmed: Bool = false
 
     public var id: String { venue.id }
+    /// What the map badge prints: the visiting order in a plan, the list index otherwise.
+    public var badgeText: String { planOrder.map(Format.index) ?? indexText }
 }
 
 // MARK: - Model
@@ -164,6 +204,8 @@ public final class PlannerModel {
         ("Explore", "I'm travelling — what's around me?"),
     ]
     public static let quickLocations = ["Lisbon", "Porto", "Barcelona"]
+    public static let maxDayStops = 8
+    public static let minDayStops = 2
 
     // Inputs
     public var prompt = ""
@@ -183,10 +225,27 @@ public final class PlannerModel {
     public private(set) var searchError: String?
     public private(set) var radius: Radius
     public private(set) var travelMode: TravelMode
+    public private(set) var timeFormat: TimeFormat
+    /// Independent of KM · MI.
+    public private(set) var temperatureUnit: TemperatureUnit
     /// Routed times for the current result set and mode, by venue id.
     public private(set) var travelTimes: [String: TravelTime] = [:]
     public private(set) var deviceTime: WallClock
     public private(set) var timeOverride: WallClock?
+
+    // Plan my day
+    /// Venue ids ticked for the day, in the order they were picked.
+    public private(set) var daySelection: [String] = []
+    public private(set) var isPlanning = false
+    public private(set) var plan: DayPlan?
+    /// What the shown plan was made with; see `isPlanStale`.
+    public private(set) var planBasis: PlanBasis?
+    public private(set) var isExportingPlan = false
+    /// The change-location sheet is open over an existing location. Nothing is reset until a
+    /// new location actually resolves.
+    public private(set) var isChangingLocation = false
+    /// Quiet amber toast (plan / export errors, failed device retry while a location exists).
+    public private(set) var toast: String?
 
     /// Camera rules for the (always freely pannable) map: framing, re-centre, reveal.
     public let camera = MapCameraModel()
@@ -196,11 +255,14 @@ public final class PlannerModel {
     @ObservationIgnored private let preferences: PreferencesStoring
     @ObservationIgnored private var lastSearch: (prompt: String, dateKey: String)?
     @ObservationIgnored private var lastSearchRadiusMeters: Double?
+    @ObservationIgnored private var lastRunRadiusMeters: Double?
     // Bumped whenever in-flight work becomes stale, so late responses are dropped.
     @ObservationIgnored private var searchGeneration = 0
     @ObservationIgnored private var locationGeneration = 0
     @ObservationIgnored private var radiusGeneration = 0
     @ObservationIgnored private var travelGeneration = 0
+    @ObservationIgnored private var planGeneration = 0
+    @ObservationIgnored private var planJSON: Data?
     @ObservationIgnored private let radiusDebounce: Duration
 
     public init(
@@ -209,6 +271,8 @@ public final class PlannerModel {
         preferences: PreferencesStoring = UserDefaultsPreferences(),
         now: WallClock = WallClock(date: Date()),
         defaultUnits: UnitSystem = .default(),
+        defaultTimeFormat: TimeFormat = .default(),
+        defaultTemperature: TemperatureUnit = .default(),
         radiusDebounce: Duration = .milliseconds(400)
     ) {
         self.api = api
@@ -217,6 +281,9 @@ public final class PlannerModel {
         self.deviceTime = now
         self.radiusDebounce = radiusDebounce
         self.travelMode = preferences.loadTravelMode() ?? .walk
+        self.timeFormat = preferences.loadTimeFormat() ?? defaultTimeFormat
+        // Never inferred from a stored "mi": older stores fall back to the locale.
+        self.temperatureUnit = preferences.loadTemperatureUnit() ?? defaultTemperature
         // First run: units follow the locale (US / UK → miles); afterwards the saved choice wins.
         self.radius = preferences.loadRadius()?.snapped() ?? defaultUnits.defaultRadius
     }
@@ -226,20 +293,44 @@ public final class PlannerModel {
     public var phase: PlannerPhase {
         if location == nil { return isLocating ? .locating : .needsLocation }
         if isThinking { return .thinking }
+        if isPlanning { return .planning }
+        if plan != nil { return .plan }
         return result == nil ? .idle : .results
     }
 
     public var needsLocation: Bool { phase == .needsLocation }
     public var hasLocation: Bool { location != nil }
     public var isIdle: Bool { phase == .idle }
-    public var hasResults: Bool { phase == .results }
+    /// Results exist (they stay underneath while a plan is made or shown).
+    public var hasResults: Bool { result != nil && !isThinking }
+    public var isShowingPlan: Bool { phase == .plan }
     public var hasSelection: Bool { selectedVenue != nil }
     /// The map is dimmed and blurred until a location is known.
     public var isMapDimmed: Bool { location == nil }
 
     /// The "KM · MI" choice. Distances, radius, radar label and weather all follow it.
     public var unitSystem: UnitSystem { UnitSystem(radius.unit) }
-    public var temperatureText: String { Format.temperature(context?.weather, units: unitSystem) }
+    public var temperatureText: String { Format.temperature(context?.weather, unit: temperatureUnit) }
+    /// `16° · Cloudy` for the idle sheet's weather chip; nil without a reading.
+    public var weatherChipText: String? {
+        guard let weather = context?.weather else { return nil }
+        return "\(Format.temperature(weather, unit: temperatureUnit)) · \(weather.condition)"
+    }
+    /// `14:20` / `2:20 PM`
+    public var planningClockText: String { planningTime.clockText(timeFormat) }
+    public var sunsetText: String? { context?.daylight.map { Format.clock($0.sunset, timeFormat) } }
+
+    public func setTimeFormat(_ format: TimeFormat) {
+        guard format != timeFormat else { return }
+        timeFormat = format
+        preferences.saveTimeFormat(format)
+    }
+
+    public func setTemperatureUnit(_ unit: TemperatureUnit) {
+        guard unit != temperatureUnit else { return }
+        temperatureUnit = unit
+        preferences.saveTemperatureUnit(unit)
+    }
 
     public var planningTime: WallClock { timeOverride ?? deviceTime }
     public var timeSource: TimeSource { timeOverride == nil ? .device : .manual }
@@ -251,6 +342,7 @@ public final class PlannerModel {
     public var venues: [VenuePresentation] {
         guard let result, hasResults else { return [] }
         let now = planningTime.minutesOfDay
+        let shownPlan = phase == .plan ? plan : nil
         return result.venues.enumerated().map { offset, venue in
             let walkMinutes = venue.walkMinutes > 0 ? venue.walkMinutes : Format.walkMinutes(forMeters: venue.distanceMeters)
             let routed = travelTimes[venue.id]
@@ -260,17 +352,21 @@ public final class PlannerModel {
             } else {
                 travelText = travelMode == .walk ? Format.travel(minutes: walkMinutes, estimated: true) : "…"
             }
+            let order = shownPlan?.stops.firstIndex { $0.id == venue.id }.map { shownPlan?.stops[$0].order ?? $0 + 1 }
             return VenuePresentation(
                 venue: venue,
                 indexText: Format.index(offset + 1),
-                hours: HoursLogic.derive(venue.hours, at: now),
+                hours: HoursLogic.derive(venue.hours, at: now, timeFormat: timeFormat),
                 barSegments: HoursLogic.barSegments(venue.hours),
                 // The travelled distance for the mode once routed, straight-line until then.
                 distanceText: Format.distance(meters: routed?.distanceMeters ?? venue.distanceMeters, unit: radius.unit),
                 walkText: Format.walk(minutes: walkMinutes),
                 travelText: travelText,
                 travelMode: travelMode,
-                isSelected: venue.id == selectedVenueID
+                isSelected: venue.id == selectedVenueID,
+                isInDay: daySelection.contains(venue.id),
+                planOrder: order.map { $0 > 0 ? $0 : 1 },
+                isDimmed: shownPlan != nil && order == nil
             )
         }
     }
@@ -284,8 +380,10 @@ public final class PlannerModel {
     public var sheetHeight: Double {
         switch phase {
         case .needsLocation, .locating: return 0
-        case .thinking: return Self.sheetHeights.thinking
+        case .thinking, .planning: return Self.sheetHeights.thinking
         case .idle: return Self.sheetHeights.idle
+        case .plan:
+            return sheet == .full ? Self.sheetHeights.full : Self.sheetHeights.results
         case .results:
             if sheet == .full { return Self.sheetHeights.full }
             return hasSelection ? Self.sheetHeights.selected : Self.sheetHeights.results
@@ -293,6 +391,13 @@ public final class PlannerModel {
     }
 
     public var steps: [PlannerStep] {
+        if isPlanning {
+            return [
+                PlannerStep(id: 0, text: "Measuring the roads between your picks", isActive: true),
+                PlannerStep(id: 1, text: "Working out how long each deserves", isActive: true),
+                PlannerStep(id: 2, text: "Closing the loop back to you", isActive: false),
+            ]
+        }
         guard isThinking else { return [] }
         return [
             PlannerStep(id: 0, text: "Understanding “\(lastSearch?.prompt ?? prompt)”", isActive: true),
@@ -309,7 +414,8 @@ public final class PlannerModel {
 
     // MARK: Location
 
-    /// State A → B → C. Called on launch and from "Allow location access".
+    /// State A → B → C. Called on launch, from "Allow location access", and from the
+    /// change-location sheet — where a failure keeps everything and only shows a toast.
     public func useDeviceLocation() async {
         guard !isLocating else { return }
         locationGeneration += 1
@@ -331,7 +437,11 @@ public final class PlannerModel {
         } catch {
             guard generation == locationGeneration else { return }
             isLocating = false
-            locationError = Self.message(forLocation: error)
+            if location != nil {
+                toast = Self.message(forLocation: error)
+            } else {
+                locationError = Self.message(forLocation: error)
+            }
         }
     }
 
@@ -371,45 +481,76 @@ public final class PlannerModel {
         }
     }
 
+    /// Only a successfully resolved location gets here — the one place where results, the day
+    /// selection and the plan are cleared and the map recentres.
     private func setLocation(_ new: PlannerLocation) async {
+        if location != nil { clearForNewLocation() }
         location = new
         locationText = ""
+        isChangingLocation = false
         camera.setUser(new.coordinate, radiusMeters: radius.meters)
         await refreshContext()
     }
 
-    /// The location pill: back to State A. Results are cleared, the prompt is kept.
-    public func changeLocation() {
-        locationGeneration += 1
+    private func clearForNewLocation() {
         searchGeneration += 1
-        location = nil
-        camera.setUser(nil, radiusMeters: radius.meters)
         invalidateTravelTimes()
-        isLocating = false
+        invalidatePlan()
         isThinking = false
         result = nil
         selectedVenueID = nil
+        daySelection = []
         context = nil
         lastSearch = nil
-        locationText = ""
-        locationError = nil
         searchError = nil
         sheet = .half
+    }
+
+    /// The location pill / "Change": opens the change-location sheet. Nothing is reset.
+    public func beginChangeLocation() {
+        guard location != nil else { return }
+        locationText = ""
+        locationError = nil
+        isChangingLocation = true
+    }
+
+    /// Cancel or swipe-down: closes the sheet with no state change. A lookup still in flight is
+    /// abandoned.
+    public func cancelChangeLocation() {
+        guard isChangingLocation else { return }
+        isChangingLocation = false
+        if isLocating {
+            locationGeneration += 1
+            isLocating = false
+        }
+        locationText = ""
+        locationError = nil
+    }
+
+    /// Quiet confirmations from the UI ("Address copied").
+    public func showToast(_ message: String) {
+        toast = message
+    }
+
+    public func dismissToast() {
+        toast = nil
     }
 
     // MARK: Search
 
     /// Enter / arrow button. An empty prompt does nothing.
     public func submit() async {
-        await run(prompt)
+        await run(prompt, keepingDaySelection: false)
     }
 
     /// Suggestion chips fill the prompt and submit immediately.
     public func runQuick(_ text: String) async {
-        await run(text)
+        await run(text, keepingDaySelection: false)
     }
 
-    private func run(_ text: String) async {
+    /// A user-initiated search starts a new day selection. Internal re-runs of the same query
+    /// (another date, another radius) keep the ticks of venues that are still in the results.
+    private func run(_ text: String, keepingDaySelection: Bool = true) async {
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty, let location else { return }
 
@@ -424,6 +565,10 @@ public final class PlannerModel {
         selectedVenueID = nil
         searchError = nil
         invalidateTravelTimes()
+        invalidatePlan()
+        if !keepingDaySelection { daySelection = [] }
+        let radiusChanged = lastRunRadiusMeters.map { $0 != radius.meters } ?? false
+        lastRunRadiusMeters = radius.meters
 
         let request = VenueSearchRequest(
             // A coordinate-only label tells the LLM nothing the lat / lng do not.
@@ -441,7 +586,9 @@ public final class PlannerModel {
             guard generation == searchGeneration else { return }
             result = response
             sheet = .half
-            camera.showResults(response.venues.map(\.location))
+            let ids = Set(response.venues.map(\.id))
+            daySelection.removeAll { !ids.contains($0) }
+            camera.showResults(response.venues.map(\.location), includingRadar: radiusChanged)
         } catch is CancellationError {
             guard generation == searchGeneration else { return }
         } catch {
@@ -450,6 +597,133 @@ public final class PlannerModel {
         }
         isThinking = false
         if result != nil { await refreshTravelTimes() }
+    }
+
+    // MARK: Plan my day
+
+    /// Travel mode or planning time changed since the plan was made: amber "Plan is out of
+    /// date" + "Re-plan". Never refetched automatically; switching back clears it.
+    public var isPlanStale: Bool {
+        guard plan != nil, let planBasis else { return false }
+        return planBasis != PlanBasis(mode: travelMode, timeOverride: timeOverride)
+    }
+
+    public func isInDay(_ venueID: String) -> Bool { daySelection.contains(venueID) }
+    public var dayLimitReached: Bool { daySelection.count >= Self.maxDayStops }
+    public var canPlanDay: Bool { daySelection.count >= Self.minDayStops && !isPlanning }
+    /// `Plan my day`, or `Plan my day · 3` once it is enabled.
+    public var planButtonTitle: String {
+        daySelection.count >= Self.minDayStops ? "Plan my day · \(daySelection.count)" : "Plan my day"
+    }
+    /// Mono hint under the list once the limit is hit.
+    public var dayLimitHint: String? { dayLimitReached ? "\(Self.maxDayStops) stops max" : nil }
+
+    /// The row checkbox and the detail card's "Add to day" toggle. Independent of focusing a
+    /// row. Returns false when the 8-stop limit refused the tick.
+    @discardableResult
+    public func toggleDaySelection(_ venueID: String) -> Bool {
+        if let index = daySelection.firstIndex(of: venueID) {
+            daySelection.remove(at: index)
+            return true
+        }
+        guard result?.venues.contains(where: { $0.id == venueID }) == true, !dayLimitReached else { return false }
+        daySelection.append(venueID)
+        return true
+    }
+
+    /// What goes to POST /v1/plans, or nil when fewer than two stops are ticked.
+    public var planRequest: PlanRequest? {
+        guard let location, let result else { return nil }
+        let stops = daySelection.compactMap { id in result.venues.first { $0.id == id } }
+        guard stops.count >= Self.minDayStops else { return nil }
+        let label = location.placeName == PlannerLocation.unnamedPlace ? nil : String(location.placeName.prefix(120))
+        return PlanRequest(
+            origin: PlanOrigin(lat: location.coordinate.lat, lng: location.coordinate.lng, label: label),
+            localTime: planningTime.localTimeString,
+            mode: travelMode,
+            timeFormat: timeFormat,
+            stops: stops.prefix(Self.maxDayStops).map(PlanRequestStop.init(venue:))
+        )
+    }
+
+    /// "Plan my day" and "Re-plan". Errors surface as the quiet toast; stale answers are dropped.
+    public func planDay() async {
+        guard !isPlanning, let request = planRequest, let origin = location?.coordinate else { return }
+        planGeneration += 1
+        let generation = planGeneration
+        let basis = PlanBasis(mode: travelMode, timeOverride: timeOverride)
+        isPlanning = true
+        toast = nil
+
+        do {
+            let answer = try await api.plan(request)
+            guard generation == planGeneration else { return }
+            plan = answer.plan
+            planJSON = answer.rawJSON
+            planBasis = basis
+            selectedVenueID = nil
+            sheet = .full
+            camera.showPlan(route: answer.plan.route(from: origin))
+        } catch {
+            guard generation == planGeneration else { return }
+            // A failed re-plan keeps the (stale) plan on screen.
+            if !(error is CancellationError) { toast = Self.message(for: error) }
+        }
+        isPlanning = false
+    }
+
+    /// "Back to results": the plan goes, the ticks stay.
+    public func backToResults() {
+        guard plan != nil || isPlanning else { return }
+        invalidatePlan()
+        selectedVenueID = nil
+        sheet = .half
+        camera.showResultsAgain()
+    }
+
+    /// Tapping a stop card focuses it on the map.
+    public func focusPlanStop(_ stopID: String) {
+        guard let stop = plan?.stops.first(where: { $0.id == stopID }) else { return }
+        selectedVenueID = selectedVenueID == stopID ? nil : stopID
+        if selectedVenueID != nil { camera.reveal(stop.location) }
+    }
+
+    /// The loop drawn on the map while a plan is shown.
+    public var planRoute: [Coordinate] {
+        guard phase == .plan, let plan, let origin = location?.coordinate else { return [] }
+        return plan.route(from: origin)
+    }
+
+    public var planPresentation: PlanPresentation? {
+        guard phase == .plan, let plan else { return nil }
+        return PlanPresentation(plan: plan, unit: radius.unit, timeFormat: timeFormat, focusedStopID: selectedVenueID)
+    }
+
+    /// Fetches the PDF and writes it to a temp file for the share sheet. Returns nil (and shows
+    /// the toast) on failure.
+    public func exportPlanPDF(to directory: URL = FileManager.default.temporaryDirectory) async -> URL? {
+        guard !isExportingPlan, let plan, let planJSON, let location else { return nil }
+        isExportingPlan = true
+        defer { isExportingPlan = false }
+        do {
+            let label = location.placeName == PlannerLocation.unnamedPlace ? location.pillText : location.placeName
+            let pdf = try await api.planPDF(units: unitSystem, timeFormat: timeFormat, locationLabel: label, planJSON: planJSON, fallbackDate: plan.date)
+            let name = PDFFilename.sanitise(pdf.filename) ?? PDFFilename.fallback(date: plan.date)
+            let url = directory.appendingPathComponent(name, isDirectory: false)
+            try pdf.data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            if !(error is CancellationError) { toast = Self.message(for: error) }
+            return nil
+        }
+    }
+
+    private func invalidatePlan() {
+        planGeneration += 1
+        plan = nil
+        planJSON = nil
+        planBasis = nil
+        isPlanning = false
     }
 
     // MARK: Travel times
@@ -496,6 +770,8 @@ public final class PlannerModel {
     public func newRequest() {
         searchGeneration += 1
         invalidateTravelTimes()
+        invalidatePlan()
+        daySelection = []
         prompt = ""
         result = nil
         isThinking = false
@@ -525,12 +801,12 @@ public final class PlannerModel {
     }
 
     public func toggleSheet() {
-        guard hasResults else { return }
+        guard hasResults, !isPlanning else { return }
         sheet = sheet == .full ? .half : .full
     }
 
     public func setSheet(_ detent: SheetDetent) {
-        guard hasResults else { return }
+        guard hasResults, !isPlanning else { return }
         sheet = detent
     }
 
@@ -556,6 +832,8 @@ public final class PlannerModel {
     }
 
     private func planningTimeDidChange() async {
+        // A shown plan is never refetched (or wiped by a re-search) behind the user's back.
+        guard plan == nil, !isPlanning else { return }
         guard let lastSearch, lastSearch.dateKey != planningTime.dateKey, result != nil || isThinking else { return }
         await refreshContext()
         await run(lastSearch.prompt)

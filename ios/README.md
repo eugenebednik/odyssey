@@ -93,9 +93,9 @@ search paths on its own; the script passes them explicitly.
   every status on-device from `hours.today`; only a different *date* re-queries the API.
 - **Units: KM · MI** — segmented control in the top pill row when it fits the width, otherwise the
   leading control of the sheet's header row. First run follows the locale (US / UK → miles).
-  Distances (m → km, or ft → mi), radius chip / slider / radar label and weather (°C / °F) all
-  follow it. Switching converts the radius to the nearest step and never triggers a search.
-  Radius limits: 0.5–50 km / 0.3–30 mi, steps of 0.1 below 5 and 0.5 above.
+  Distances (m → km, or ft → mi) and the radius chip / slider / radar label all
+  follow it (temperature does not — see °C · °F). Switching converts the radius to the nearest step and never triggers a search.
+  Radius limits: 0.5–160 km / 0.3–100 mi.
 - **Radius** — chip in the idle sheet (`◎ 2 km`) opens a glass sheet with a logarithmic slider.
   The radar follows live; on release the current query is re-run (debounced 400 ms, stale
   responses ignored) when results are showing.
@@ -110,9 +110,41 @@ search paths on its own; the script passes them explicitly.
   when the fix could not be named. The sheet, the results header and the "Locating you · …" step
   show the town / city (`city` from the API; for a manual location: label → city → typed text) and
   never raw coordinates — "Current location" if nothing is known.
+- **Plan my day** — every result row has a checkbox (independent of focusing the row); the detail
+  card's button toggles "Add to day" / "In your day ✓"; ticked venues get an accent ring on the
+  map. Max 8 stops. "Plan my day · N" (enabled from 2) posts to `/v1/plans` from the user's real
+  position with the planning time and travel mode. The plan view shows the headline, four tiles,
+  a timeline of stop cards with leg lines and the return leg, and "Export PDF" (system share
+  sheet: Save to Files, Print…). On the map the loop is drawn from `encodedPolyline` (decoder in
+  OdysseyKit) or straight segments; badges show visiting order, other venues dim. Changing the
+  travel mode or planning time marks the plan "out of date" with a Re-plan button — never
+  refetched automatically. The selection survives time / unit / mode changes and is cleared by
+  New request, a new search or a new location.
+- **Venue detail** — under the status row: the address with a copy button (quiet "Address copied"
+  toast), a "KNOWN FOR" block, and a "TRY" block whose chips carry a provenance line — "Praised in
+  visitor reviews" when any item came from reviews, otherwise "Widely known". Each block is hidden
+  when empty, the card body scrolls and the buttons stay pinned. Result rows are unchanged (60pt,
+  no address). Plan stop cards repeat the address and compact "Known for …" / "Try …" lines, and
+  the three fields travel with each stop to `/v1/plans` and on into the PDF.
+- **Change-location sheet** — opening it with a location already known resets nothing: it shows
+  "● Current location", the place with its tag, "Change where you are?" and Cancel (also tap
+  outside / swipe down). Only a successfully resolved new location clears results, selection and
+  plan and recentres. A failed device retry is a toast. The first-run gate is unchanged and not
+  dismissible.
+- **12H · 24H** — in the time-setter sheet, next to Now. First run follows the device. One
+  formatter (`Format.clock`) feeds every time on screen — pill, venue status and hours, sunset,
+  the plan — and the DatePicker's locale is forced to the matching hour cycle. The wire stays
+  24-hour; `/v1/plans` and `/v1/plans/pdf` receive `timeFormat`.
+- **°C · °F** — its own preference on the idle sheet's weather chip (`16° · Cloudy`), independent
+  of KM · MI; first run follows the locale's region. Older stored preferences without these keys
+  fall back to the locale defaults.
+- **Radius to 160 km / 100 mi** — non-linear slider (`RadiusScale`: 0.1 below 5, 0.5 to 20, 1 to
+  50, 5 above). The hint is walking time up to 5 km / 3 mi, driving time (50 km/h) when driving,
+  otherwise nothing. The map zooms out when the radar outgrows the viewport.
 - **Re-centre button** — 44pt glass circle with the ring-dot mark, shown after panning away.
 
-Preferences (radius, units, travel mode) live in `UserDefaults`. No user data is stored: the
+Preferences (radius, units, travel mode, clock format, temperature unit) live in `UserDefaults`.
+An exported PDF is written to the app's temp directory only for the share sheet. No user data is stored: the
 session token is memory-only and networking uses an ephemeral `URLSession`.
 
 ## App icon

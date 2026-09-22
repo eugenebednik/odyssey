@@ -30,7 +30,8 @@ export function getDevicePosition(): Promise<Coordinates> {
 }
 
 /**
- * The only things persisted anywhere: the search radius (value + unit system) and the travel mode.
+ * The only things persisted anywhere — display preferences, nothing about the user: search radius
+ * (value + unit system), travel mode, clock format and temperature unit.
  * Storage can throw (private mode, blocked site data) — the app must work without it.
  */
 export const plannerPrefs: PlannerDeps['prefs'] = {
@@ -38,13 +39,15 @@ export const plannerPrefs: PlannerDeps['prefs'] = {
     try {
       const raw = localStorage.getItem(PREFS_KEY)
       if (!raw) return null
-      const parsed = JSON.parse(raw) as { value?: unknown; unit?: unknown; travelMode?: unknown } | null
+      const parsed = JSON.parse(raw) as { value?: unknown; unit?: unknown; travelMode?: unknown; timeFormat?: unknown; temperatureUnit?: unknown } | null
       if (!parsed || typeof parsed !== 'object') return null
       const out: Partial<Prefs> = {}
       if (typeof parsed.value === 'number' && (parsed.unit === 'km' || parsed.unit === 'mi')) {
         out.radius = { value: parsed.value, unit: parsed.unit }
       }
       if (parsed.travelMode === 'walk' || parsed.travelMode === 'drive') out.travelMode = parsed.travelMode
+      if (parsed.timeFormat === '12h' || parsed.timeFormat === '24h') out.timeFormat = parsed.timeFormat
+      if (parsed.temperatureUnit === 'c' || parsed.temperatureUnit === 'f') out.temperatureUnit = parsed.temperatureUnit
       return out
     } catch {
       return null
@@ -52,11 +55,27 @@ export const plannerPrefs: PlannerDeps['prefs'] = {
   },
   save(prefs) {
     try {
-      localStorage.setItem(PREFS_KEY, JSON.stringify({ value: prefs.radius.value, unit: prefs.radius.unit, travelMode: prefs.travelMode }))
+      localStorage.setItem(PREFS_KEY, JSON.stringify({
+        value: prefs.radius.value, unit: prefs.radius.unit, travelMode: prefs.travelMode, timeFormat: prefs.timeFormat, temperatureUnit: prefs.temperatureUnit,
+      }))
     } catch {
       // ignore
     }
   },
+}
+
+/** Saves a blob through a temporary object-URL link — no navigation, nothing left behind. */
+export function saveFile(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.rel = 'noopener'
+  link.style.display = 'none'
+  document.body.append(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 10_000)
 }
 
 export function browserDeps(apiBase: string): PlannerDeps {
@@ -65,6 +84,7 @@ export function browserDeps(apiBase: string): PlannerDeps {
     getPosition: getDevicePosition,
     now: () => new Date(),
     prefs: plannerPrefs,
+    saveFile,
     locale: () => (typeof navigator === 'undefined' ? undefined : navigator.language),
   }
 }

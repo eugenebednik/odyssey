@@ -11,6 +11,7 @@ struct BottomSheet: View {
     /// True when the unit control did not fit in the top pill row.
     let showsUnits: Bool
     let onChangeRadius: () -> Void
+    let onExportPlan: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var drag: CGFloat = 0
@@ -29,10 +30,14 @@ struct BottomSheet: View {
                 switch model.phase {
                 case .idle:
                     IdleSheetContent(model: model, showsUnits: showsUnits, onChangeRadius: onChangeRadius)
-                case .thinking:
+                case .thinking, .planning:
                     ThinkingSheetContent(steps: model.steps)
                 case .results:
                     ResultsSheetContent(model: model, showsUnits: showsUnits)
+                case .plan:
+                    if let plan = model.planPresentation {
+                        PlanSheetContent(model: model, plan: plan, onExport: onExportPlan)
+                    }
                 case .needsLocation, .locating:
                     EmptyView()
                 }
@@ -99,9 +104,22 @@ private struct IdleSheetContent: View {
                 Spacer(minLength: 4)
                 TravelModeControl(model: model, showsLabels: false)
                 RadiusChip(radius: model.radius, action: onChangeRadius)
-                Button("Change") { model.changeLocation() }
+                Button("Change") { model.beginChangeLocation() }
                     .buttonStyle(GhostButtonStyle())
                     .frame(minHeight: Theme.hitTarget)
+            }
+
+            // Weather chip with its own °C · °F — independent of KM · MI.
+            if let weather = model.weatherChipText {
+                HStack(spacing: 8) {
+                    Text(weather).odyMono(Theme.textTertiary, size: 10.5, tracking: 0.6).textCase(nil).lineLimit(1)
+                    if let sunset = model.sunsetText {
+                        Text("Sunset \(sunset)").odyMono(size: 10.5, tracking: 0.6).textCase(nil).lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    TemperatureControl(model: model)
+                }
+                .padding(.vertical, -8)
             }
 
             if let error = model.searchError {
@@ -169,7 +187,7 @@ private struct ResultsSheetContent: View {
                 TravelModeControl(model: model, showsLabels: !showsUnits)
                 Text(model.result?.intent.label ?? "").odyMono(Theme.accent).lineLimit(1)
                 Button {
-                    model.changeLocation()
+                    model.beginChangeLocation()
                 } label: {
                     Text("\(model.location?.placeName ?? "") ✎").odyMono(Theme.textTertiary).lineLimit(1)
                 }
@@ -205,14 +223,45 @@ private struct ResultsSheetContent: View {
                             .padding(.bottom, 8)
                     }
                     ForEach(Array(model.venues.enumerated()), id: \.element.id) { index, item in
-                        VenueRow(item: item) { model.toggleSelection(item.id) }
-                            .fadeUp(index: index)
+                        VenueRow(
+                            item: item, canTick: !model.dayLimitReached,
+                            onTick: { model.toggleDaySelection(item.id) },
+                            action: { model.toggleSelection(item.id) }
+                        )
+                        .fadeUp(index: index)
                     }
                 }
                 .padding(.horizontal, 8)
-                .padding(.bottom, 24)
+                .padding(.bottom, 12)
             }
             .scrollIndicators(.hidden)
+
+            if !model.venues.isEmpty { planFooter }
         }
+    }
+
+    /// "Plan my day": disabled with 0–1 ticked, enabled with the count from 2.
+    private var planFooter: some View {
+        HStack(spacing: 10) {
+            Button {
+                Task { await model.planDay() }
+            } label: {
+                Text(model.planButtonTitle).frame(maxWidth: .infinity, minHeight: 26)
+            }
+            .buttonStyle(GlowButtonStyle())
+            .frame(minHeight: Theme.hitTarget)
+            .disabled(!model.canPlanDay)
+            .accessibilityHint(model.canPlanDay ? "Builds a round trip through the ticked places" : "Tick at least two places")
+
+            if let hint = model.dayLimitHint {
+                Text(hint).odyMono(Theme.warning).fixedSize()
+            } else if model.daySelection.count < PlannerModel.minDayStops {
+                Text("Tick 2+ places").odyMono().fixedSize()
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+        .overlay(alignment: .top) { Theme.hairline(0.08).frame(height: 1) }
     }
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  fitPoints, MIN_FIT_ZOOM,
   DRAG_THRESHOLD, MAX_ZOOM, MIN_ZOOM, centerAfterReveal, createCameraTracker, createPanZoom, isAway, isInSafeArea, panelPadding,
   revealDelta, safeCenterShift,
 } from '~/lib/mapCamera'
@@ -186,5 +187,44 @@ describe('pan / zoom (placeholder map)', () => {
     expect(c.zoom.value).toBe(MAX_ZOOM)
     for (let i = 0; i < 40; i++) c.zoomBy(0.5)
     expect(c.zoom.value).toBe(MIN_ZOOM)
+  })
+})
+
+describe('fitPoints (framing a day loop / a big radar on the placeholder map)', () => {
+  const padding = { top: 80, right: 40, bottom: 40, left: 480 }
+  const anchor = { x: 672, y: 432 }
+  const onScreen = (p: { x: number; y: number }, view: { zoom: number; offset: { x: number; y: number } }) => ({
+    x: anchor.x + p.x * view.zoom + view.offset.x,
+    y: anchor.y + p.y * view.zoom + view.offset.y,
+  })
+
+  it('puts every point inside the area the panels leave free, centred', () => {
+    const points = [{ x: 0, y: 0 }, { x: 900, y: -300 }, { x: -1200, y: 650 }]
+    const view = fitPoints(points, size, padding, anchor)!
+    for (const p of points.map((point) => onScreen(point, view))) {
+      expect(p.x).toBeGreaterThanOrEqual(padding.left - 0.01)
+      expect(p.x).toBeLessThanOrEqual(size.width - padding.right + 0.01)
+      expect(p.y).toBeGreaterThanOrEqual(padding.top - 0.01)
+      expect(p.y).toBeLessThanOrEqual(size.height - padding.bottom + 0.01)
+    }
+    const xs = points.map((point) => onScreen(point, view).x)
+    expect((Math.min(...xs) + Math.max(...xs)) / 2).toBeCloseTo((padding.left + size.width - padding.right) / 2)
+  })
+
+  it('zooms far out for a huge loop, caps the zoom for a tiny one, and needs points', () => {
+    expect(fitPoints([{ x: 0, y: 0 }, { x: 400_000, y: 0 }], size, padding, anchor)!.zoom).toBeLessThan(0.01)
+    expect(fitPoints([{ x: 0, y: 0 }, { x: 4e9, y: 0 }], size, padding, anchor)!.zoom).toBe(MIN_FIT_ZOOM)
+    expect(fitPoints([{ x: 0, y: 0 }, { x: 1, y: 1 }], size, padding, anchor)!.zoom).toBe(MAX_ZOOM)
+    expect(fitPoints([], size, padding, anchor)).toBeNull()
+  })
+
+  it('a fitted view below the wheel minimum can still be zoomed back in', () => {
+    const c = createPanZoom()
+    c.setView({ zoom: 0.05, offset: { x: 10, y: 10 } })
+    c.zoomBy(0.5)
+    expect(c.zoom.value).toBe(0.05) // not further out…
+    c.zoomBy(2)
+    expect(c.zoom.value).toBe(0.1) // …but freely back in
+    expect(c.panned.value).toBe(true)
   })
 })

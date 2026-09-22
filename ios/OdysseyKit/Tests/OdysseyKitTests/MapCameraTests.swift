@@ -137,8 +137,13 @@ struct MapCameraModelTests {
         camera.showResults([museum])
         let id = camera.commandID
         camera.setRadius(8000) // the search re-runs; showResults will follow
-        #expect(camera.commandID == id)
+        // No re-framing — only a "zoom out if the radar outgrew the viewport" request.
+        #expect(camera.command == .ensureRadar(center: lisbon, radiusMeters: 8000))
+        #expect(camera.commandID == id + 1)
         #expect(camera.radiusMeters == 8000)
+
+        camera.setRadius(3000) // shrinking never needs a zoom-out
+        #expect(camera.commandID == id + 1)
     }
 
     @Test func selectingAVenueAsksForARevealWithoutTouchingPannedAway() throws {
@@ -178,6 +183,50 @@ struct MapCameraModelTests {
         #expect(camera.padding(forSheetHeight: -5) == MapPadding(top: 180, bottom: 0))
     }
 
+    @Test func aGrowingRadarAsksToBeKeptInViewWithoutTouchingPannedAway() {
+        let camera = MapCameraModel()
+        camera.setUser(lisbon, radiusMeters: 2000)
+        camera.userDidMoveMap()
+
+        camera.setRadius(40_000, reframe: false)
+
+        #expect(camera.command == .ensureRadar(center: lisbon, radiusMeters: 40_000))
+        #expect(camera.hasPannedAway)
+    }
+
+    @Test func radarOutgrowsRule() {
+        let visible = GeoBounds(center: lisbon, radiusMeters: 3000)
+        #expect(!MapCameraModel.radarOutgrows(center: lisbon, radiusMeters: 2000, visible: visible))
+        #expect(MapCameraModel.radarOutgrows(center: lisbon, radiusMeters: 5000, visible: visible))
+        #expect(MapCameraModel.radarOutgrows(center: lisbon, radiusMeters: 100, visible: nil))
+    }
+
+    @Test func resultsAfterARadiusChangeIncludeTheWholeRadar() throws {
+        let camera = MapCameraModel()
+        camera.setUser(lisbon, radiusMeters: 20_000)
+
+        camera.showResults([museum], includingRadar: true)
+
+        guard case .fit(let bounds) = camera.command else {
+            Issue.record("expected .fit")
+            return
+        }
+        let radar = GeoBounds(center: lisbon, radiusMeters: 20_000)
+        #expect(bounds.contains(radar.southWest) && bounds.contains(radar.northEast))
+    }
+
+    @Test func planFitsTheWholeLoopAndBackToResultsReframesTheVenues() throws {
+        let camera = MapCameraModel()
+        camera.setUser(lisbon, radiusMeters: 2000)
+        camera.showResults([museum])
+
+        camera.showPlan(route: [lisbon, museum, farAway, lisbon])
+        #expect(camera.command == .fit(try #require(GeoBounds(coordinates: [lisbon, museum, farAway]))))
+
+        camera.showResultsAgain()
+        #expect(camera.command == .fit(try #require(GeoBounds(coordinates: [museum, lisbon]))))
+    }
+
     @Test func revealRule() {
         let visible = GeoBounds(south: 0, west: 0, north: 10, east: 10)
         #expect(!MapCameraModel.needsReveal(Coordinate(lat: 5, lng: 5), visible: visible))
@@ -193,7 +242,7 @@ struct MapCameraModelTests {
 @Suite("PlannerModel drives the camera")
 struct PlannerCameraTests {
     private func makeModel(api: FakeAPI = FakeAPI()) -> PlannerModel {
-        PlannerModel(api: api, locator: FakeLocator(), preferences: MemoryPreferences(), now: Fixtures.afternoon, defaultUnits: .metric, radiusDebounce: .zero)
+        PlannerModel(api: api, locator: FakeLocator(), preferences: MemoryPreferences(), now: Fixtures.afternoon, defaultUnits: .metric, defaultTimeFormat: .h24, defaultTemperature: .celsius, radiusDebounce: .zero)
     }
 
     @Test func fullFlow() async throws {
@@ -235,8 +284,6 @@ struct PlannerCameraTests {
         // New request → back to the radius framing; change location → reset.
         model.newRequest()
         #expect(model.camera.command == .frame(center: lisbon, radiusMeters: 2000))
-        model.changeLocation()
-        #expect(model.camera.command == nil)
     }
 
     @Test func mapPaddingTracksTheSheet() async {
@@ -430,6 +477,19 @@ struct FlatMapCameraTests {
         #expect(revealed != away)
         #expect(revealed.visibleBounds(in: size, padding: padding).contains(museum))
         #expect(revealed.visibleBounds(in: size, padding: padding).contains(lisbon))
+    }
+
+    @Test func ensureRadarZoomsOutOnlyWhenTheRadarOutgrowsTheViewport() {
+        let camera = FlatMapCamera(center: lisbon, metersPerPoint: 10) // ~3.4 km of visible height
+        let fits = camera.applying(.ensureRadar(center: lisbon, radiusMeters: 1000), in: size, padding: padding)
+        #expect(fits == camera)
+
+        let grown = camera.applying(.ensureRadar(center: lisbon, radiusMeters: 160_000), in: size, padding: padding)
+        #expect(grown.metersPerPoint > camera.metersPerPoint)
+        let radar = GeoBounds(center: lisbon, radiusMeters: 160_000)
+        let visible = grown.visibleBounds(in: size, padding: padding)
+        // Even the largest radius (160 km) fits on a phone.
+        #expect(visible.contains(radar.southWest) && visible.contains(radar.northEast))
     }
 
     @Test func aTallerSheetCanHideAPinThatWasVisible() {

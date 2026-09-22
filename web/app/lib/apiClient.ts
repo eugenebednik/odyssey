@@ -3,6 +3,9 @@ import type {
   ContextResponse,
   Coordinates,
   LocationSearchResponse,
+  PlanPdfRequest,
+  PlanRequest,
+  PlanResponse,
   ReverseLocationResponse,
   SessionResponse,
   TravelTimesRequest,
@@ -56,6 +59,29 @@ export function describeError(err: unknown): { label: string; message: string } 
   }
 }
 
+export interface DownloadedFile {
+  blob: Blob
+  filename: string | null
+}
+
+/** `attachment; filename="a.pdf"` / `filename*=UTF-8''a%20b.pdf` → the bare, path-free file name. */
+export function filenameFromDisposition(header: string | null | undefined): string | null {
+  if (!header) return null
+  const extended = /filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)/.exec(header)?.[1]
+  let name: string | undefined
+  if (extended) {
+    try {
+      name = decodeURIComponent(extended.trim())
+    } catch {
+      name = undefined
+    }
+  }
+  name ??= /filename\s*=\s*"([^"]*)"/.exec(header)?.[1] ?? /filename\s*=\s*([^;]+)/.exec(header)?.[1]
+  // Never trust a server-supplied path.
+  const clean = name?.trim().split(/[\\/]/).pop()?.replace(/[\u0000-\u001f<>:"|?*]/g, '')
+  return clean ? clean : null
+}
+
 export interface ApiClientOptions {
   baseUrl: string
   fetch?: typeof fetch
@@ -104,14 +130,30 @@ export class ApiClient {
     return this.post('/v1/travel-times', request)
   }
 
-  private async post<T>(path: string, body: unknown): Promise<T> {
+  planDay(request: PlanRequest): Promise<PlanResponse> {
+    return this.post('/v1/plans', request)
+  }
+
+  /** The PDF export: a binary body, through the same session / 401-retry path as everything else. */
+  planPdf(request: PlanPdfRequest): Promise<DownloadedFile> {
+    return this.withSession(async (token) => {
+      const response = await this.request('/v1/plans/pdf', request, token, 'application/pdf')
+      return { blob: await response.blob(), filename: filenameFromDisposition(response.headers.get('Content-Disposition')) }
+    })
+  }
+
+  private post<T>(path: string, body: unknown): Promise<T> {
+    return this.withSession((token) => this.send<T>(path, body, token))
+  }
+
+  private async withSession<T>(call: (token: string) => Promise<T>): Promise<T> {
     try {
-      return await this.send<T>(path, body, await this.ensureToken())
+      return await call(await this.ensureToken())
     } catch (err) {
       if (!(err instanceof ApiError) || !err.isAuth) throw err
       // token_expired / unauthenticated → one fresh session, one retry.
       this.token = null
-      return this.send<T>(path, body, await this.ensureToken())
+      return call(await this.ensureToken())
     }
   }
 
@@ -132,13 +174,18 @@ export class ApiClient {
   }
 
   private async send<T>(path: string, body: unknown, token: string | null): Promise<T> {
+    return (await (await this.request(path, body, token, 'application/json')).json().catch(() => null)) as T
+  }
+
+  /** Resolves with an OK response; every failure becomes an ApiError (errors are always JSON). */
+  private async request(path: string, body: unknown, token: string | null, accept: string): Promise<Response> {
     let response: Response
     try {
       response = await this.fetchImpl(`${this.baseUrl}${path}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Accept: 'application/json',
+          Accept: accept === 'application/json' ? accept : `${accept}, application/json`,
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify(body),
@@ -149,8 +196,8 @@ export class ApiClient {
       throw new ApiError({ code: 'network_error', status: 0, message: 'Network request failed.' })
     }
 
+    if (response.ok) return response
     const payload: unknown = await response.json().catch(() => null)
-    if (response.ok) return payload as T
 
     const envelope = (payload as Partial<ApiErrorEnvelope> | null)?.error
     const retryAfter = Number(response.headers.get('Retry-After'))

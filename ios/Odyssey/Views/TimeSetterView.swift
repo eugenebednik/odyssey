@@ -41,6 +41,9 @@ struct TimeSetterView: View {
                 }
                 pickerTile("Time") {
                     DatePicker("Time", selection: $selection, displayedComponents: .hourAndMinute)
+                        // Honour 12H · 24H whatever the device is set to.
+                        .environment(\.locale, model.timeFormat.locale())
+                        .id(model.timeFormat)
                 }
             }
             .padding(.top, 16)
@@ -54,7 +57,7 @@ struct TimeSetterView: View {
 
             HStack(spacing: 10) {
                 StatTile(label: "Weather", value: weatherValue, caption: model.context?.weather?.condition)
-                StatTile(label: "Daylight", value: daylightValue, caption: model.context?.daylight.map { "Sunset \($0.sunset)" })
+                StatTile(label: "Daylight", value: daylightValue, caption: model.sunsetText.map { "Sunset \($0)" })
             }
             .padding(.top, 8)
 
@@ -67,6 +70,8 @@ struct TimeSetterView: View {
                 .frame(minWidth: 56, minHeight: Theme.hitTarget)
                 .disabled(model.timeSource == .device)
                 .opacity(model.timeSource == .device ? 0.45 : 1)
+
+                TimeFormatControl(model: model)
 
                 Button {
                     let time = WallClock(date: selection)

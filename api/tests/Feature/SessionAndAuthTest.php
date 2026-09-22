@@ -43,7 +43,7 @@ it('validates the client', function (array $body) {
 
 it('rejects protected endpoints without a token', function (string $path) {
     $this->postJson($path, [])->assertStatus(401)->assertJsonPath('error.code', 'unauthenticated');
-})->with(['/v1/venues/search', '/v1/locations/search', '/v1/locations/reverse', '/v1/context', '/v1/travel-times']);
+})->with(['/v1/venues/search', '/v1/locations/search', '/v1/locations/reverse', '/v1/context', '/v1/travel-times', '/v1/plans', '/v1/plans/pdf']);
 
 it('rejects malformed and forged tokens', function (Closure $token) {
     $this->postJson('/v1/context', [], ['Authorization' => 'Bearer '.$token()])

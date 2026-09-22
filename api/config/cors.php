@@ -19,7 +19,8 @@ return [
 
     'allowed_headers' => ['Content-Type', 'Accept', 'Authorization'],
 
-    'exposed_headers' => ['Retry-After', 'X-RateLimit-Limit', 'X-RateLimit-Remaining'],
+    // Content-Disposition lets the web app read the PDF export's filename.
+    'exposed_headers' => ['Retry-After', 'X-RateLimit-Limit', 'X-RateLimit-Remaining', 'Content-Disposition'],
 
     'max_age' => (int) env('CORS_MAX_AGE', 600),
 

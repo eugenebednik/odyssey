@@ -15,10 +15,13 @@ enum Fixtures {
         name: String = "City Museum of Art",
         distance: Double = 450,
         walk: Int = 6,
-        hours: Hours = Fixtures.hours([("10:00", "18:00")])
+        hours: Hours = Fixtures.hours([("10:00", "18:00")]),
+        knownFor: String? = "Impressionist collection and rooftop view",
+        tryThis: [TryThis] = [TryThis(name: "Water Lilies room", source: .reviews)]
     ) -> Venue {
         Venue(
             id: id, name: name, kind: "Art museum", blurb: "Free entry after 16:00 today.",
+            knownFor: knownFor, tryThis: tryThis,
             location: Coordinate(lat: 38.7139, lng: -9.1334), address: "R. Example 1, Lisboa",
             distanceMeters: distance, walkMinutes: walk, rating: 4.6, ratingCount: 1832, priceLevel: 2,
             hours: hours, googleMapsUrl: "https://maps.google.com/?cid=1", websiteUrl: nil
@@ -48,6 +51,8 @@ enum Fixtures {
           "name": "City Museum of Art",
           "kind": "Art museum",
           "blurb": "Free entry after 16:00 today. Allow 90 minutes.",
+          "knownFor": "Impressionist collection and rooftop view",
+          "tryThis": [ { "name": "Water Lilies room", "source": "reviews" } ],
           "location": { "lat": 38.7139, "lng": -9.1334 },
           "address": "R. Example 1, Lisboa",
           "distanceMeters": 450,
@@ -117,6 +122,8 @@ final class FakeAPI: OdysseyAPI, @unchecked Sendable {
     private var _locationQueries: [String] = []
     private var _contextCalls: [String] = []
     fileprivate var _travelRequests: [TravelTimesRequest] = []
+    fileprivate var _planRequests: [PlanRequest] = []
+    fileprivate var _pdfRequests: [(units: UnitSystem, timeFormat: TimeFormat, label: String, planJSON: Data)] = []
 
     var locationResults: Result<[LocationResult], Error> = .success([Fixtures.lisbon])
     var reverseResult: Result<LocationResult, Error> = .success(Fixtures.lisbon)
@@ -134,6 +141,10 @@ final class FakeAPI: OdysseyAPI, @unchecked Sendable {
     var travelResult: Result<TravelTimesResponse, Error>?
     /// Gates by mode, so one slow answer can be overtaken by a later request.
     var travelGates: [TravelMode: Gate] = [:]
+    /// `nil` builds a plan that visits the requested stops in reverse order.
+    var planResult: Result<DayPlan, Error>?
+    var planGate: Gate?
+    var pdfResult: Result<PlanPDF, Error> = .success(PlanPDF(data: Data("%PDF-1.7 fake".utf8), filename: "odyssey-day-plan-2026-09-20.pdf"))
 
     var searchRequests: [VenueSearchRequest] { lock.withLock { _searchRequests } }
     var locationQueries: [String] { lock.withLock { _locationQueries } }
@@ -178,6 +189,53 @@ extension FakeAPI {
     }
 }
 
+extension FakeAPI {
+    var planRequests: [PlanRequest] { lock.withLock { _planRequests } }
+    var pdfRequests: [(units: UnitSystem, timeFormat: TimeFormat, label: String, planJSON: Data)] { lock.withLock { _pdfRequests } }
+
+    func plan(_ request: PlanRequest) async throws -> PlanResult {
+        lock.withLock { _planRequests.append(request) }
+        let scripted = planResult
+        if let planGate { await planGate.wait() }
+        if let scripted { return PlanResult(plan: try scripted.get()) }
+        return PlanResult(plan: Fixtures.plan(for: request))
+    }
+
+    func planPDF(units: UnitSystem, timeFormat: TimeFormat, locationLabel: String, planJSON: Data, fallbackDate: String) async throws -> PlanPDF {
+        lock.withLock { _pdfRequests.append((units, timeFormat, locationLabel, planJSON)) }
+        return try pdfResult.get()
+    }
+}
+
+extension Fixtures {
+    /// A plausible answer: the requested stops in reverse order, 90 minutes each.
+    static func plan(for request: PlanRequest, polyline: String? = nil) -> DayPlan {
+        let ordered = Array(request.stops.reversed())
+        let stops = ordered.enumerated().map { index, stop in
+            PlanStop(
+                id: stop.id, order: index + 1, name: stop.name, kind: stop.kind,
+                location: Coordinate(lat: stop.lat, lng: stop.lng),
+                // The API echoes back what it was given.
+                address: stop.address, knownFor: stop.knownFor, tryThis: stop.tryThis ?? [],
+                travelMinutes: 12, distanceMeters: 950,
+                arrive: "10:12", depart: "11:42", dwellMinutes: 90, note: "Start here while it is quiet.",
+                warning: index == 1 ? "Likely closed when you get there." : nil
+            )
+        }
+        return DayPlan(
+            headline: "Museums first while they are quiet.", mode: request.mode, date: String(request.localTime.prefix(10)),
+            startTime: String(request.localTime.suffix(5)), endTime: "19:55", totalMinutes: 335, travelMinutes: 65,
+            visitMinutes: 270, distanceMeters: 5200, stops: stops,
+            returnLeg: PlanReturnLeg(travelMinutes: 14, distanceMeters: 1100, arrive: "19:55"),
+            encodedPolyline: polyline, meta: PlanMeta(providers: .init(llm: "mock", routing: "estimate", orderedBy: "optimizer"))
+        )
+    }
+
+    static func manyVenues(_ count: Int) -> [Venue] {
+        (1...count).map { venue("v\($0)", name: "Venue \($0)") }
+    }
+}
+
 /// Lets a test hold an async call open and release it later.
 actor Gate {
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -209,11 +267,22 @@ final class MemoryPreferences: PreferencesStoring, @unchecked Sendable {
     private let lock = NSLock()
     private var stored: Radius?
     private var mode: TravelMode?
+    private var timeFormat: TimeFormat?
+    private var temperature: TemperatureUnit?
 
-    init(_ initial: Radius? = nil, mode: TravelMode? = nil) {
+    init(_ initial: Radius? = nil, mode: TravelMode? = nil, timeFormat: TimeFormat? = nil, temperature: TemperatureUnit? = nil) {
         stored = initial
         self.mode = mode
+        self.timeFormat = timeFormat
+        self.temperature = temperature
     }
+
+    var savedTimeFormat: TimeFormat? { lock.withLock { timeFormat } }
+    var savedTemperature: TemperatureUnit? { lock.withLock { temperature } }
+    func loadTimeFormat() -> TimeFormat? { lock.withLock { timeFormat } }
+    func saveTimeFormat(_ new: TimeFormat) { lock.withLock { timeFormat = new } }
+    func loadTemperatureUnit() -> TemperatureUnit? { lock.withLock { temperature } }
+    func saveTemperatureUnit(_ new: TemperatureUnit) { lock.withLock { temperature = new } }
 
     var savedMode: TravelMode? { lock.withLock { mode } }
     func loadTravelMode() -> TravelMode? { lock.withLock { mode } }

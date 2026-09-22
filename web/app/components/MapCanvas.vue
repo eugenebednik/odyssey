@@ -13,6 +13,8 @@ const props = defineProps<{
   radius: Radius
   radiusMeters: number
   areaMoved?: boolean
+  /** The day plan's loop, when one is showing. */
+  planPath?: Coordinates[] | null
   padding: Padding
   dimmed?: boolean
   mobile?: boolean
@@ -53,7 +55,7 @@ const controlsStyle = computed(() =>
     <template v-if="live">
       <GoogleMap
         ref="handle" :api-key="config.public.googleMapsKey" :map-id="config.public.googleMapsMapId || undefined" :user="user" :center="center"
-        :venues="venues" :radius="radius" :radius-meters="radiusMeters" :area-moved="areaMoved" :padding="padding" :mobile="mobile"
+        :venues="venues" :radius="radius" :radius-meters="radiusMeters" :area-moved="areaMoved" :plan-path="planPath" :padding="padding" :mobile="mobile"
         @select="$emit('select', $event)" @failed="googleFailed = true" @update:panned="panned = $event"
         @preview-radius="$emit('preview-radius', $event)" @preview-center="$emit('preview-center', $event)" @commit-area="$emit('commit-area')"
       />
@@ -62,7 +64,7 @@ const controlsStyle = computed(() =>
     </template>
     <PlaceholderMap
       v-else ref="handle" :user="user" :center="center" :venues="venues" :radius="radius" :radius-meters="radiusMeters" :area-moved="areaMoved"
-      :padding="padding" :mobile="mobile" @select="$emit('select', $event)" @update:panned="panned = $event"
+      :plan-path="planPath" :padding="padding" :mobile="mobile" @select="$emit('select', $event)" @update:panned="panned = $event"
       @preview-radius="$emit('preview-radius', $event)" @preview-center="$emit('preview-center', $event)" @commit-area="$emit('commit-area')"
     />
   </div>

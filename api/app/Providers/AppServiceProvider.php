@@ -4,9 +4,11 @@ namespace App\Providers;
 
 use Anthropic\Client as AnthropicClient;
 use App\Contracts\ContextProvider;
+use App\Contracts\DayPlanner;
 use App\Contracts\GeocodingProvider;
 use App\Contracts\LlmProvider;
 use App\Contracts\PlacesProvider;
+use App\Contracts\RoutePlanner;
 use App\Contracts\TravelTimeProvider;
 use App\Integrations\Anthropic\ClaudeLlm;
 use App\Integrations\Gemini\GeminiLlm;
@@ -22,6 +24,7 @@ use App\Integrations\Mock\MockGeocoder;
 use App\Integrations\Mock\MockPlaces;
 use App\Integrations\OpenAi\OpenAiLlm;
 use App\Services\ContextService;
+use App\Services\DayPlanService;
 use App\Services\LocationService;
 use App\Services\ResponseCache;
 use App\Services\TokenService;
@@ -92,6 +95,18 @@ class AppServiceProvider extends ServiceProvider
             (int) config('odyssey.cache.coordinate_precision'),
         ));
 
+        $this->app->singleton(DayPlanService::class, function (Application $app): DayPlanService {
+            $llm = $app->make(LlmProvider::class);
+            $travel = $app->make(TravelTimeProvider::class);
+
+            return new DayPlanService(
+                $llm instanceof DayPlanner ? $llm : new HeuristicLlm,
+                $travel instanceof RoutePlanner ? $travel : new EstimatedTravel,
+                new HeuristicLlm,
+                new EstimatedTravel,
+            );
+        });
+
         $this->app->singleton(VenueSearchService::class, fn (Application $app) => new VenueSearchService(
             $app->make(LlmProvider::class),
             $app->make(PlacesProvider::class),
@@ -142,6 +157,8 @@ class AppServiceProvider extends ServiceProvider
                         apiKey: config('odyssey.anthropic.key'),
                         requestOptions: [
                             'maxRetries' => 1,
+                            // An org-level key is rejected without this; a workspace-scoped key needs no header.
+                            'extraHeaders' => array_filter(['anthropic-workspace-id' => config('odyssey.anthropic.workspace_id')]),
                             // The SDK leaves enforcing timeouts to the HTTP client.
                             'transporter' => new GuzzleClient([
                                 'timeout' => (float) config('odyssey.anthropic.timeout'),

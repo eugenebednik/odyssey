@@ -11,7 +11,7 @@ struct PlannerModelTests {
         preferences: MemoryPreferences = MemoryPreferences(),
         now: WallClock = Fixtures.afternoon
     ) -> PlannerModel {
-        PlannerModel(api: api, locator: locator, preferences: preferences, now: now, defaultUnits: .metric, radiusDebounce: .zero)
+        PlannerModel(api: api, locator: locator, preferences: preferences, now: now, defaultUnits: .metric, defaultTimeFormat: .h24, defaultTemperature: .celsius, radiusDebounce: .zero)
     }
 
     /// A model that already has a device location and search results.
@@ -344,26 +344,6 @@ struct PlannerModelTests {
 
     // MARK: Change location / new request
 
-    @Test func changeLocationReturnsToTheGateAndClearsResults() async {
-        let model = await modelWithResults()
-        model.toggleSelection("a")
-        model.toggleSheet()
-        model.locationText = "stale"
-
-        model.changeLocation()
-
-        #expect(model.phase == .needsLocation)
-        #expect(model.location == nil)
-        #expect(model.result == nil)
-        #expect(model.selectedVenueID == nil)
-        #expect(model.context == nil)
-        #expect(model.locationText.isEmpty)
-        #expect(model.sheet == .half)
-        #expect(model.isMapDimmed)
-        // As in the prototype, the typed prompt survives.
-        #expect(model.prompt == "Show me museums")
-    }
-
     @Test func newRequestKeepsTheLocation() async {
         let model = await modelWithResults()
         model.toggleSelection("a")
@@ -526,7 +506,7 @@ struct PlannerModelTests {
         let model = makeModel(preferences: preferences)
 
         await model.setRadius(Radius(value: 500, unit: .km))
-        #expect(model.radius == Radius(value: 50, unit: .km))
+        #expect(model.radius == Radius(value: 160, unit: .km))
 
         await model.setRadius(Radius(value: 0, unit: .km))
         #expect(model.radius == Radius(value: 0.5, unit: .km))
@@ -553,12 +533,12 @@ struct PlannerModelTests {
     // MARK: Units
 
     @Test func firstRunUnitsComeFromTheLocaleDefault() {
-        let imperial = PlannerModel(api: FakeAPI(), locator: FakeLocator(), preferences: MemoryPreferences(), defaultUnits: .imperial)
+        let imperial = PlannerModel(api: FakeAPI(), locator: FakeLocator(), preferences: MemoryPreferences(), defaultUnits: .imperial, defaultTimeFormat: .h24, defaultTemperature: .celsius)
         #expect(imperial.unitSystem == .imperial)
         #expect(imperial.radius == Radius(value: 1.2, unit: .mi))
 
         // A saved choice beats the locale.
-        let saved = PlannerModel(api: FakeAPI(), locator: FakeLocator(), preferences: MemoryPreferences(Radius(value: 3, unit: .km)), defaultUnits: .imperial)
+        let saved = PlannerModel(api: FakeAPI(), locator: FakeLocator(), preferences: MemoryPreferences(Radius(value: 3, unit: .km)), defaultUnits: .imperial, defaultTimeFormat: .h24, defaultTemperature: .celsius)
         #expect(saved.unitSystem == .metric)
         #expect(saved.radius == Radius(value: 3, unit: .km))
     }
@@ -578,7 +558,7 @@ struct PlannerModelTests {
         #expect(model.result == before)
         #expect(model.selectedVenueID == "a")
         #expect(model.venues[0].distanceText == "0.3 mi")
-        #expect(model.temperatureText == "72°")
+        #expect(model.temperatureText == "22°") // temperature is its own preference
         #expect(api.travelRequests.count == 1) // units only reformat
         #expect(api.searchRequests.count == 1)
 
@@ -616,8 +596,10 @@ struct PlannerModelTests {
 
         #expect(model.radius == Radius(value: 7.5, unit: .km))
         #expect(model.camera.radiusMeters == 7500)
-        // The camera is not yanked around while the finger is on the slider.
-        #expect(model.camera.commandID == cameraCommand)
+        // The camera is not re-framed while the finger is on the slider — it is only asked to
+        // zoom out if the radar outgrows the viewport.
+        #expect(model.camera.command == .ensureRadar(center: Coordinate(lat: 38.7118, lng: -9.13), radiusMeters: 7500))
+        #expect(model.camera.commandID > cameraCommand)
         #expect(api.searchRequests.count == 1)
         #expect(preferences.saved == nil)
         #expect(model.phase == .results)
@@ -659,7 +641,7 @@ struct PlannerModelTests {
         let api = FakeAPI()
         let model = PlannerModel(
             api: api, locator: FakeLocator(), preferences: MemoryPreferences(), now: Fixtures.afternoon,
-            defaultUnits: .metric, radiusDebounce: .milliseconds(60)
+            defaultUnits: .metric, defaultTimeFormat: .h24, defaultTemperature: .celsius, radiusDebounce: .milliseconds(60)
         )
         await model.useDeviceLocation()
         await model.runQuick("museums")

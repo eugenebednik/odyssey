@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { ApiClient, ApiError, describeError } from '~/lib/apiClient'
+import { ApiClient, ApiError, describeError, filenameFromDisposition } from '~/lib/apiClient'
+import { makePlan } from '../fixtures'
 
 type Call = { url: string; init: RequestInit }
 
@@ -109,6 +110,62 @@ describe('ApiClient', () => {
 
     const b = setup([new TypeError('Failed to fetch')])
     await expect(b.client.searchLocations('x')).rejects.toMatchObject({ code: 'network_error', status: 0 })
+  })
+})
+
+describe('plans', () => {
+  const pdf = (headers: Record<string, string> = {}) => new Response(new Blob(['%PDF-1.7 fake'], { type: 'application/pdf' }), { status: 200, headers: { 'Content-Type': 'application/pdf', ...headers } })
+
+  it('POST /v1/plans through the normal JSON path', async () => {
+    const { client, calls } = setup([session(), json(200, makePlan())])
+    const request = { origin: { lat: 1, lng: 2, label: 'Lisbon' }, localTime: '2026-09-20T10:00', mode: 'walk' as const, timeFormat: '12h' as const, stops: [] }
+    expect((await client.planDay(request)).headline).toContain('Museums first')
+    expect(calls[1]!.url).toBe('http://api.test/v1/plans')
+    expect(JSON.parse(calls[1]!.init.body as string)).toEqual(request)
+  })
+
+  it('PDF export: a blob, named from Content-Disposition, sent with the bearer token', async () => {
+    const { client, calls } = setup([session(), pdf({ 'Content-Disposition': 'attachment; filename="odyssey-day-plan-2026-09-20.pdf"' })])
+    const body = { units: 'imperial' as const, timeFormat: '12h' as const, locationLabel: 'Lisbon', plan: makePlan() }
+    const file = await client.planPdf(body)
+
+    expect(file.filename).toBe('odyssey-day-plan-2026-09-20.pdf')
+    expect(file.blob.type).toBe('application/pdf')
+    expect(await file.blob.text()).toBe('%PDF-1.7 fake')
+    expect(calls[1]!.url).toBe('http://api.test/v1/plans/pdf')
+    expect(auth(calls[1]!)).toBe('Bearer tok-1')
+    expect((calls[1]!.init.headers as Record<string, string>).Accept).toContain('application/pdf')
+    expect(JSON.parse(calls[1]!.init.body as string)).toEqual(body) // the plan goes back exactly as received
+  })
+
+  it('PDF export: no usable header → the caller falls back to its own name', async () => {
+    const { client } = setup([session(), pdf()])
+    expect((await client.planPdf({ units: 'metric', locationLabel: 'x', plan: makePlan() })).filename).toBeNull()
+  })
+
+  it('PDF export: a 401 gets a fresh session and one retry, like every other call', async () => {
+    const { client, calls } = setup([session('old'), json(401, { error: { code: 'token_expired', message: 'x' } }), session('new'), pdf()])
+    const file = await client.planPdf({ units: 'metric', locationLabel: 'x', plan: makePlan() })
+    expect(file.blob.size).toBeGreaterThan(0)
+    expect(calls.map((c) => c.url.replace('http://api.test', ''))).toEqual(['/v1/session', '/v1/plans/pdf', '/v1/session', '/v1/plans/pdf'])
+    expect(auth(calls[3]!)).toBe('Bearer new')
+  })
+
+  it('PDF export: errors arrive as JSON and become ApiErrors', async () => {
+    const { client } = setup([session(), json(422, { error: { code: 'validation_failed', message: 'Bad plan.', details: { 'plan.stops': ['Too many.'] } } })])
+    await expect(client.planPdf({ units: 'metric', locationLabel: 'x', plan: makePlan() })).rejects.toMatchObject({ code: 'validation_failed', status: 422 })
+  })
+
+  it('parses Content-Disposition safely', () => {
+    expect(filenameFromDisposition('attachment; filename="odyssey-day-plan-2026-09-20.pdf"')).toBe('odyssey-day-plan-2026-09-20.pdf')
+    expect(filenameFromDisposition('attachment; filename=plan.pdf')).toBe('plan.pdf')
+    expect(filenameFromDisposition("attachment; filename*=UTF-8''dia%20em%20Lisboa.pdf")).toBe('dia em Lisboa.pdf')
+    expect(filenameFromDisposition("attachment; filename=\"a.pdf\"; filename*=UTF-8''b.pdf")).toBe('b.pdf')
+    expect(filenameFromDisposition('attachment; filename="../../etc/passwd"')).toBe('passwd')
+    expect(filenameFromDisposition('attachment; filename="C:\\Users\\x\\evil.pdf"')).toBe('evil.pdf')
+    expect(filenameFromDisposition("attachment; filename*=UTF-8''%E0%A4%A")).toBeNull()
+    expect(filenameFromDisposition('attachment')).toBeNull()
+    expect(filenameFromDisposition(null)).toBeNull()
   })
 })
 

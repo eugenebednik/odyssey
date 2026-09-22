@@ -1,21 +1,29 @@
 import { computed, ref } from 'vue'
-import type { ContextResponse, Coordinates, NamedLocation, Radius, TravelMode, TravelTimeResult, Venue, VenueSearchResponse } from '~/types/api'
+import type {
+  ContextResponse, Coordinates, NamedLocation, PlanResponse, Radius, TravelMode, TravelTimeResult, Venue, VenueSearchResponse,
+} from '~/types/api'
+import { decodePolyline } from './polyline'
 import type { ApiClient } from './apiClient'
 import { describeError } from './apiClient'
 import { barSegments, deriveStatus, hoursText, nowMarkerX, type BarSegment, type DerivedStatus } from '~/utils/hours'
-import { DEFAULT_RADIUS, RADIUS_LIMITS, clampRadius, directionsUrl, formatDistance, formatTravel, padIndex, radiusToMeters } from '~/utils/format'
+import {
+  DEFAULT_RADIUS, RADIUS_LIMITS, clampRadius, defaultTemperatureUnit, directionsUrl, formatDistance, formatTravel, padIndex, radiusToMeters,
+  type TemperatureUnit,
+} from '~/utils/format'
 import { convertRadiusTo, defaultUnits, isMoved, metersPerUnit, snapRadius, stepFor, unitFor, unitsFor, type Units } from './radar'
-import { datePart, isLocalTime, minutesOfDay, timePart, toLocalTime, type LocalTime } from '~/utils/time'
+import { datePart, defaultTimeFormat, formatClock, isLocalTime, minutesOfDay, timePart, toLocalTime, type LocalTime, type TimeFormat } from '~/utils/time'
 
 export type LocationSource = 'device' | 'manual'
 export type SheetSize = 'half' | 'full'
 
 export interface PlannerDeps {
-  api: Pick<ApiClient, 'searchLocations' | 'reverseLocation' | 'context' | 'searchVenues' | 'travelTimes'>
+  api: Pick<ApiClient, 'searchLocations' | 'reverseLocation' | 'context' | 'searchVenues' | 'travelTimes' | 'planDay' | 'planPdf'>
   /** Resolves with a device fix, rejects when denied / unavailable. */
   getPosition: () => Promise<Coordinates>
   now: () => Date
   prefs: { load: () => Partial<Prefs> | null; save: (prefs: Prefs) => void }
+  /** Hands a finished file (the plan PDF) to the browser. */
+  saveFile?: (blob: Blob, filename: string) => void
   /** Browser locale, for the first-run unit system. */
   locale?: () => string | undefined
   /** Pause before a dragged search area re-queries. */
@@ -26,6 +34,10 @@ export interface PlannerDeps {
 export interface Prefs {
   radius: Radius
   travelMode: TravelMode
+  /** 12-hour or 24-hour clocks. Display only — state and the API stay 24-hour. */
+  timeFormat: TimeFormat
+  /** Its own preference: NOT tied to km / mi. */
+  temperatureUnit: TemperatureUnit
 }
 
 export interface Notice {
@@ -51,12 +63,25 @@ export interface VenueView {
   travel: string
   directionsUrl: string
   segments: BarSegment[]
+  /** Focused: detail card open, route drawn. */
   selected: boolean
+  /** Ticked for "Plan my day". */
+  picked: boolean
+  /** The box cannot be ticked: the day is full. */
+  pickDisabled: boolean
+  /** Position in the plan on screen (1-based); null = not part of it, or no plan showing. */
+  planOrder: number | null
+  /** A plan is showing and this venue is not in it: the pin dims. */
+  dimmed: boolean
 }
 
 /** Mobile sheet heights from the design README (px). */
-// idle / results are one control row (KM·MI, WALK·DRIVE, radius) taller than the README's 150 / 320.
-export const SHEET_HEIGHTS = { idle: 210, thinking: 170, results: 364, selected: 484, full: 640 } as const
+// Taller than the README (150 / 320 / 440): a control row (KM·MI, WALK·DRIVE, radius) and the pinned "Plan my day" footer.
+export const SHEET_HEIGHTS = { idle: 210, thinking: 170, results: 412, selected: 532, full: 640 } as const
+
+/** A day holds at most this many stops (API limit). */
+export const MAX_STOPS = 8
+export const MIN_STOPS = 2
 
 /** Dragging the radar re-queries this long after the drag ends. */
 export const SEARCH_AREA_DEBOUNCE_MS = 400
@@ -93,6 +118,19 @@ export function createPlanner(deps: PlannerDeps) {
   const selectedId = ref<string | null>(null)
   const sheet = ref<SheetSize>('half')
 
+  // — plan my day —
+  /** Venue ids ticked for the day, in the order they were ticked. */
+  const pickedIds = ref<string[]>([])
+  const plan = ref<PlanResponse | null>(null)
+  const planning = ref(false)
+  const exporting = ref(false)
+  /** The planning time was changed after the plan on screen was made. */
+  const planTimeChanged = ref(false)
+  let planSeq = 0
+
+  // — change-location dialog (only ever over an existing location; the first-run gate is `needsLoc`) —
+  const locDialog = ref(false)
+
   const radius = ref<Radius>({ ...DEFAULT_RADIUS })
   // The radar's centre. null = on the user; set once the user drags the search area elsewhere.
   const searchCenter = ref<Coordinates | null>(null)
@@ -110,11 +148,14 @@ export function createPlanner(deps: PlannerDeps) {
   const travelMode = ref<TravelMode>('walk')
   const travelTimes = ref<{ mode: TravelMode; byId: Record<string, TravelTimeResult> } | null>(null)
   let travelSeq = 0
+  const timeFormat = ref<TimeFormat>('24h')
+  const temperatureUnit = ref<TemperatureUnit>('c')
   let areaTimer: ReturnType<typeof setTimeout> | undefined
 
   const localTime = computed<LocalTime>(() => timeOverride.value ?? toLocalTime(deviceNow.value))
   const timeOverridden = computed(() => timeOverride.value !== null)
-  const clock = computed(() => timePart(localTime.value))
+  /** The planning time as shown (header clock / mobile pill), in the chosen format. */
+  const clock = computed(() => formatClock(timePart(localTime.value), timeFormat.value))
   const nowMinutes = computed(() => minutesOfDay(localTime.value))
   const nowX = computed(() => nowMarkerX(nowMinutes.value))
 
@@ -143,6 +184,24 @@ export function createPlanner(deps: PlannerDeps) {
   const center = computed<Coordinates | null>(() => searchCenter.value ?? loc.value)
   const areaMoved = computed(() => isMoved(loc.value, searchCenter.value))
 
+  const pickedCount = computed(() => pickedIds.value.length)
+  const canPickMore = computed(() => pickedIds.value.length < MAX_STOPS)
+  const canPlan = computed(() => pickedIds.value.length >= MIN_STOPS && !planning.value)
+  const showingPlan = computed(() => !!plan.value && !planning.value)
+  /** Mode or planning time moved on since the plan was made. Never auto-refetched — it is an LLM call. */
+  const planStale = computed(() => !!plan.value && (plan.value.mode !== travelMode.value || planTimeChanged.value))
+  const planOrderById = computed<Record<string, number>>(() =>
+    showingPlan.value ? Object.fromEntries(plan.value!.stops.map((stop, i) => [stop.id, stop.order ?? i + 1])) : {},
+  )
+  /** The loop to draw: road geometry when the API has it, else straight legs user → stops → user. */
+  const planPath = computed<Coordinates[] | null>(() => {
+    if (!showingPlan.value || !loc.value) return null
+    const road = decodePolyline(plan.value!.encodedPolyline)
+    if (road.length >= 2) return road
+    const home = { lat: loc.value.lat, lng: loc.value.lng }
+    return [home, ...plan.value!.stops.map((stop) => ({ lat: stop.location.lat, lng: stop.location.lng })), home]
+  })
+
   const venues = computed<VenueView[]>(() =>
     hasResults.value
       ? result.value!.venues.map((venue, i) => {
@@ -153,13 +212,17 @@ export function createPlanner(deps: PlannerDeps) {
           venue,
           index: i,
           n2: padIndex(i + 1),
-          status: deriveStatus(venue.hours, nowMinutes.value),
-          hoursText: hoursText(venue.hours),
+          status: deriveStatus(venue.hours, nowMinutes.value, timeFormat.value),
+          hoursText: hoursText(venue.hours, timeFormat.value),
           dist: formatDistance(routed?.distanceMeters ?? venue.distanceMeters, radius.value.unit),
           travel: formatTravel(minutes, routed ? routed.estimated : true),
           directionsUrl: directionsUrl(loc.value, venue, travelMode.value),
           segments: barSegments(venue.hours),
           selected: venue.id === selectedId.value,
+          picked: pickedIds.value.includes(venue.id),
+          pickDisabled: !pickedIds.value.includes(venue.id) && !canPickMore.value,
+          planOrder: planOrderById.value[venue.id] ?? null,
+          dimmed: showingPlan.value && !(venue.id in planOrderById.value),
         }
       })
       : [],
@@ -168,7 +231,7 @@ export function createPlanner(deps: PlannerDeps) {
   const hasSel = computed(() => selected.value !== null)
 
   const sheetHeight = computed(() => {
-    if (thinking.value) return SHEET_HEIGHTS.thinking
+    if (thinking.value || planning.value) return SHEET_HEIGHTS.thinking
     if (!result.value) return SHEET_HEIGHTS.idle
     if (sheet.value === 'full') return SHEET_HEIGHTS.full
     return hasSel.value ? SHEET_HEIGHTS.selected : SHEET_HEIGHTS.results
@@ -184,16 +247,40 @@ export function createPlanner(deps: PlannerDeps) {
       : [],
   )
 
+  const planSteps = computed<AgentStep[]>(() =>
+    planning.value
+      ? [
+          { text: 'Measuring the roads between your picks', active: true },
+          { text: 'Working out how long each deserves', active: true },
+          { text: 'Closing the loop back to you', active: false },
+        ]
+      : [],
+  )
+
   function fail(err: unknown) {
     notice.value = describeError(err)
+  }
+
+  /** A quiet toast from a component (e.g. "Address copied"). */
+  function notify(next: Notice) {
+    notice.value = next
   }
 
   function dismissNotice() {
     notice.value = null
   }
 
+  function clearPlan() {
+    planSeq++
+    plan.value = null
+    planning.value = false
+    planTimeChanged.value = false
+  }
+
   function clearResults() {
     clearTimeout(areaTimer)
+    clearPlan()
+    pickedIds.value = []
     travelSeq++
     travelTimes.value = null
     searchSeq++
@@ -206,6 +293,7 @@ export function createPlanner(deps: PlannerDeps) {
 
   function setLocation(next: NamedLocation, source: LocationSource) {
     clearResults()
+    locDialog.value = false
     searchCenter.value = null
     loc.value = next
     locSource.value = source
@@ -274,14 +362,21 @@ export function createPlanner(deps: PlannerDeps) {
     }
   }
 
-  /** Location pill → back to the gate. Detected location is never assumed correct. */
+  /**
+   * Location pill → the change-location dialog. Opening it changes nothing: camera, results, picks
+   * and plan all stay until a NEW location actually resolves (setLocation). A detected location is
+   * never assumed correct — but neither is it thrown away on a whim.
+   */
   function changeLocation() {
-    clearResults()
-    contextSeq++
-    searchCenter.value = null
-    loc.value = null
-    context.value = null
-    prompt.value = ''
+    if (!loc.value) return
+    locText.value = ''
+    locDialog.value = true
+  }
+
+  /** Cancel / Esc / scrim. Only possible when there is a location to go back to. */
+  function cancelLocationDialog() {
+    if (!loc.value) return
+    locDialog.value = false
     locText.value = ''
   }
 
@@ -293,6 +388,9 @@ export function createPlanner(deps: PlannerDeps) {
     thinking.value = true
     result.value = null
     selectedId.value = null
+    // A new result set: yesterday's ticks and plan do not carry over.
+    clearPlan()
+    pickedIds.value = []
     try {
       const moved = areaMoved.value && searchCenter.value
       const response = await deps.api.searchVenues({
@@ -339,6 +437,73 @@ export function createPlanner(deps: PlannerDeps) {
     sheet.value = 'half'
   }
 
+  /** Plan stop card → show that venue (unlike `select`, a second click does not un-focus it). */
+  function focusVenue(id: string) {
+    if (result.value?.venues.some((v) => v.id === id)) selectedId.value = id
+  }
+
+  /** The row's checkbox / "Add to day". Separate from focusing the row. */
+  function togglePick(id: string) {
+    if (pickedIds.value.includes(id)) pickedIds.value = pickedIds.value.filter((picked) => picked !== id)
+    else if (canPickMore.value && result.value?.venues.some((v) => v.id === id)) pickedIds.value = [...pickedIds.value, id]
+  }
+
+  /**
+   * "Plan my day": the best loop through the ticked venues, out from and back to where the traveller
+   * REALLY is (never the moved radar centre), setting off at the planning time.
+   */
+  async function planDay() {
+    const at = loc.value
+    const stops = (result.value?.venues ?? []).filter((v) => pickedIds.value.includes(v.id))
+    if (!at || stops.length < MIN_STOPS || planning.value) return
+    const seq = ++planSeq
+    planning.value = true
+    try {
+      const response = await deps.api.planDay({
+        origin: { lat: at.lat, lng: at.lng, label: (locNamed.value ? at.label : placeName.value).slice(0, 120) },
+        localTime: localTime.value,
+        mode: travelMode.value,
+        timeFormat: timeFormat.value,
+        // Everything the plan (and its PDF) shows about a stop travels with it, exactly as the search returned it.
+        stops: stops.map((v) => ({
+          id: v.id, name: v.name, kind: v.kind, lat: v.location.lat, lng: v.location.lng, hours: v.hours,
+          address: v.address, knownFor: v.knownFor, tryThis: v.tryThis,
+        })),
+      })
+      if (seq !== planSeq) return
+      plan.value = response
+      planTimeChanged.value = false
+      selectedId.value = null
+      sheet.value = 'full'
+      planning.value = false
+    } catch (err) {
+      if (seq !== planSeq) return
+      planning.value = false
+      fail(err)
+    }
+  }
+
+  /** "Back to results": the ticks stay. */
+  function closePlan() {
+    clearPlan()
+    sheet.value = 'half'
+  }
+
+  /** Sends the plan back exactly as received; the API renders it, the browser saves it. */
+  async function exportPlan() {
+    const current = plan.value
+    if (!current || exporting.value) return
+    exporting.value = true
+    try {
+      const file = await deps.api.planPdf({ units: units.value, timeFormat: timeFormat.value, locationLabel: placeName.value.slice(0, 120), plan: current })
+      deps.saveFile?.(file.blob, file.filename ?? `odyssey-day-plan-${current.date}.pdf`)
+    } catch (err) {
+      fail(err)
+    } finally {
+      exporting.value = false
+    }
+  }
+
   function toggleSheet() {
     sheet.value = sheet.value === 'full' ? 'half' : 'full'
   }
@@ -353,12 +518,14 @@ export function createPlanner(deps: PlannerDeps) {
 
   function setTime(next: string) {
     if (!isLocalTime(next)) return Promise.resolve()
+    if (plan.value && next !== localTime.value) planTimeChanged.value = true
     timeOverride.value = next
     return afterTimeChange()
   }
 
   /** Back to the live device clock. */
   function useNow() {
+    if (plan.value && timeOverride.value) planTimeChanged.value = true
     timeOverride.value = null
     deviceNow.value = deps.now()
     return afterTimeChange()
@@ -373,7 +540,7 @@ export function createPlanner(deps: PlannerDeps) {
   let unsavedPreview = false
   const savePrefs = () => {
     unsavedPreview = false
-    deps.prefs.save({ radius: radius.value, travelMode: travelMode.value })
+    deps.prefs.save({ radius: radius.value, travelMode: travelMode.value, timeFormat: timeFormat.value, temperatureUnit: temperatureUnit.value })
   }
 
   /**
@@ -410,6 +577,20 @@ export function createPlanner(deps: PlannerDeps) {
     travelTimes.value = null
     savePrefs()
     return refreshTravelTimes()
+  }
+
+  /** 12H · 24H. Purely how times read; nothing is fetched. */
+  function setTimeFormat(next: TimeFormat) {
+    if ((next !== '12h' && next !== '24h') || next === timeFormat.value) return
+    timeFormat.value = next
+    savePrefs()
+  }
+
+  /** °C · °F — independent of the distance units. */
+  function setTemperatureUnit(next: TemperatureUnit) {
+    if ((next !== 'c' && next !== 'f') || next === temperatureUnit.value) return
+    temperatureUnit.value = next
+    savePrefs()
   }
 
   function normalizeRadius(next: Radius): Radius {
@@ -485,11 +666,15 @@ export function createPlanner(deps: PlannerDeps) {
     const prefs = deps.prefs.load()
     const saved = prefs?.radius
     if (prefs?.travelMode === 'walk' || prefs?.travelMode === 'drive') travelMode.value = prefs.travelMode
+    // Stored preferences from before these two existed fall back to the locale — °F is never inferred from miles.
+    const locale = deps.locale?.()
+    timeFormat.value = prefs?.timeFormat === '12h' || prefs?.timeFormat === '24h' ? prefs.timeFormat : defaultTimeFormat(locale)
+    temperatureUnit.value = prefs?.temperatureUnit === 'c' || prefs?.temperatureUnit === 'f' ? prefs.temperatureUnit : defaultTemperatureUnit(locale)
     if (saved && saved.unit in RADIUS_LIMITS && Number.isFinite(saved.value)) {
       radius.value = { unit: saved.unit, value: clampRadius(saved.value, saved.unit) }
     } else {
       // First run: the unit system follows the browser's region (not persisted until the user chooses).
-      radius.value = convertRadiusTo(DEFAULT_RADIUS, unitFor(defaultUnits(deps.locale?.())))
+      radius.value = convertRadiusTo(DEFAULT_RADIUS, unitFor(defaultUnits(locale)))
     }
     return useDevice({ silent: true })
   }
@@ -497,13 +682,13 @@ export function createPlanner(deps: PlannerDeps) {
   return {
     // state
     loc, locSource, locating, locBusy, locText, prompt, thinking, result, selectedId, sheet, radius, context, notice,
-    timeOverride, searchCenter, locTyped, travelMode, travelTimes,
+    timeOverride, searchCenter, locTyped, travelMode, travelTimes, pickedIds, plan, planning, exporting, locDialog, timeFormat, temperatureUnit,
     // derived
     locNamed, placeName, units, center, areaMoved, localTime, timeOverridden, clock, nowMinutes, nowX, hasLoc, needsLoc, idle, hasResults, radiusMeters, venues,
-    selected, hasSel, sheetHeight, steps,
+    selected, hasSel, sheetHeight, steps, planSteps, pickedCount, canPickMore, canPlan, showingPlan, planStale, planPath,
     // actions
-    init, useDevice, submitLocation, changeLocation, submitPrompt, reset, select, toggleSheet, setTime, useNow, tick,
-    setRadius, setUnits, setTravelMode, refreshTravelTimes, previewRadius, previewSearchCenter, commitSearchArea, recenterSearchArea, dismissNotice,
+    init, useDevice, submitLocation, changeLocation, cancelLocationDialog, focusVenue, togglePick, planDay, closePlan, exportPlan, submitPrompt, reset, select, toggleSheet, setTime, useNow, tick,
+    setRadius, setUnits, setTimeFormat, setTemperatureUnit, setTravelMode, refreshTravelTimes, previewRadius, previewSearchCenter, commitSearchArea, recenterSearchArea, notify, dismissNotice,
   }
 }
 

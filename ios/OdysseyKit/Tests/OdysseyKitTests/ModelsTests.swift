@@ -28,6 +28,9 @@ struct ModelsTests {
         #expect(venue.ratingCount == 1832)
         #expect(venue.priceLevel == 2)
         #expect(venue.websiteUrl == nil)
+        #expect(venue.address == "R. Example 1, Lisboa")
+        #expect(venue.knownFor == "Impressionist collection and rooftop view")
+        #expect(venue.tryThis == [TryThis(name: "Water Lilies room", source: .reviews)])
         #expect(venue.hours.status == .open)
         #expect(venue.hours.statusText == "Open until 18:00")
         #expect(venue.hours.alwaysOpen == false)
@@ -43,12 +46,56 @@ struct ModelsTests {
         """
         let venue = try APIClient.decode(Venue.self, from: Data(body.utf8))
         #expect(venue.address == nil)
+        // Neither key is present: nil and [], not a decoding failure.
+        #expect(venue.knownFor == nil)
+        #expect(venue.tryThis.isEmpty)
         #expect(venue.rating == nil)
         #expect(venue.ratingCount == nil)
         #expect(venue.priceLevel == nil)
         #expect(venue.websiteUrl == nil)
         #expect(venue.distanceMeters == 120.5)
         #expect(venue.hours.status == .unknown)
+    }
+
+    @Test func knownForAndTryThisEdgeCases() throws {
+        let explicitNulls = """
+        {"id":"x","name":"N","kind":"K","blurb":"B","knownFor":null,"tryThis":[],
+         "location":{"lat":1,"lng":2},"distanceMeters":10,"walkMinutes":1,
+         "hours":{"status":"open","statusText":"","alwaysOpen":true,"today":[]},"googleMapsUrl":"u"}
+        """
+        let empty = try APIClient.decode(Venue.self, from: Data(explicitNulls.utf8))
+        #expect(empty.knownFor == nil)
+        #expect(empty.tryThis.isEmpty)
+        #expect(empty.tryThis.provenanceText == nil)
+
+        let both = """
+        {"id":"x","name":"N","kind":"K","blurb":"B","knownFor":"Pastéis de nata",
+         "tryThis":[{"name":"Custard tart","source":"well_known"},{"name":"Ginjinha","source":"reviews"}],
+         "location":{"lat":1,"lng":2},"distanceMeters":10,"walkMinutes":1,
+         "hours":{"status":"open","statusText":"","alwaysOpen":true,"today":[]},"googleMapsUrl":"u"}
+        """
+        let filled = try APIClient.decode(Venue.self, from: Data(both.utf8))
+        #expect(filled.knownFor == "Pastéis de nata")
+        #expect(filled.tryThis.map(\.name) == ["Custard tart", "Ginjinha"])
+        #expect(filled.tryThis.map(\.source) == [.wellKnown, .reviews])
+
+        // An unfamiliar source is the conservative one, not a failure.
+        let future = try JSONDecoder().decode([TryThis].self, from: Data(#"[{"name":"X","source":"tiktok"}]"#.utf8))
+        #expect(future[0].source == .wellKnown)
+        let encoded = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode([TryThis(name: "X", source: .wellKnown)])) as? [[String: String]])
+        #expect(encoded == [["name": "X", "source": "well_known"]])
+    }
+
+    @Test func provenanceLine() {
+        let reviews = TryThis(name: "A", source: .reviews)
+        let known = TryThis(name: "B", source: .wellKnown)
+        #expect([TryThis]().provenanceText == nil)
+        #expect([reviews].provenanceText == "Praised in visitor reviews")
+        #expect([known].provenanceText == "Widely known")
+        // Mixed: reviews win.
+        #expect([known, reviews].provenanceText == "Praised in visitor reviews")
+        #expect([reviews, known].provenanceText == "Praised in visitor reviews")
+        #expect([known, known].provenanceText == "Widely known")
     }
 
     @Test(arguments: [

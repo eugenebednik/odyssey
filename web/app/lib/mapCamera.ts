@@ -108,6 +108,8 @@ export function createCameraTracker() {
   }
 }
 
+/** Fitting (a day's loop, a 160 km radar) may zoom far further out than the wheel lets the user go. */
+export const MIN_FIT_ZOOM = 0.002
 export const MIN_ZOOM = 0.5
 export const MAX_ZOOM = 6
 /** Pointer travel below this is a click, not a drag. */
@@ -153,7 +155,9 @@ export function createPanZoom() {
     },
     /** Zooms about `about` (px from the layer's zoom origin — the user anchor), keeping it under the pointer. */
     zoomBy(factor: number, about: Point = { x: 0, y: 0 }) {
-      const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom.value * factor))
+      // A fitted view may already sit below MIN_ZOOM: zooming in from there is free, zooming out is not.
+      const floor = Math.min(MIN_ZOOM, zoom.value)
+      const next = Math.min(MAX_ZOOM, Math.max(floor, zoom.value * factor))
       const applied = next / zoom.value
       if (applied === 1) return
       offset.value = {
@@ -165,11 +169,34 @@ export function createPanZoom() {
     panTo(next: Point) {
       offset.value = { ...next }
     },
+    /** Programmatic framing (fitPoints). */
+    setView(view: { zoom: number; offset: Point }) {
+      zoom.value = view.zoom
+      offset.value = { ...view.offset }
+    },
     /** Back to the user's position at the default zoom. */
     recenter() {
       offset.value = { x: 0, y: 0 }
       zoom.value = 1
     },
+  }
+}
+
+/**
+ * View for the placeholder map that fits `points` (px offsets from the user anchor at zoom 1) into
+ * the area the panels leave free. A point lands on screen at `anchor + point × zoom + offset`.
+ */
+export function fitPoints(points: Point[], size: Size, padding: Padding, anchor: Point): { zoom: number; offset: Point } | null {
+  if (points.length === 0) return null
+  const xs = points.map((p) => p.x)
+  const ys = points.map((p) => p.y)
+  const box = { left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) }
+  const free = { width: Math.max(40, size.width - padding.left - padding.right), height: Math.max(40, size.height - padding.top - padding.bottom) }
+  const zoom = Math.min(MAX_ZOOM, Math.max(MIN_FIT_ZOOM, Math.min(free.width / Math.max(1, box.right - box.left), free.height / Math.max(1, box.bottom - box.top))))
+  const middle = { x: padding.left + free.width / 2, y: padding.top + free.height / 2 }
+  return {
+    zoom,
+    offset: { x: middle.x - anchor.x - ((box.left + box.right) / 2) * zoom, y: middle.y - anchor.y - ((box.top + box.bottom) / 2) * zoom },
   }
 }
 

@@ -106,16 +106,24 @@ struct GoogleMapView: UIViewRepresentable {
                 map.animate(with: .fit(Self.gmsBounds(bounds), withPadding: 36))
             case .moveTo(let coordinate):
                 map.animate(toLocation: CLLocationCoordinate2D(latitude: coordinate.lat, longitude: coordinate.lng))
+            case .ensureRadar(let center, let radiusMeters):
+                // The live radius slider: zoom out only once the radar outgrows what is visible.
+                guard MapCameraModel.radarOutgrows(center: center, radiusMeters: radiusMeters, visible: Self.visible(on: map)) else { return }
+                map.animate(with: .fit(Self.gmsBounds(GeoBounds(center: center, radiusMeters: radiusMeters)), withPadding: 24))
             case .reveal(let coordinate, let bounds):
-                // `visibleRegion` already excludes the padded (covered) parts of the view.
-                let region = GMSCoordinateBounds(region: map.projection.visibleRegion())
-                let visible = GeoBounds(
-                    south: region.southWest.latitude, west: region.southWest.longitude,
-                    north: region.northEast.latitude, east: region.northEast.longitude
-                )
+                let visible = Self.visible(on: map)
                 guard MapCameraModel.needsReveal(coordinate, visible: visible) else { return }
                 map.animate(with: .fit(Self.gmsBounds(bounds), withPadding: 48))
             }
+        }
+
+        /// `visibleRegion` already excludes the padded (covered) parts of the view.
+        private static func visible(on map: GMSMapView) -> GeoBounds {
+            let region = GMSCoordinateBounds(region: map.projection.visibleRegion())
+            return GeoBounds(
+                south: region.southWest.latitude, west: region.southWest.longitude,
+                north: region.northEast.latitude, east: region.northEast.longitude
+            )
         }
 
         private static func gmsBounds(_ bounds: GeoBounds) -> GMSCoordinateBounds {
@@ -191,24 +199,31 @@ struct GoogleMapView: UIViewRepresentable {
             }
         }
 
-        /// Dashed accent line from the user to the selected venue. (The marching-dash animation
-        /// of the prototype is only on the placeholder map; GMSPolyline cannot animate spans.)
+        /// The accent route: a dashed line from the user to the selected venue, or — while a day
+        /// plan is shown — the planned loop as a solid line (decoded road geometry when the API
+        /// sent it). The marching-dash animation is placeholder-only; GMSPolyline cannot animate.
         private func updateRoute(_ scene: MapScene, on map: GMSMapView) {
             route?.map = nil
             route = nil
-            guard let user = scene.user, let selected = scene.selected else { return }
+            let coordinates = scene.routeCoordinates
+            guard coordinates.count >= 2 else { return }
 
             let path = GMSMutablePath()
-            path.add(CLLocationCoordinate2D(latitude: user.lat, longitude: user.lng))
-            path.add(CLLocationCoordinate2D(latitude: selected.coordinate.lat, longitude: selected.coordinate.lng))
-
+            for coordinate in coordinates {
+                path.add(CLLocationCoordinate2D(latitude: coordinate.lat, longitude: coordinate.lng))
+            }
             let line = GMSPolyline(path: path)
-            line.strokeWidth = 2
             line.geodesic = false
-            let dash = max(8, GMSGeometryLength(path) / 40)
-            let styles = [GMSStrokeStyle.solidColor(UIColor(Theme.accent)), GMSStrokeStyle.solidColor(.clear)]
-            line.spans = GMSStyleSpans(path, styles, [NSNumber(value: dash), NSNumber(value: dash)], .rhumb)
             line.zIndex = 1
+            if scene.planRoute.isEmpty {
+                line.strokeWidth = 2
+                let dash = max(8, GMSGeometryLength(path) / 40)
+                let styles = [GMSStrokeStyle.solidColor(UIColor(Theme.accent)), GMSStrokeStyle.solidColor(.clear)]
+                line.spans = GMSStyleSpans(path, styles, [NSNumber(value: dash), NSNumber(value: dash)], .rhumb)
+            } else {
+                line.strokeWidth = 3.5
+                line.strokeColor = UIColor(Theme.accent)
+            }
             line.map = map
             route = line
         }

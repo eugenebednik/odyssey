@@ -158,7 +158,27 @@ a:hover { color: var(--ody-accent-400); }
 .is-mobile .ody-youpin-stem, .ody-youpin-badge + .ody-youpin-stem { top: -19px; height: 10px; }
 .ody-youpin-glyph { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid #5d5294; position: relative; }
 .ody-youpin-glyph::after { content: ""; position: absolute; inset: 3px; border-radius: 50%; background: #5d5294; }
+.ody-plan-route polyline { fill: none; stroke-linejoin: round; stroke-linecap: round; }
+.ody-plan-route .is-glow { stroke: rgba(145, 132, 217, 0.28); stroke-width: 8; }
+.ody-plan-route .is-line { stroke: #9184d9; stroke-width: 2.5; filter: drop-shadow(0 0 5px rgba(145, 132, 217, 0.8)); }
+.ody-plan-route .is-flow { stroke: #e7e5fe; stroke-width: 1.2; stroke-dasharray: 3 21; animation: odyDash 1s linear infinite; opacity: 0.9; }
 .ody-area-link line { stroke: rgba(145, 132, 217, 0.55); stroke-width: 1; stroke-dasharray: 3 6; animation: none; filter: none; }
+
+/* — custom time field (12h / 24h) — */
+.ody-timefield { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ody-timefield-box { display: flex; align-items: center; gap: 2px; padding: 0 8px; flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+.ody-timefield-box:focus-within { border-color: #9184d9; box-shadow: 0 0 0 1px #9184d9, 0 0 24px rgba(145, 132, 217, 0.25); }
+.ody-timefield-part {
+  width: 2.2ch; min-width: 0; flex: 1; border: 0; background: transparent; color: inherit; font: inherit; text-align: center; padding: 8px 0;
+  caret-color: #9184d9; font-variant-numeric: tabular-nums; border-radius: 6px;
+}
+.ody-timefield-part:focus { outline: none; background: rgba(145, 132, 217, 0.14); }
+.ody-tile-tap { display: block; background: none; border: 0; padding: 0; color: inherit; font-family: inherit; cursor: pointer; text-align: left; }
+.ody-tile-tap:hover { color: #d2cefd; }
+.ody-temp > button { min-width: 0; padding: 3px 4px; font-size: 9px; letter-spacing: 0; text-transform: none; }
+.ody-temp { margin: 0 -5px 0 0; padding: 1px; flex: none; }
+.is-mobile .ody-temp > button { min-height: 0; min-width: 0; }
+.is-mobile .ody-timefield-part { padding: 11px 0; }
 
 /* — KM · MI — */
 .ody-units > button { position: relative; }
@@ -284,18 +304,111 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
 
 /* — result rows — */
 .ody-row {
-  display: flex; gap: 12px; padding: 12px; border-radius: 12px; cursor: pointer; transition: background 0.12s;
-  width: 100%; text-align: left; border: 0; background: transparent; color: inherit; font: inherit;
+  display: flex; align-items: stretch; border-radius: 12px; transition: background 0.12s; width: 100%; color: inherit;
   box-shadow: inset 0 0 0 1px rgba(233, 233, 237, 0.05); margin-bottom: 6px;
 }
 .ody-row:hover { background: rgba(233, 233, 237, 0.05); }
 .ody-row.is-selected { background: rgba(145, 132, 217, 0.10); box-shadow: inset 0 0 0 1px #9184d9, 0 0 20px rgba(145, 132, 217, 0.15); }
-.ody-row.is-compact { min-height: 60px; align-items: center; margin-bottom: 4px; padding: 10px 12px; }
+.ody-row.is-compact { min-height: 60px; margin-bottom: 4px; }
+.ody-row-main {
+  flex: 1; min-width: 0; display: flex; gap: 12px; padding: 12px 12px 12px 4px; text-align: left; border: 0; background: transparent;
+  color: inherit; font: inherit; cursor: pointer; border-radius: 0 12px 12px 0;
+}
+.is-compact > .ody-row-main { align-items: center; padding: 10px 12px 10px 4px; }
+
+/* — "add to my day" checkbox — */
+.ody-pick {
+  flex: none; width: 36px; display: grid; place-items: center; padding: 0 0 0 6px; border: 0; background: transparent; cursor: pointer;
+  border-radius: 12px 0 0 12px; align-self: stretch;
+}
+.is-mobile .ody-pick { width: 44px; }
+.ody-pick-box {
+  width: 16px; height: 16px; border-radius: 5px; display: grid; place-items: center; background: rgba(35, 37, 50, 0.7);
+  border: 1px solid rgba(145, 132, 217, 0.55); transition: all 0.15s;
+}
+.ody-pick:hover .ody-pick-box, .ody-pick:focus-visible .ody-pick-box { border-color: #9184d9; box-shadow: 0 0 10px rgba(145, 132, 217, 0.35); }
+.ody-pick[aria-checked="true"] .ody-pick-box { background: #9184d9; border-color: #9184d9; box-shadow: 0 0 12px rgba(145, 132, 217, 0.6); }
+.ody-pick:disabled { cursor: not-allowed; }
+.ody-pick:disabled .ody-pick-box { opacity: 0.35; box-shadow: none; border-color: rgba(233, 233, 237, 0.2); }
+.ody-pick-hint { color: #75798c; padding: 2px 10px 8px; }
+
+/* — venue facts: address, what it is known for, what to try — */
+.ody-facts-address {
+  display: flex; align-items: flex-start; gap: 4px; font-size: 12.5px; color: #b2b6ca; line-height: 1.45; min-width: 0;
+}
+.ody-facts-address > span { min-width: 0; }
+.ody-copy { flex: none; margin: -3px -4px 0 auto; padding: 4px; color: #75798c; border-radius: 7px; }
+.ody-copy:hover { color: #d2cefd; }
+.is-mobile .ody-copy { padding: 8px; margin-top: -7px; }
+.ody-chip2.is-static { cursor: default; background: rgba(145, 132, 217, 0.06); }
+.ody-chip2.is-static:hover { background: rgba(145, 132, 217, 0.06); border-color: rgba(145, 132, 217, 0.35); box-shadow: none; }
+.ody-facts .ody-mono { letter-spacing: 0.12em; }
+
+/* — pin tooltip (desktop) — */
+.ody-pin-tip {
+  position: absolute; bottom: calc(100% + 6px); left: 50%; translate: -50% 0; max-width: 260px; width: max-content; padding: 6px 10px;
+  border-radius: 9px; font-size: 12px; line-height: 1.4; color: #cfd3e5; pointer-events: none; opacity: 0; transition: opacity 0.12s;
+  background: rgba(20, 22, 35, 0.94); z-index: 4;
+}
+.ody-pin:hover > .ody-pin-tip, .ody-pin:focus-visible > .ody-pin-tip { opacity: 1; }
+
+/* — plan my day — */
+.ody-glowbtn[aria-disabled="true"] {
+  opacity: 0.45; cursor: not-allowed; box-shadow: none; background: transparent; border-color: rgba(145, 132, 217, 0.4);
+}
+.ody-glowbtn[aria-disabled="true"]:hover { background: transparent; box-shadow: none; }
+.ody-plan-tiles { display: grid; grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr)); gap: 6px; padding: 0 10px 14px; }
+.ody-plan-tiles .ody-tile.is-sm { padding: 9px 7px; }
+.ody-plan-tiles .ody-tile.is-sm .ody-tile-value { font-size: 12.5px; margin-top: 4px; overflow: hidden; text-overflow: clip; white-space: nowrap; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.ody-plan-tiles .ody-mono { font-size: 9px; letter-spacing: 0.08em; white-space: nowrap; }
+.ody-stale {
+  display: flex; align-items: center; gap: 8px; margin: 0 10px 10px; padding: 4px 8px 4px 12px; border-radius: 10px;
+  background: rgba(228, 199, 138, 0.06); box-shadow: inset 0 0 0 1px rgba(228, 199, 138, 0.35);
+}
+.ody-timeline { list-style: none; margin: 0; padding: 0 0 0 10px; position: relative; }
+.ody-timeline::before { content: ""; position: absolute; left: 24.5px; top: 8px; bottom: 8px; width: 1px; background: linear-gradient(rgba(145, 132, 217, 0.15), rgba(145, 132, 217, 0.5), rgba(145, 132, 217, 0.15)); }
+.ody-timeline > li { position: relative; }
+.ody-tl-end { display: flex; align-items: center; gap: 12px; padding: 2px 0 2px 9px; }
+.ody-tl-dot { width: 12px; height: 12px; border-radius: 50%; background: #e9e9ed; box-shadow: 0 0 0 3px #161826, 0 0 14px #9184d9; flex: none; position: relative; z-index: 1; }
+.ody-tl-leg { padding: 9px 0 9px 42px; letter-spacing: 0.06em; color: #75798c; }
+.ody-tl-stop {
+  display: flex; gap: 12px; width: 100%; padding: 12px 12px 12px 0; text-align: left; border: 0; background: transparent; color: inherit;
+  font: inherit; cursor: pointer; border-radius: 12px; transition: background 0.12s;
+}
+.ody-tl-stop:hover { background: rgba(233, 233, 237, 0.04); }
+.ody-tl-stop.is-selected { background: rgba(145, 132, 217, 0.10); box-shadow: inset 0 0 0 1px rgba(145, 132, 217, 0.6); }
+.ody-tl-stop > .ody-num { position: relative; z-index: 1; }
+.ody-num.is-order { background: #161826; color: #d2cefd; box-shadow: inset 0 0 0 1px #9184d9, 0 0 10px rgba(145, 132, 217, 0.35); }
+.ody-tl-warn { display: block; font-size: 12px; color: #e4c78a; line-height: 1.45; margin-top: 6px; }
+.ody-spinner {
+  width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid rgba(145, 132, 217, 0.3); border-top-color: #9184d9;
+  animation: odySweep 0.8s linear infinite;
+}
+
+/* — location dialog — */
+.ody-gate { position: absolute; inset: 0; z-index: 10; pointer-events: none; }
+.ody-gate > * { pointer-events: auto; }
+.ody-scrim { position: absolute; inset: 0; background: rgba(10, 11, 20, 0.45); }
+.ody-gate-card {
+  position: absolute; left: 50%; top: 50%; translate: -50% -50%; width: min(520px, calc(100% - 40px)); border-radius: 20px;
+  padding: 28px 30px 26px; overflow: hidden;
+}
+.ody-gate-card[data-mode="change"] { background: rgba(20, 22, 35, 0.94); }
+.is-mobile-gate > .ody-gate-card {
+  left: 0; right: 0; top: auto; bottom: 0; translate: none; width: auto; border-radius: 28px 28px 0 0;
+  padding: 24px 22px calc(34px + env(safe-area-inset-bottom));
+}
+.ody-gate-title { font-weight: 500; font-size: 26px; letter-spacing: -0.02em; line-height: 1.15; margin: 0; }
+.is-mobile-gate .ody-gate-title { font-size: 24px; }
+.ody-gate-copy { font-size: 14px; color: #9397ab; margin: 8px 0 20px; line-height: 1.5; }
+.is-mobile-gate .ody-gate-copy { font-size: 13.5px; margin: 6px 0 16px; }
+.ody-gate-current { display: flex; align-items: center; gap: 10px; margin-top: 10px; min-width: 0; }
+
 .ody-num {
   width: 30px; height: 30px; border-radius: 9px; flex: none; display: grid; place-items: center;
   font: 11px ui-monospace, Menlo, monospace; background: #292b31; color: #cfd3e5; box-shadow: inset 0 0 0 1px rgba(233, 233, 237, 0.08);
 }
-.is-selected > .ody-num { background: #9184d9; color: #161826; box-shadow: 0 0 12px rgba(145, 132, 217, 0.6); }
+.is-selected .ody-num:not(.is-order) { background: #9184d9; color: #161826; box-shadow: 0 0 12px rgba(145, 132, 217, 0.6); }
 .ody-track { flex: 1; height: 3px; border-radius: 2px; background: rgba(233, 233, 237, 0.06); position: relative; }
 .ody-track-seg { position: absolute; top: 0; bottom: 0; border-radius: 2px; background: #423a6a; box-shadow: 0 0 6px #423a6a; }
 .ody-track-seg.is-closed { background: #3f424d; box-shadow: 0 0 6px #3f424d; }
@@ -329,6 +442,23 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
 .ody-pin.is-selected .ody-pin-label, .ody-pin.is-selected .ody-pin-badge {
   background: #9184d9; color: #161826; box-shadow: 0 0 0 1px #9184d9, 0 0 18px rgba(145, 132, 217, 0.55);
 }
+.ody-pin.is-picked:not(.is-selected) .ody-pin-label, .ody-pin.is-picked:not(.is-selected) .ody-pin-badge { box-shadow: 0 0 0 1px #9184d9, 0 0 12px rgba(145, 132, 217, 0.35), 0 4px 12px rgba(0, 0, 0, 0.5); }
+.ody-pin.is-picked::after {
+  content: ""; position: absolute; top: -5px; right: -5px; width: 13px; height: 13px; border-radius: 50%; background: #9184d9;
+  box-shadow: 0 0 0 2px #12141f, 0 0 8px rgba(145, 132, 217, 0.7);
+  -webkit-mask: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' fill='none' stroke='%23161826' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.4 5.2 4.3 7 7.6 3.2'/%3E%3C/svg%3E");
+  background-size: 9px 9px; background-position: center; background-repeat: no-repeat;
+}
+.ody-pin.is-planned::after { display: none; }
+.ody-pin.is-planned:not(.is-selected) .ody-pin-label, .ody-pin.is-planned:not(.is-selected) .ody-pin-badge {
+  background: #161826; color: #d2cefd; box-shadow: 0 0 0 1.5px #9184d9, 0 0 14px rgba(145, 132, 217, 0.45), 0 4px 12px rgba(0, 0, 0, 0.5);
+}
+.ody-pin.is-planned .ody-pin-n { opacity: 1; color: #b5abfc; }
+.ody-pin.is-selected.is-planned .ody-pin-n { color: inherit; }
+/* On the children: the pin's own entrance animation (fill: both) would otherwise pin its opacity at 1.
+   The tooltip is exempt — it owns its own opacity and must stay hidden until hover. */
+.ody-pin.is-dimmed > *:not(.ody-pin-tip) { opacity: 0.35; }
 .ody-pin.is-selected .ody-pin-stem { background: linear-gradient(#9184d9, transparent); }
 
 /* — atmosphere over the live Google map: the mockup's indigo bloom, accent grid and edge vignette
@@ -371,6 +501,7 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
 /* Popovers sit on top of other glass, where text would bleed through the usual .72 fill:
    keep the glass look (hairline, blur, shadow) but make the pane dense enough to read. */
 .ody-pop {
+  white-space: normal; /* the console header it hangs from is nowrap */
   position: absolute; z-index: 20; width: min(304px, calc(100vw - 32px)); border-radius: 16px; padding: 16px; overflow: hidden;
   background: rgba(20, 22, 35, 0.985);
   backdrop-filter: blur(22px) saturate(1.2); -webkit-backdrop-filter: blur(22px) saturate(1.2);
@@ -423,7 +554,7 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
-  .ody-sweep > div, .ody-ring, .ody-me::before, .ody-youpin-dot::before, .ody-unknown, .ody-shimmer { animation: none !important; }
+  .ody-sweep > div, .ody-ring, .ody-me::before, .ody-youpin-dot::before, .ody-plan-route .is-flow, .ody-spinner, .ody-unknown, .ody-shimmer { animation: none !important; }
   .ody-ring { opacity: 0.25; }
   .ody-dot { opacity: 0.7; }
 }

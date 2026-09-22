@@ -137,7 +137,12 @@
       <excludeFolder url="file://$MODULE_DIR$/api/vendor/voku/portable-ascii" />
       <excludeFolder url="file://$MODULE_DIR$/api/vendor/webmozart/assert" />
       <excludeFolder url="file://$MODULE_DIR$/api/vendor/anthropic-ai/sdk" />
+      <excludeFolder url="file://$MODULE_DIR$/api/vendor/dompdf/dompdf" />
+      <excludeFolder url="file://$MODULE_DIR$/api/vendor/dompdf/php-font-lib" />
+      <excludeFolder url="file://$MODULE_DIR$/api/vendor/dompdf/php-svg-lib" />
+      <excludeFolder url="file://$MODULE_DIR$/api/vendor/masterminds/html5" />
       <excludeFolder url="file://$MODULE_DIR$/api/vendor/php-http/discovery" />
+      <excludeFolder url="file://$MODULE_DIR$/api/vendor/sabberworm/php-css-parser" />
       <excludeFolder url="file://$MODULE_DIR$/api/vendor/standard-webhooks/standard-webhooks" />
     </content>
     <orderEntry type="inheritedJdk" />

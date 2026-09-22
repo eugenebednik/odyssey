@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { createPanZoom, revealDelta, type Padding } from '~/lib/mapCamera'
+import { createPanZoom, fitPoints, revealDelta, type Padding } from '~/lib/mapCamera'
 import type { VenueView } from '~/lib/planner'
 import type { Coordinates } from '~/types/api'
 import { moveByPixels, nudgeMeters, offsetCoordinates, radiusFromDrag, radiusToPixels, stepRadius } from '~/lib/radar'
@@ -19,6 +19,8 @@ const props = defineProps<{
   radius: Radius
   radiusMeters: number
   areaMoved?: boolean
+  /** The day plan's loop, when one is showing. */
+  planPath?: Coordinates[] | null
   padding: Padding
   mobile?: boolean
 }>()
@@ -62,7 +64,9 @@ const pins = computed(() =>
       }))
     : [],
 )
-const route = computed(() => pins.value.find((p) => p.view.selected)?.at ?? null)
+// The single selected-venue route hides while a plan's loop is on screen.
+const route = computed(() => (props.planPath?.length ? null : (pins.value.find((p) => p.view.selected)?.at ?? null)))
+const planPoints = computed(() => (props.user && props.planPath?.length ? props.planPath.map((point) => project(point)).map((at) => `${at.x},${at.y}`).join(' ') : ''))
 
 const layerStyle = computed(() => ({ transform: `translate(${camera.offset.value.x}px, ${camera.offset.value.y}px)` }))
 // The grid slides and scales with the layer; the bloom and vignette stay put as atmosphere.
@@ -82,6 +86,30 @@ const gridStyle = computed(() => {
 const away = computed(() => camera.panned.value || Math.abs(baseRadius.value - props.radiusMeters) > 1)
 watch(away, (panned) => emit('update:panned', panned), { immediate: true })
 // A new place or a fresh result set starts from the home framing.
+let radarDragging = false
+
+/** Offsets (px from the user anchor, at zoom 1) of `points` — the input fitPoints() wants. */
+function offsetsAtZoomOne(points: Coordinates[]) {
+  return points.map((point) => {
+    const at = projectToCanvas(props.user!, point, baseRadius.value, size.value, anchor.value, 1)
+    return { x: ((at.x - anchor.value.x) / 100) * size.value.width, y: ((at.y - anchor.value.y) / 100) * size.value.height }
+  })
+}
+
+/** Frame the day's loop inside the area the panels leave free. */
+function framePlan() {
+  if (!props.user || !props.planPath?.length) return
+  const view = fitPoints([{ x: 0, y: 0 }, ...offsetsAtZoomOne(props.planPath)], size.value, props.padding, anchorPx.value)
+  if (view) camera.setView({ zoom: Math.min(view.zoom, 3), offset: view.offset })
+}
+watch(() => props.planPath, (path) => (path?.length ? framePlan() : home()))
+
+// The slider grew the radius past the viewport: re-frame so the whole radar is visible again.
+watch(() => props.radiusMeters, () => {
+  if (radarDragging || props.planPath?.length) return
+  if (radiusPx.value > Math.min(size.value.width, size.value.height) * 0.48) home()
+})
+
 /** Home framing: the whole search area at the design's scale — and the user too, if the area was moved off them. */
 function home() {
   baseRadius.value = props.radiusMeters
@@ -104,10 +132,15 @@ watch([() => props.user?.lat, () => props.user?.lng, () => props.venues.map((v) 
 // — radar handles → search area —
 const mpp = () => 1 / ppm.value
 function onResize(distancePx: number) {
+  radarDragging = true
   emit('preview-radius', radiusFromDrag(distancePx, mpp(), props.radius.unit))
 }
 function onMove(delta: { x: number; y: number }) {
   if (props.center) emit('preview-center', moveByPixels(props.center, delta.x, delta.y, mpp()))
+}
+function onCommit() {
+  radarDragging = false
+  emit('commit-area')
 }
 function onNudge(dir: { x: number; y: number }) {
   const by = nudgeMeters(props.radiusMeters)
@@ -157,6 +190,8 @@ function onWheel(event: WheelEvent) {
   camera.zoomBy(Math.exp(-event.deltaY * 0.0015), about)
 }
 
+const pinNumber = (view: VenueView) => (view.planOrder !== null ? String(view.planOrder).padStart(2, '0') : view.n2)
+
 function onPin(id: string) {
   if (!swallowClick) emit('select', id)
 }
@@ -182,9 +217,15 @@ defineExpose({
         <RadarOverlay
           :radius-px="radiusPx" :label="formatRadius(radius)" :interactive="!mobile" :moved="areaMoved"
           :style="{ left: `${centerAt.x}%`, top: `${centerAt.y}%` }" @pointerdown.stop @resize="onResize" @move="onMove"
-          @resize-step="emit('preview-radius', stepRadius(radius, $event))" @nudge="onNudge" @commit="emit('commit-area')"
+          @resize-step="emit('preview-radius', stepRadius(radius, $event))" @nudge="onNudge" @commit="onCommit"
         />
       </template>
+
+      <svg v-if="planPoints" class="ody-route ody-plan-route" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" style="overflow: visible" data-test="plan-route">
+        <polyline class="is-glow" :points="planPoints" vector-effect="non-scaling-stroke" />
+        <polyline class="is-line" :points="planPoints" vector-effect="non-scaling-stroke" />
+        <polyline class="is-flow" :points="planPoints" vector-effect="non-scaling-stroke" />
+      </svg>
 
       <svg v-if="route" class="ody-route" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" style="overflow: visible">
         <line :x1="anchor.x" :y1="anchor.y" :x2="route.x" :y2="route.y" vector-effect="non-scaling-stroke" />
@@ -192,16 +233,20 @@ defineExpose({
 
       <button
         v-for="pin in pins" :key="pin.view.venue.id" type="button" class="ody-pin ody-fx" data-test="pin"
-        :class="{ 'is-selected': pin.view.selected, 'is-closed': pin.view.status.isClosed && !pin.view.selected }"
+        :class="{
+          'is-selected': pin.view.selected, 'is-closed': pin.view.status.isClosed && !pin.view.selected && pin.view.planOrder === null,
+          'is-picked': pin.view.picked, 'is-planned': pin.view.planOrder !== null, 'is-dimmed': pin.view.dimmed,
+        }"
         :style="{ left: `${pin.at.x}%`, top: `${pin.at.y}%`, animationDelay: `${pin.view.index * 70}ms`, zIndex: pin.view.selected ? 3 : 1 }"
         :aria-label="`${pin.view.venue.name} — ${pin.view.status.statusText}`" :aria-pressed="pin.view.selected"
         @click="onPin(pin.view.venue.id)"
       >
-        <span v-if="mobile" class="ody-pin-badge">{{ pin.view.n2 }}</span>
+        <span v-if="mobile" class="ody-pin-badge">{{ pinNumber(pin.view) }}</span>
         <span v-else class="ody-pin-label">
-          <span class="ody-pin-n">{{ pin.view.n2 }}</span>{{ pin.view.venue.name }}
+          <span class="ody-pin-n">{{ pinNumber(pin.view) }}</span>{{ pin.view.venue.name }}
           <span class="ody-pin-dot" :style="{ background: pin.view.selected ? '#161826' : pin.view.status.dot, boxShadow: `0 0 6px ${pin.view.selected ? '#161826' : pin.view.status.dot}` }" />
         </span>
+        <span v-if="!mobile && pin.view.venue.knownFor" class="ody-glass ody-pin-tip" data-test="pin-tip">{{ pin.view.venue.name }} · {{ pin.view.venue.knownFor }}</span>
         <span class="ody-pin-stem" />
       </button>
 

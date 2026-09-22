@@ -20,6 +20,23 @@ describe('ResultRow', () => {
     expect(w.get('[data-test=now]').attributes('style')).toContain('left: 39.58%')
   })
 
+  it('desktop rows carry the address and nothing else extra — they stay scannable', () => {
+    const w = mount(ResultRow, { props: { view: makeView(), nowX: 0, mode: 'walk' } })
+    expect(w.get('[data-test=row-address]').text()).toBe('R. Example 1, Lisboa')
+    expect(w.text()).not.toContain('Impressionist') // knownFor belongs in the detail card
+    expect(w.text()).not.toContain('Water Lilies')
+    expect(w.find('[data-test=try-item]').exists()).toBe(false)
+    expect(w.get('[data-test=row-address]').attributes('style')).toContain('ellipsis')
+  })
+
+  it('no address line when the API has none, and never on mobile rows', () => {
+    const noAddress = mount(ResultRow, { props: { view: makeView(makeVenue({ address: null })), nowX: 0, mode: 'walk' } })
+    expect(noAddress.find('[data-test=row-address]').exists()).toBe(false)
+    const mobile = mount(ResultRow, { props: { view: makeView(), nowX: 0, mode: 'walk', compact: true } })
+    expect(mobile.find('[data-test=row-address]').exists()).toBe(false)
+    expect(mobile.text()).not.toContain('R. Example 1')
+  })
+
   it('closing soon is amber; closed greys the bar', () => {
     const soon = mount(ResultRow, { props: { view: makeView(makeVenue(), 17 * 60), nowX: 56, mode: 'walk' } })
     expect(soon.get('[data-test=status]').text()).toBe('Closing soon · 18:00')
@@ -38,14 +55,39 @@ describe('ResultRow', () => {
   it('selected state + staggered entrance', () => {
     const w = mount(ResultRow, { props: { view: makeView(makeVenue(), 860, { selected: true, index: 2 }), nowX: 0, mode: 'walk' } })
     expect(w.classes()).toContain('is-selected')
-    expect(w.attributes('aria-pressed')).toBe('true')
+    expect(w.get('[data-test=row-main]').attributes('aria-pressed')).toBe('true')
     expect(w.attributes('style')).toContain('animation-delay: 140ms')
   })
 
   it('emits the venue id on click', async () => {
     const w = mount(ResultRow, { props: { view: makeView(), nowX: 0, mode: 'walk' } })
-    await w.trigger('click')
+    await w.get('[data-test=row-main]').trigger('click')
     expect(w.emitted('select')).toEqual([['v1']])
+    expect(w.emitted('pick')).toBeUndefined()
+  })
+
+  it('the checkbox adds to the day without focusing the row — and vice-versa', async () => {
+    const w = mount(ResultRow, { props: { view: makeView(), nowX: 0, mode: 'walk' } })
+    const box = w.get('[data-test=pick]')
+    expect(box.attributes()).toMatchObject({ role: 'checkbox', 'aria-checked': 'false', 'aria-label': 'Add City Museum of Art to your day' })
+    expect(box.find('svg').exists()).toBe(false)
+    await box.trigger('click')
+    expect(w.emitted('pick')).toEqual([['v1']])
+    expect(w.emitted('select')).toBeUndefined()
+  })
+
+  it('ticked: accent fill with a tick; full day: further boxes disable with the reason', async () => {
+    const picked = mount(ResultRow, { props: { view: makeView(makeVenue(), 860, { picked: true }), nowX: 0, mode: 'walk' } })
+    expect(picked.get('[data-test=pick]').attributes('aria-checked')).toBe('true')
+    expect(picked.find('[data-test=pick] svg').exists()).toBe(true)
+    expect(picked.classes()).toContain('is-picked')
+
+    const full = mount(ResultRow, { props: { view: makeView(makeVenue(), 860, { pickDisabled: true }), nowX: 0, mode: 'walk' } })
+    expect(full.get('[data-test=pick]').attributes()).toMatchObject({ disabled: '', title: '8 stops max' })
+    await full.get('[data-test=pick]').trigger('click')
+    expect(full.emitted('pick')).toBeUndefined()
+    await full.get('[data-test=row-main]').trigger('click') // still focusable
+    expect(full.emitted('select')).toEqual([['v1']])
   })
 
   it('compact (mobile): status · hours and walk time, no bar', () => {

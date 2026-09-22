@@ -61,9 +61,16 @@ export function isMoved(user: Coordinates | null, center: Coordinates | null): b
   return !!user && !!center && distanceMeters(user, center) > MOVED_THRESHOLD_METERS
 }
 
-/** Handles snap to 0.1 below 5 (km or mi) and to 0.5 from there up. */
+/**
+ * The radius scale is log-ish so small radii stay precise while the top end reaches 160 km / 100 mi:
+ * 0.1 steps below 5, 0.5 to 20, 1 to 50, 5 above. The slider, the radar knob and the arrow keys all
+ * move along it.
+ */
 export function stepFor(value: number): number {
-  return value < 5 ? 0.1 : 0.5
+  if (value < 5) return 0.1
+  if (value < 20) return 0.5
+  if (value < 50) return 1
+  return 5
 }
 
 export function snapRadius(value: number, unit: DistanceUnit): number {
@@ -82,8 +89,8 @@ export function radiusFromDrag(distancePx: number, mpp: number, unit: DistanceUn
 
 /** One keyboard step up (`+1`) or down (`-1`). */
 export function stepRadius(radius: Radius, direction: 1 | -1): Radius {
-  // Stepping down from exactly 5 uses the fine step, so 5 → 4.9 rather than 4.5.
-  const step = direction < 0 && radius.value <= 5 ? 0.1 : stepFor(radius.value)
+  // Stepping down from a band edge uses the finer band's step, so 5 → 4.9 rather than 4.5.
+  const step = stepFor(direction < 0 ? radius.value - 1e-6 : radius.value)
   return { unit: radius.unit, value: snapRadius(radius.value + direction * step, radius.unit) }
 }
 
@@ -101,4 +108,31 @@ export function nudgeMeters(radiusMeters: number): number {
 /** The resize knob sits on the ring's east edge. */
 export function knobOffset(radiusPx: number): { x: number; y: number } {
   return { x: radiusPx, y: 0 }
+}
+
+const scales: Partial<Record<DistanceUnit, number[]>> = {}
+
+/** Every radius the controls can land on, smallest first. The slider's positions index into this. */
+export function radiusScale(unit: DistanceUnit): number[] {
+  const cached = scales[unit]
+  if (cached) return cached
+  const { min, max } = RADIUS_LIMITS[unit]
+  const values: number[] = []
+  for (let v = min; v < max - 1e-9; v = Number((v + stepFor(v)).toFixed(1))) values.push(v)
+  values.push(max)
+  return (scales[unit] = values)
+}
+
+/** Slider position → radius. */
+export function sliderToRadius(position: number, unit: DistanceUnit): number {
+  const scale = radiusScale(unit)
+  return scale[Math.min(scale.length - 1, Math.max(0, Math.round(position)))]!
+}
+
+/** Radius → nearest slider position. */
+export function radiusToSlider(value: number, unit: DistanceUnit): number {
+  const scale = radiusScale(unit)
+  let best = 0
+  for (let i = 1; i < scale.length; i++) if (Math.abs(scale[i]! - value) < Math.abs(scale[best]! - value)) best = i
+  return best
 }

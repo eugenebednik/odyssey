@@ -9,6 +9,8 @@ SwiftUI iPhone app (`ios/`). Change this file first, then the three implementati
 - Anything carrying coordinates is a `POST` so locations never end up in URLs / access logs.
 - Responses are `Cache-Control: no-store`. The API stores no user data.
 - Distances are always metres; clients format km / mi.
+- Clock times are always 24-hour `HH:mm` strings; clients format them to the user's 12h/24h
+  preference (and re-derive `statusText` locally, as they already do for the time setter).
 - `localTime` is the **wall-clock time at the searched location**, `YYYY-MM-DDTHH:mm`, no
   offset. It defaults to the device clock and is user-adjustable. Opening hours are evaluated
   against it in the venue's own local time, so no timezone maths is needed on the client.
@@ -94,7 +96,7 @@ Request:
   `distanceMeters` / `walkMinutes` are measured from it (and may exceed the radius); venues are
   still searched within `radius` of `location`. Omit it while the radar is centred on the user.
 - `location.label` optional (≤120 chars). `query` 1–200 chars.
-- `radius.unit` is `km` or `mi`; the radius must be between 100 m and 50 km.
+- `radius.unit` is `km` or `mi`; the radius must be between 100 m and 100 mi (161 km).
 - `limit` optional, 1–20, default 8.
 
 Response `200`:
@@ -108,6 +110,8 @@ Response `200`:
       "name": "City Museum of Art",
       "kind": "Art museum",
       "blurb": "Free entry after 16:00 today. Allow 90 minutes.",
+      "knownFor": "Impressionist collection and rooftop view",
+      "tryThis": [ { "name": "Water Lilies room", "source": "reviews" } ],
       "location": { "lat": 38.7139, "lng": -9.1334 },
       "address": "R. Example 1, Lisboa",
       "distanceMeters": 450,
@@ -135,6 +139,16 @@ Response `200`:
   unknown when `status` is `unknown`). `close` ≤ `open` means it closes after midnight.
   Clients re-derive status locally from `today` when the user moves the time setter, and
   re-query when the date changes.
+- `knownFor` (nullable, ≤120 chars): what the place is known or famous for — from the LLM when it
+  is sure, otherwise the first clause of Google's editorial summary. It is `null` whenever that
+  would only repeat `blurb`, so the two never say the same thing.
+- `tryThis` (0–3 items): specific things worth trying — dishes and drinks at food places, exhibits
+  or features elsewhere. **Verified, not just generated:** an item is returned only if that venue's
+  own reviews / review summary / editorial text mention it (`source: "reviews"`), or — for famous
+  venues with thousands of ratings — as well-established common knowledge (`source:
+  "well_known"`). Anything else the model suggests is discarded, so the list is often empty. Label
+  the source in the UI ("praised in reviews" / "widely known"). Review text itself is never returned
+  or cached.
 - `rating` (0–5), `ratingCount`, `priceLevel` (0–4), `websiteUrl`, `address` are nullable.
 - `venues` may be empty; `summary` then explains why.
 
@@ -165,6 +179,61 @@ Response `200`:
 - Every requested id comes back. `estimated: true` means no route was available and the value
   is a straight-line estimate (prefix it with "≈"). `source` is `google` or `estimate` (mock
   mode, Routes API off or failing). `distanceMeters` is the travelled distance for that mode.
+
+## `POST /v1/plans`
+"Plan my day": the best round trip through 2–8 venues the user selected — out from where they
+are, every stop once, and back, without doubling back. The LLM judges how long each stop
+deserves and writes the notes; real travel times come from Google Routes; an exact optimiser
+has the last word on the order (opening hours included), so the loop is never worse than optimal.
+
+Request:
+```json
+{
+  "origin": { "lat": 38.70, "lng": -9.14, "label": "Lisbon" },
+  "localTime": "2026-09-20T10:00",
+  "mode": "walk",
+  "stops": [ { "id": "ChIJ…", "name": "City Museum of Art", "kind": "Art museum", "lat": 38.709, "lng": -9.128,
+               "hours": { "status": "open", "alwaysOpen": false, "today": [ { "open": "10:00", "close": "18:00" } ] } } ]
+}
+```
+- `origin` = the traveller's real position (start **and** end). `localTime` = when they set off.
+- `stops`: 2–8, unique ids. Pass each venue's `hours` object straight from the search response,
+  and its `address` (≤240 chars), `knownFor` (≤160 chars) and `tryThis` (as received, ≤3) — all
+  optional — so the plan and the PDF can show where to go, why, and what to try. Stops echo them back.
+- `timeFormat` *(optional)* `"24h"` (default) or `"12h"`: only affects clock times written into
+  sentences (`warning`). `arrive`, `depart`, `startTime`… are always `HH:mm`; clients format them.
+
+Response `200`:
+```json
+{
+  "headline": "Museums first while they are quiet, lunch in the middle, the waterfront to finish.",
+  "mode": "walk", "date": "2026-09-20", "startTime": "10:00", "endTime": "15:35", "endsNextDay": false,
+  "totalMinutes": 335, "travelMinutes": 65, "visitMinutes": 270, "waitMinutes": 0, "distanceMeters": 5200,
+  "stops": [ { "id": "ChIJ…", "order": 1, "name": "City Museum of Art", "kind": "Art museum",
+               "location": { "lat": 38.709, "lng": -9.128 }, "travelMinutes": 12, "distanceMeters": 950,
+               "arrive": "10:12", "depart": "11:42", "waitMinutes": 0, "dwellMinutes": 90,
+               "note": "Start here while it is quiet.", "warning": null } ],
+  "returnLeg": { "travelMinutes": 14, "distanceMeters": 1100, "arrive": "15:35" },
+  "encodedPolyline": "_p~iF~ps|U…",
+  "meta": { "providers": { "llm": "claude", "routing": "google", "orderedBy": "llm" } }
+}
+```
+- `stops` are in visiting order; `travelMinutes`/`distanceMeters` describe the leg **to** that stop.
+  Each stop echoes the `address` it was given (nullable).
+- `warning` (nullable): "Likely closed when you get there." or a long wait for opening — show it in amber.
+- `encodedPolyline` (nullable) is the road geometry of the whole loop in Google's encoded
+  polyline format (precision 5). When null, draw straight segments origin → stops → origin.
+- `orderedBy`: `llm` when the model's order was kept, `optimizer` when it was corrected.
+- Rate-limited together with searches (12/min).
+
+## `POST /v1/plans/pdf`
+Stateless export. Send back the plan you are showing; get `application/pdf` (Nocturne-styled,
+A4, `Content-Disposition: attachment; filename="odyssey-day-plan-YYYY-MM-DD.pdf"`).
+
+Request: `{ "units": "metric" | "imperial", "timeFormat": "24h" | "12h", "locationLabel": "Lisbon", "plan": { …the /v1/plans response… } }`
+Each stop is printed with its address and an "Open in Google Maps" link (built server-side from
+the stop's coordinates and place id). Unknown fields are ignored; everything rendered is
+validated and escaped. Errors are JSON as usual.
 
 ## Rate limits (per IP)
 `POST /v1/session` 10/min · `POST /v1/venues/search` 12/min · everything else 120/min.

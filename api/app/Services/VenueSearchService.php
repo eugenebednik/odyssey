@@ -6,6 +6,7 @@ use App\Contracts\LlmProvider;
 use App\Contracts\PlacesProvider;
 use App\Domain\Coordinates;
 use App\Domain\Curation;
+use App\Domain\Grounding;
 use App\Domain\HoursResult;
 use App\Domain\LocalDateTime;
 use App\Domain\OpeningHours;
@@ -153,6 +154,8 @@ class VenueSearchService
                 'status' => $hours->status,
                 'hours' => $hours->statusText,
                 'about' => $place->editorialSummary,
+                'reviewSummary' => $place->reviewSummary,
+                'reviews' => $place->reviews,
                 'statusRank' => $hours->rank(),
                 'score' => round($place->popularityScore(), 2),
             ];
@@ -160,7 +163,16 @@ class VenueSearchService
 
         usort($candidates, fn (array $a, array $b) => [$a['statusRank'], -$a['score']] <=> [$b['statusRank'], -$b['score']]);
 
-        return array_slice($candidates, 0, (int) $this->settings['max_candidates_for_llm']);
+        $candidates = array_slice($candidates, 0, (int) $this->settings['max_candidates_for_llm']);
+
+        // Review text is bulky: only the front-runners carry it to the model.
+        foreach ($candidates as $i => $candidate) {
+            if ($i >= (int) ($this->settings['review_candidates'] ?? 12)) {
+                unset($candidates[$i]['reviews']);
+            }
+        }
+
+        return $candidates;
     }
 
     /**
@@ -176,10 +188,19 @@ class VenueSearchService
                 continue;
             }
 
+            $blurb = $pick['blurb'] !== '' ? $pick['blurb'] : (string) $place->editorialSummary;
+
             $picks[] = [
                 'place' => $place->toArray(),
                 'kind' => $pick['kind'] ?? $place->kind ?? 'Place',
-                'blurb' => $pick['blurb'] !== '' ? $pick['blurb'] : (string) $place->editorialSummary,
+                'blurb' => $blurb,
+                'knownFor' => self::knownFor($pick['knownFor'] ?? null, $place->editorialSummary, $blurb),
+                // Shown only when the venue's own text backs it up (or it is famous): see Grounding.
+                'tryThis' => Grounding::filter(
+                    $pick['tryThis'] ?? [],
+                    [...$place->reviews, (string) $place->reviewSummary, (string) $place->editorialSummary],
+                    ($place->ratingCount ?? 0) >= (int) ($this->settings['famous_rating_count'] ?? 3000),
+                ),
             ];
         }
 
@@ -202,6 +223,8 @@ class VenueSearchService
                 'name' => $place->name,
                 'kind' => $pick['kind'],
                 'blurb' => $pick['blurb'],
+                'knownFor' => $pick['knownFor'] ?? null,
+                'tryThis' => $pick['tryThis'] ?? [],
                 'location' => $place->location->toArray(),
                 'address' => $place->address,
                 'distanceMeters' => $distance,
@@ -233,6 +256,39 @@ class VenueSearchService
                 'providers' => ['llm' => $result['llm'], 'places' => $this->places->name()],
             ],
         ];
+    }
+
+    /**
+     * What the place is known for: the model's phrase when it gave one, otherwise the first
+     * clause of Google's editorial line. Dropped when it would only echo the blurb — which is
+     * what happens when that same editorial line is already doing duty as the blurb.
+     */
+    private static function knownFor(?string $fromLlm, ?string $editorialSummary, string $blurb): ?string
+    {
+        $phrase = $fromLlm ?: self::firstClause($editorialSummary);
+
+        return $phrase !== null && ! self::echoes($phrase, $blurb) ? $phrase : null;
+    }
+
+    private static function firstClause(?string $text): ?string
+    {
+        $text = trim((string) $text);
+        if ($text === '') {
+            return null;
+        }
+
+        $first = preg_split('/(?<=[.!?])\s+/u', $text)[0] ?? $text;
+
+        return rtrim(mb_strlen($first) > 120 ? mb_substr($first, 0, 117).'…' : $first, '.') ?: null;
+    }
+
+    /** True when the two say the same thing, ignoring case, punctuation and spacing. */
+    private static function echoes(string $phrase, string $blurb): bool
+    {
+        $flatten = fn (string $text) => Grounding::normalise($text);
+        [$a, $b] = [$flatten($phrase), $flatten($blurb)];
+
+        return $a !== '' && $b !== '' && (str_starts_with($b, $a) || str_contains($a, $b));
     }
 
     /** Log-safe: our own upstream messages are vetted, anything else might echo user input. */

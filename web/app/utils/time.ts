@@ -44,3 +44,79 @@ export function minutesToHhmm(minutes: number): string {
 export function minutesOfDay(t: LocalTime): number {
   return hhmmToMinutes(timePart(t))
 }
+
+// — 12-hour / 24-hour display. The API and all state stay 24-hour "HH:mm"; only what is shown changes. —
+
+export type TimeFormat = '24h' | '12h'
+export type Period = 'AM' | 'PM'
+
+/** "14:05" → "14:05" | "2:05 PM". A midnight close, "24:00", reads "24:00" | "12:00 AM". */
+export function formatClock(hhmm: string | null | undefined, format: TimeFormat): string {
+  if (!hhmm) return ''
+  if (format === '24h') return hhmm
+  const [h = 0, m = 0] = hhmm.split(':').map(Number)
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return hhmm
+  const hour = h % 24
+  return `${hour % 12 === 0 ? 12 : hour % 12}:${pad(m)} ${hour < 12 ? 'AM' : 'PM'}`
+}
+
+/** "10:00–18:00" → "10:00 AM–6:00 PM". */
+export function formatClockRange(open: string, close: string, format: TimeFormat): string {
+  return `${formatClock(open, format)}–${formatClock(close, format)}`
+}
+
+/** First-run default: locales whose hour cycle is h11 / h12 read 12-hour clocks. */
+export function defaultTimeFormat(locale: string | undefined | null): TimeFormat {
+  if (!locale) return '24h'
+  try {
+    const cycle = new Intl.DateTimeFormat(locale, { hour: 'numeric' }).resolvedOptions().hourCycle
+    return cycle === 'h11' || cycle === 'h12' ? '12h' : '24h'
+  } catch {
+    return '24h'
+  }
+}
+
+export interface ClockParts {
+  /** 0–23 in 24h, 1–12 in 12h. */
+  hour: number
+  minute: number
+  period: Period
+}
+
+/** A 24-hour "HH:mm" as the fields of the time control in the given format. */
+export function splitClock(hhmm: string, format: TimeFormat): ClockParts {
+  const [h = 0, m = 0] = hhmm.split(':').map(Number)
+  const hour24 = ((Number.isFinite(h) ? h : 0) % 24 + 24) % 24
+  const minute = Math.min(59, Math.max(0, Number.isFinite(m) ? m : 0))
+  const period: Period = hour24 < 12 ? 'AM' : 'PM'
+  return { hour: format === '24h' ? hour24 : hour24 % 12 === 0 ? 12 : hour24 % 12, minute, period }
+}
+
+/** The control's fields back to 24-hour "HH:mm". 12 AM → 00, 12 PM → 12. Out-of-range input is clamped. */
+export function joinClock(parts: ClockParts, format: TimeFormat): string {
+  const minute = Math.min(59, Math.max(0, Math.round(parts.minute) || 0))
+  let hour: number
+  if (format === '24h') hour = Math.min(23, Math.max(0, Math.round(parts.hour) || 0))
+  else {
+    const h12 = Math.min(12, Math.max(1, Math.round(parts.hour) || 12))
+    hour = (h12 % 12) + (parts.period === 'PM' ? 12 : 0)
+  }
+  return `${pad(hour)}:${pad(minute)}`
+}
+
+/** Arrow keys on the hour: ±1, wrapping round the clock (11 PM + 1 → 12 AM). */
+export function stepHour(hhmm: string, direction: 1 | -1): string {
+  const [h = 0, m = 0] = hhmm.split(':').map(Number)
+  return `${pad((h + direction + 24) % 24)}:${pad(m)}`
+}
+
+/** Arrow keys on the minute: to the next multiple of `step`, wrapping within the hour (55 + 5 → 00). */
+export function stepMinute(hhmm: string, direction: 1 | -1, step = 5): string {
+  const [h = 0, m = 0] = hhmm.split(':').map(Number)
+  const next = direction > 0 ? Math.floor(m / step) * step + step : Math.ceil(m / step) * step - step
+  return `${pad(h)}:${pad(((next % 60) + 60) % 60)}`
+}
+
+export function addMinutes(hhmm: string, minutes: number): string {
+  return minutesToHhmm(hhmmToMinutes(hhmm) + minutes)
+}

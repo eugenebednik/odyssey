@@ -40,7 +40,7 @@ class VenueSearchRequest extends ApiRequest
 
             if ($meters < $min || $meters > $max) {
                 $validator->errors()->add('radius.value', sprintf(
-                    'The radius must be between %d m and %d km.', $min, $max / 1000,
+                    'The radius must be between %d m and %d km (100 mi).', $min, intdiv($max, 1000),
                 ));
             }
         }];

@@ -87,7 +87,7 @@ struct TravelTimesTests {
 @Suite("PlannerModel: WALK / DRIVE")
 struct PlannerTravelTests {
     private func makeModel(api: FakeAPI, preferences: MemoryPreferences = MemoryPreferences()) -> PlannerModel {
-        PlannerModel(api: api, locator: FakeLocator(), preferences: preferences, now: Fixtures.afternoon, defaultUnits: .metric, radiusDebounce: .zero)
+        PlannerModel(api: api, locator: FakeLocator(), preferences: preferences, now: Fixtures.afternoon, defaultUnits: .metric, defaultTimeFormat: .h24, defaultTemperature: .celsius, radiusDebounce: .zero)
     }
 
     private func eventually(_ condition: () async -> Bool) async {
@@ -239,11 +239,11 @@ struct PlannerTravelTests {
         #expect(model.travelTimes.isEmpty)
 
         await model.runQuick("museums")
-        model.changeLocation()
-        #expect(model.travelTimes.isEmpty)
 
-        // A new position: the next search times from there.
+        // A new position drops the old times; the next search times from there.
+        model.beginChangeLocation()
         await model.pickLocation("Porto")
+        #expect(model.travelTimes.isEmpty)
         await model.runQuick("museums")
         #expect(api.travelRequests.last?.origin == Fixtures.lisbon.coordinate)
         #expect(api.travelRequests.count == 4)

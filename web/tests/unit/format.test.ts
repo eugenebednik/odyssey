@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  TRAVEL_LABEL, clampRadius, directionsUrl, formatDaylightLeft, formatDistance, formatPriceLevel, formatRadius, formatRating, formatTemperature,
+  TRAVEL_LABEL, defaultTemperatureUnit, formatDuration, formatPlanDate, radiusHint, clampRadius, directionsUrl, formatDaylightLeft, formatDistance, formatPriceLevel, formatRadius, formatRating, formatTemperature,
   formatTravel, formatWalk, padIndex, radiusToMeters, walkMinutesFor,
 } from '~/utils/format'
 
@@ -36,9 +36,10 @@ describe('radius', () => {
 
   it('clamps to the contract limits per unit', () => {
     expect(clampRadius(0.1, 'km')).toBe(0.5)
-    expect(clampRadius(80, 'km')).toBe(50)
+    expect(clampRadius(80, 'km')).toBe(80)
+    expect(clampRadius(999, 'km')).toBe(160)
     expect(clampRadius(0.1, 'mi')).toBe(0.3)
-    expect(clampRadius(99, 'mi')).toBe(30)
+    expect(clampRadius(999, 'mi')).toBe(100)
   })
 
 })
@@ -69,6 +70,37 @@ describe('travel', () => {
   })
 })
 
+describe('radius hint', () => {
+  it('a walking estimate only for a walkable radius (≤ 5 km / 3 mi)', () => {
+    expect(radiusHint({ value: 2, unit: 'km' }, 'walk')).toBe('≈ 25 min on foot')
+    expect(radiusHint({ value: 5, unit: 'km' }, 'walk')).toBe('≈ 1 h 3 min on foot')
+    expect(radiusHint({ value: 3, unit: 'mi' }, 'walk')).toContain('on foot')
+    expect(radiusHint({ value: 5.5, unit: 'km' }, 'walk')).toBeNull()
+    expect(radiusHint({ value: 3.1, unit: 'mi' }, 'walk')).toBeNull()
+  })
+
+  it('driving: by car at 50 km/h, at any radius', () => {
+    expect(radiusHint({ value: 2, unit: 'km' }, 'drive')).toBe('≈ 3 min by car')
+    expect(radiusHint({ value: 100, unit: 'km' }, 'drive')).toBe('≈ 2 h by car')
+    expect(radiusHint({ value: 100, unit: 'mi' }, 'drive')).toBe('≈ 3 h 14 min by car')
+  })
+})
+
+describe('plan formatting', () => {
+  it('durations', () => {
+    expect(formatDuration(45)).toBe('45m')
+    expect(formatDuration(60)).toBe('1h')
+    expect(formatDuration(335)).toBe('5h 35m')
+    expect(formatDuration(0)).toBe('0m')
+  })
+
+  it('dates, without a timezone detour', () => {
+    expect(formatPlanDate('2026-09-20')).toBe('Sun 20 Sep')
+    expect(formatPlanDate('2026-01-01')).toBe('Thu 1 Jan')
+    expect(formatPlanDate('garbage')).toBe('garbage')
+  })
+})
+
 describe('walking', () => {
   it('estimates at 80 m/min, never below a minute', () => {
     expect(walkMinutesFor(2000)).toBe(25)
@@ -96,11 +128,16 @@ describe('tiles and detail lines', () => {
     expect(formatPriceLevel(3)).toBe('€€€')
   })
 
-  it('temperature follows the distance unit', () => {
+  it('temperature has its own unit', () => {
     const weather = { temperatureC: 22.4, temperatureF: 72.3, condition: 'Clear' }
-    expect(formatTemperature(weather, 'km')).toBe('22°')
-    expect(formatTemperature(weather, 'mi')).toBe('72°')
-    expect(formatTemperature(null, 'km')).toBe('—')
+    expect(formatTemperature(weather, 'c')).toBe('22°')
+    expect(formatTemperature(weather, 'f')).toBe('72°')
+    expect(formatTemperature(null, 'c')).toBe('—')
+  })
+
+  it('Fahrenheit by default only where people use it', () => {
+    for (const locale of ['en-US', 'en-BS', 'es-BZ', 'en-KY', 'en-PW', 'en-LR', 'en-FM', 'en-MH']) expect(defaultTemperatureUnit(locale)).toBe('f')
+    for (const locale of ['en-GB', 'de-DE', 'ja-JP', 'my-MM', 'en', '', undefined]) expect(defaultTemperatureUnit(locale)).toBe('c')
   })
 
   it('daylight left follows the planned time', () => {

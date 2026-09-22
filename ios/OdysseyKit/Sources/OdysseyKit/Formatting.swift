@@ -10,12 +10,69 @@ public enum DistanceUnit: String, Codable, Sendable, CaseIterable {
         }
     }
 
-    /// What the radar / slider offer: 0.5–50 km or 0.3–30 mi (inside the API's 100 m–50 km).
+    /// What the radar / slider offer: 0.5–160 km or 0.3–100 mi (the API accepts 100 m – 100 mi).
     public var radiusRange: ClosedRange<Double> {
         switch self {
-        case .km: return 0.5...50
-        case .mi: return 0.3...30
+        case .km: return 0.5...160
+        case .mi: return 0.3...100
         }
+    }
+}
+
+/// The non-linear radius scale: steps of 0.1 below 5, 0.5 up to 20, 1 up to 50 and 5 above, so
+/// the slider is precise at walking distances yet reaches 160 km / 100 mi. Slider positions are
+/// spread evenly over the stops.
+public enum RadiusScale {
+    /// Every value the slider can land on, ascending. Built in integer tenths — no binary noise.
+    public static func stops(for unit: DistanceUnit) -> [Double] {
+        let range = unit.radiusRange
+        let low = Int((range.lowerBound * 10).rounded()), high = Int((range.upperBound * 10).rounded())
+        var tenths: [Int] = []
+        var value = low
+        while value <= high {
+            tenths.append(value)
+            value += value < 50 ? 1 : (value < 200 ? 5 : (value < 500 ? 10 : 50))
+        }
+        return tenths.map { Double($0) / 10 }
+    }
+
+    public static func step(at value: Double) -> Double {
+        value < 5 ? 0.1 : (value < 20 ? 0.5 : (value < 50 ? 1 : 5))
+    }
+
+    static func index(nearest value: Double, in stops: [Double]) -> Int {
+        guard value.isFinite else { return 0 }
+        var best = 0
+        for (index, stop) in stops.enumerated() where abs(stop - value) < abs(stops[best] - value) - 1e-9 {
+            best = index
+        }
+        return best
+    }
+
+    /// The nearest stop to a value, clamped to the unit's range.
+    public static func snap(_ value: Double, unit: DistanceUnit) -> Double {
+        let stops = stops(for: unit)
+        return stops[index(nearest: value, in: stops)]
+    }
+
+    /// Slider position 0…1 → radius value.
+    public static func value(at position: Double, unit: DistanceUnit) -> Double {
+        let stops = stops(for: unit)
+        let clamped = position.isFinite ? min(1, max(0, position)) : 0
+        return stops[Int((clamped * Double(stops.count - 1)).rounded())]
+    }
+
+    /// Radius value → slider position 0…1.
+    public static func position(for value: Double, unit: DistanceUnit) -> Double {
+        let stops = stops(for: unit)
+        return Double(index(nearest: value, in: stops)) / Double(stops.count - 1)
+    }
+
+    /// One stop up (+1) or down (−1) — the accessibility increment / decrement.
+    public static func stepped(_ value: Double, by direction: Int, unit: DistanceUnit) -> Double {
+        let stops = stops(for: unit)
+        let index = index(nearest: value, in: stops) + (direction < 0 ? -1 : 1)
+        return stops[min(stops.count - 1, max(0, index))]
     }
 }
 
@@ -45,10 +102,51 @@ public enum UnitSystem: String, Codable, Sendable, CaseIterable {
     }
 }
 
-/// Search radius as the user sees it; the API validates 100 m – 50 km.
+/// 12-hour or 24-hour clock. The API always speaks 24-hour `HH:mm`; this only affects display
+/// (and the clock times the server writes into plan notes / the PDF).
+public enum TimeFormat: String, Codable, Sendable, CaseIterable {
+    case h24 = "24h"
+    case h12 = "12h"
+
+    public var label: String { self == .h12 ? "12H" : "24H" }
+    public var accessibilityName: String { self == .h12 ? "12-hour clock" : "24-hour clock" }
+
+    /// First-run default: what the device uses. The "j" template expands to the locale's
+    /// preferred hour symbol; an "a" (AM/PM marker) in the result means a 12-hour clock.
+    public static func `default`(for locale: Locale = .current) -> TimeFormat {
+        let pattern = DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: locale) ?? ""
+        return pattern.contains("a") ? .h12 : .h24
+    }
+
+    /// `base` with its hour cycle forced, so a DatePicker honours the preference regardless of
+    /// the device setting.
+    public func locale(basedOn base: Locale = .current) -> Locale {
+        var components = Locale.Components(locale: base)
+        components.hourCycle = self == .h12 ? .oneToTwelve : .zeroToTwentyThree
+        return Locale(components: components)
+    }
+}
+
+/// Its own preference — never inferred from km / mi.
+public enum TemperatureUnit: String, Codable, Sendable, CaseIterable {
+    case celsius, fahrenheit
+
+    public var label: String { self == .fahrenheit ? "°F" : "°C" }
+    public var accessibilityName: String { self == .fahrenheit ? "Fahrenheit" : "Celsius" }
+
+    /// Regions that use Fahrenheit day to day.
+    static let fahrenheitRegions: Set<String> = ["US", "BS", "BZ", "KY", "PW", "LR", "FM", "MH"]
+
+    public static func `default`(for locale: Locale = .current) -> TemperatureUnit {
+        guard let region = locale.region?.identifier else { return .celsius }
+        return fahrenheitRegions.contains(region) ? .fahrenheit : .celsius
+    }
+}
+
+/// Search radius as the user sees it; the API validates 100 m – 100 mi.
 public struct Radius: Codable, Sendable, Equatable {
     public static let minMeters: Double = 100
-    public static let maxMeters: Double = 50_000
+    public static let maxMeters: Double = 160_934.4
     public static let `default` = Radius(value: 2, unit: .km)
 
     public var value: Double
@@ -69,19 +167,12 @@ public struct Radius: Codable, Sendable, Equatable {
         value.isFinite && meters >= Radius.minMeters - 0.001 && meters <= Radius.maxMeters + 0.001
     }
 
-    /// Step size at a value: 0.1 below 5, 0.5 from 5 up.
-    public static func step(at value: Double) -> Double { value < 5 ? 0.1 : 0.5 }
+    public static func step(at value: Double) -> Double { RadiusScale.step(at: value) }
 
-    /// Pulled into the unit's range and snapped to a sensible step (0.1 below 5, 0.5 above).
+    /// Pulled into the unit's range and snapped to the radius scale.
     public func snapped() -> Radius {
-        let range = unit.radiusRange
         let safe = value.isFinite ? value : Radius.default.meters / unit.metersPerUnit
-        let bounded = min(range.upperBound, max(range.lowerBound, safe))
-        let step = Radius.step(at: bounded)
-        // Work in tenths so 0.1 steps never pick up binary noise (0.30000000000000004).
-        let tenths = ((bounded / step).rounded() * step * 10).rounded()
-        let value = min(range.upperBound, max(range.lowerBound, tenths / 10))
-        return Radius(value: value, unit: unit)
+        return Radius(value: RadiusScale.snap(safe, unit: unit), unit: unit)
     }
 
     public func clamped() -> Radius { snapped() }
@@ -91,12 +182,21 @@ public struct Radius: Codable, Sendable, Equatable {
         newUnit == unit ? self : Radius(meters: meters, unit: newUnit).snapped()
     }
 
-    /// One step up (+1) or down (−1) — the accessibility increment / decrement.
     public func stepped(by direction: Int) -> Radius {
-        let current = snapped()
-        // Stepping down from exactly 5 uses the finer step below it.
-        let step = direction < 0 && current.value <= 5 ? 0.1 : Radius.step(at: current.value)
-        return Radius(value: current.value + Double(direction) * step, unit: unit).snapped()
+        Radius(value: RadiusScale.stepped(value, by: direction, unit: unit), unit: unit)
+    }
+
+    /// Hint beside the radius: walking time only while the radius is walkable (≤ 5 km / 3 mi),
+    /// driving time at 50 km/h when driving, otherwise nothing.
+    public func travelHint(mode: TravelMode) -> String? {
+        switch mode {
+        case .walk:
+            guard value <= (unit == .km ? 5 : 3) + 1e-9 else { return nil }
+            return "≈ \(Format.walk(minutes: Format.walkMinutes(forMeters: meters))) on foot"
+        case .drive:
+            let minutes = max(1, Int((meters / (50_000.0 / 60)).rounded(.up)))
+            return "≈ \(Format.walk(minutes: minutes)) by car"
+        }
     }
 
     /// Slider / radar range in the current unit.
@@ -179,11 +279,29 @@ public enum Format {
         return "\(remainingMinutes / 60)h \(String(format: "%02d", remainingMinutes % 60))m"
     }
 
-    /// `22°` in °C for metric, °F for imperial; `—` when there is no reading.
-    public static func temperature(_ weather: Weather?, units: UnitSystem) -> String {
+    /// `22°` in the chosen temperature unit; `—` when there is no reading.
+    public static func temperature(_ weather: Weather?, unit: TemperatureUnit) -> String {
         guard let weather else { return "—" }
-        let value = units == .imperial ? weather.temperatureF : weather.temperatureC
+        let value = unit == .fahrenheit ? weather.temperatureF : weather.temperatureC
         return "\(Int(value.rounded()))°"
+    }
+
+    /// THE clock formatter — every time on screen goes through here.
+    /// `clock("14:05", .h12)` → `2:05 PM`; `24:00` is midnight: `12:00 AM` in 12-hour, kept as
+    /// `24:00` in 24-hour. Anything that is not `HH:mm` comes back unchanged.
+    public static func clock(_ hhmm: String, _ format: TimeFormat) -> String {
+        guard let minutes = HoursLogic.minutes(hhmm) else { return hhmm }
+        return clock(minutes: minutes, format)
+    }
+
+    /// Minutes since midnight; values past 24:00 wrap (an after-midnight close).
+    public static func clock(minutes: Int, _ format: TimeFormat) -> String {
+        guard format == .h12 else { return HoursLogic.clockText(minutes) }
+        let day = 24 * 60
+        let wrapped = ((minutes % day) + day) % day
+        let hour = wrapped / 60
+        let hour12 = hour % 12 == 0 ? 12 : hour % 12
+        return "\(hour12):\(String(format: "%02d", wrapped % 60)) \(hour < 12 ? "AM" : "PM")"
     }
 
     /// Two-digit mono index shown on rows and pins: `01`.

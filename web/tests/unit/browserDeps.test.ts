@@ -36,20 +36,26 @@ describe('getDevicePosition', () => {
 
 describe('plannerPrefs', () => {
   it('round-trips the radius (with its unit system) and the travel mode — nothing else', () => {
-    plannerPrefs.save({ radius: { value: 5, unit: 'mi' }, travelMode: 'drive' })
-    expect(plannerPrefs.load()).toEqual({ radius: { value: 5, unit: 'mi' }, travelMode: 'drive' })
+    const prefs = { radius: { value: 5, unit: 'mi' as const }, travelMode: 'drive' as const, timeFormat: '12h' as const, temperatureUnit: 'c' as const }
+    plannerPrefs.save(prefs)
+    expect(plannerPrefs.load()).toEqual(prefs)
     expect(Object.keys(localStorage)).toEqual(['odyssey.prefs'])
-    expect(JSON.parse(localStorage.getItem('odyssey.prefs')!)).toEqual({ value: 5, unit: 'mi', travelMode: 'drive' })
+    expect(JSON.parse(localStorage.getItem('odyssey.prefs')!)).toEqual({ value: 5, unit: 'mi', travelMode: 'drive', timeFormat: '12h', temperatureUnit: 'c' })
+  })
+
+  it('migration: preferences stored before the clock / temperature keys existed load without them', () => {
+    localStorage.setItem('odyssey.prefs', '{"value":3,"unit":"mi","travelMode":"walk"}')
+    expect(plannerPrefs.load()).toEqual({ radius: { value: 3, unit: 'mi' }, travelMode: 'walk' })
   })
 
   it('ignores junk and survives blocked storage', () => {
-    localStorage.setItem('odyssey.prefs', '{"value":"big","unit":"parsecs","travelMode":"teleport"}')
+    localStorage.setItem('odyssey.prefs', '{"value":"big","unit":"parsecs","travelMode":"teleport","timeFormat":"13h","temperatureUnit":"k"}')
     expect(plannerPrefs.load()).toEqual({})
     localStorage.setItem('odyssey.prefs', 'not json')
     expect(plannerPrefs.load()).toBeNull()
 
     vi.stubGlobal('localStorage', { getItem: () => { throw new Error('blocked') }, setItem: () => { throw new Error('blocked') }, clear: () => {} })
     expect(plannerPrefs.load()).toBeNull()
-    expect(() => plannerPrefs.save({ radius: { value: 2, unit: 'km' }, travelMode: 'walk' })).not.toThrow()
+    expect(() => plannerPrefs.save({ radius: { value: 2, unit: 'km' }, travelMode: 'walk', timeFormat: '24h', temperatureUnit: 'c' })).not.toThrow()
   })
 })

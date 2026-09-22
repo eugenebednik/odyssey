@@ -62,11 +62,34 @@ describe('GooglePlaces', function () {
             return $request->url() === 'https://places.googleapis.com/v1/places:searchText'
                 && $request->hasHeader('X-Goog-Api-Key', MAPS_KEY)
                 && str_contains($request->header('X-Goog-FieldMask')[0], 'places.regularOpeningHours.periods')
-                && ! str_contains($request->header('X-Goog-FieldMask')[0], 'reviews')
+                && str_contains($request->header('X-Goog-FieldMask')[0], 'places.reviews.text.text')
+                && ! str_contains($request->header('X-Goog-FieldMask')[0], 'photos')
                 && $body['textQuery'] === 'museum'
-                && $body['locationBias']['circle']['radius'] === 2000.0
-                && $body['locationBias']['circle']['center'] === ['latitude' => 38.7118, 'longitude' => -9.13];
+                && ! array_key_exists('locationBias', $body)
+                && abs($body['locationRestriction']['rectangle']['low']['latitude'] - (38.7118 - 2000 / 111320)) < 1e-9
+                && $body['locationRestriction']['rectangle']['high']['longitude'] > -9.13
+                && $body['locationRestriction']['rectangle']['low']['longitude'] < -9.13;
         });
+    });
+
+    it('keeps short excerpts of positive reviews and a review summary, but never caches them', function () use ($places, $center) {
+        Http::fake(['*' => Http::response(['places' => [googlePlace([
+            'reviews' => [
+                ['rating' => 5, 'text' => ['text' => "The smoked   meat sandwich is unreal.\nGet the cherry cola too."]],
+                ['rating' => 2, 'text' => ['text' => 'Cold fries, rude staff.']],
+                ['rating' => 4, 'text' => ['text' => str_repeat('long ', 200)]],
+                ['rating' => 5],
+            ],
+            'reviewSummary' => ['text' => ['text' => 'People rave about the smoked meat.']],
+        ])]])]);
+
+        $place = $places()->searchMany(['deli'], $center, 2000, 20)[0];
+
+        expect($place->reviews)->toHaveCount(2)
+            ->and($place->reviews[0])->toBe('The smoked meat sandwich is unreal. Get the cherry cola too.')
+            ->and(mb_strlen($place->reviews[1]))->toBe(280)
+            ->and($place->reviewSummary)->toBe('People rave about the smoked meat.')
+            ->and($place->toArray())->not->toHaveKeys(['reviews', 'reviewSummary']);
     });
 
     it('skips closed businesses and malformed entries', function () use ($places, $center) {
@@ -83,12 +106,28 @@ describe('GooglePlaces', function () {
         expect(array_map(fn ($p) => $p->id, $found))->toBe(['ok'])->and($found[0]->priceLevel)->toBeNull();
     });
 
-    it('caps the radius and page size at the API limits', function () use ($places, $center) {
+    it('restricts to the radar bounding box at any size and caps the page size', function () use ($places, $center) {
         Http::fake(['*' => Http::response(['places' => []])]);
 
-        $places()->searchMany(['park'], $center, 80_000, 99);
+        $places()->searchMany(['park'], $center, 160_934, 99); // 100 miles
 
-        Http::assertSent(fn (Request $r) => $r->data()['locationBias']['circle']['radius'] === 50000.0 && $r->data()['pageSize'] === 20);
+        Http::assertSent(function (Request $r) {
+            $box = $r->data()['locationRestriction']['rectangle'];
+
+            return $r->data()['pageSize'] === 20
+                && round($box['high']['latitude'] - $box['low']['latitude'], 2) === 2.89   // ≈ 322 km tall
+                && $box['high']['longitude'] - $box['low']['longitude'] > 3.5;             // wider in degrees at 38°N
+        });
+    });
+
+    it('builds sane boxes at the poles and across the antimeridian', function () {
+        $fiji = GooglePlaces::boundingBox(new Coordinates(-17.7, 179.9), 50_000);
+        expect($fiji['low']['longitude'])->toBeGreaterThan(179)->and($fiji['high']['longitude'])->toBeLessThan(-179);
+
+        $pole = GooglePlaces::boundingBox(new Coordinates(89.9, 10), 100_000);
+        expect($pole['high']['latitude'])->toBe(90.0)
+            ->and($pole['low']['longitude'])->toBe(-180.0)
+            ->and($pole['high']['longitude'])->toBe(180.0);
     });
 
     it('tolerates partial failure but not total failure', function () use ($places, $center) {

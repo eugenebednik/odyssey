@@ -37,8 +37,9 @@ struct PlaceholderMap: View {
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
 
-                    if let selected = scene.selected {
-                        RouteLine(from: userPoint, to: flat.point(for: selected.coordinate, in: size, padding: scene.padding))
+                    let route = scene.routeCoordinates.map { flat.point(for: $0, in: size, padding: scene.padding) }
+                    if route.count >= 2 {
+                        RouteLine(points: route, isLoop: !scene.planRoute.isEmpty)
                     }
                     // The "you are here" pin is drawn by MapCanvas, above the radar.
                 }
@@ -158,22 +159,27 @@ private struct GeoGrid: View {
     }
 }
 
-/// Dashed accent route with a marching dash offset (`odyDash`, 1s).
+/// The accent route: dashed with a marching dash offset (`odyDash`, 1s) from the user to the
+/// selected venue; a solid glowing loop for a day plan.
 private struct RouteLine: View {
-    let from: CGPoint
-    let to: CGPoint
+    let points: [CGPoint]
+    let isLoop: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var phase: CGFloat = 0
 
     var body: some View {
         Path { path in
-            path.move(to: from)
-            path.addLine(to: to)
+            path.addLines(points)
         }
-        .stroke(Theme.accent, style: StrokeStyle(lineWidth: 1.5, dash: [6, 6], dashPhase: phase))
-        .shadow(color: Theme.accent(0.8), radius: 2)
+        .stroke(
+            Theme.accent,
+            style: isLoop
+                ? StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round)
+                : StrokeStyle(lineWidth: 1.5, dash: [6, 6], dashPhase: phase)
+        )
+        .shadow(color: Theme.accent(0.8), radius: isLoop ? 4 : 2)
         .onAppear {
-            guard !reduceMotion else { return }
+            guard !reduceMotion, !isLoop else { return }
             withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) { phase = -12 }
         }
         .allowsHitTesting(false)

@@ -1,4 +1,6 @@
 import { mount } from '@vue/test-utils'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import PlaceholderMap from '~/components/PlaceholderMap.vue'
 import { buildPinElement, updatePinElement } from '~/utils/pin'
@@ -130,10 +132,19 @@ describe('PlaceholderMap — radar = search area', () => {
   it('the radar edge is the search radius: doubling the radius doubles the radar on a steady map', async () => {
     const w = mountMap()
     const r = radarR(w)
-    await w.setProps({ radius: { value: 4, unit: 'km' }, radiusMeters: 4000 })
-    expect(radarR(w)).toBeCloseTo(r * 2)
-    expect(w.get('[data-test=radar-label]').text()).toBe('4 km')
+    await w.setProps({ radius: { value: 2.2, unit: 'km' }, radiusMeters: 2200 })
+    expect(radarR(w)).toBeCloseTo(r * 1.1)
+    expect(w.get('[data-test=radar-label]').text()).toBe('2.2 km')
     expect(w.emitted('update:panned')?.at(-1)).toEqual([true]) // off its home framing → re-centre offered
+  })
+
+  it('a radius grown past the viewport (slider) zooms the map out so the whole radar fits again', async () => {
+    const w = mountMap()
+    const r = radarR(w)
+    await w.setProps({ radius: { value: 100, unit: 'km' }, radiusMeters: 100_000 })
+    expect(radarR(w)).toBeCloseTo(r) // re-framed: same size on screen, 50× the ground
+    expect(w.get('[data-test=radar-label]').text()).toBe('100 km')
+    expect(w.emitted('update:panned')?.at(-1)).toEqual([false])
   })
 
   it('desktop: knob drag previews a snapped radius and commits; the map itself does not pan', async () => {
@@ -207,7 +218,102 @@ describe('PlaceholderMap — radar = search area', () => {
   })
 })
 
+describe('PlaceholderMap — day plan', () => {
+  const home = { lat: LISBON.lat, lng: LISBON.lng }
+  const planned = () => {
+    const [a, b] = views()
+    return [{ ...a!, picked: true, planOrder: 2 }, { ...b!, picked: true, planOrder: 1 }, makeView(makeVenue({ id: 'v3', name: 'Elsewhere', location: { lat: 38.72, lng: -9.14 } }), 860, { index: 2, n2: '03', dimmed: true })]
+  }
+
+  it('a ticked venue gets a tick on its pin', () => {
+    const [a, b] = views()
+    const w = mountMap({ venues: [{ ...a!, picked: true }, b!] })
+    const pins = w.findAll('[data-test=pin]')
+    expect(pins[0]!.classes()).toContain('is-picked')
+    expect(pins[1]!.classes()).not.toContain('is-picked')
+  })
+
+  it('draws the loop, turns planned pins into order badges, dims the rest and frames it', async () => {
+    const w = mountMap()
+    expect(w.find('[data-test=plan-route]').exists()).toBe(false)
+    const path = [home, planned()[1]!.venue.location, planned()[0]!.venue.location, home]
+    await w.setProps({ venues: planned(), planPath: path })
+
+    const route = w.get('[data-test=plan-route]')
+    expect(route.findAll('polyline')).toHaveLength(3) // glow, solid accent, flowing dashes
+    expect(route.get('.is-line').attributes('points')!.split(' ')).toHaveLength(4)
+    const pins = w.findAll('[data-test=pin]')
+    expect(pins.map((p) => p.get('.ody-pin-n').text())).toEqual(['02', '01', '03'])
+    expect(pins.map((p) => p.classes().includes('is-planned'))).toEqual([true, true, false])
+    expect(pins[2]!.classes()).toContain('is-dimmed')
+    expect(pins[1]!.classes()).not.toContain('is-closed') // a planned stop keeps its badge even when closed
+    expect(pins[0]!.attributes('aria-label')).toContain('City Museum of Art')
+    expect(w.emitted('update:panned')?.at(-1)).toEqual([true]) // camera moved to frame the loop
+  })
+
+  it('hides the single selected-venue route while the plan shows, and restores it afterwards', async () => {
+    const venues = planned()
+    venues[0] = { ...venues[0]!, selected: true }
+    const w = mountMap({ venues, planPath: [home, venues[0]!.venue.location, home] })
+    expect(w.find('.ody-route:not(.ody-plan-route):not(.ody-area-link)').exists()).toBe(false)
+    await w.setProps({ planPath: null })
+    expect(w.find('.ody-route:not(.ody-plan-route):not(.ody-area-link) line').exists()).toBe(true)
+    expect(w.find('[data-test=plan-route]').exists()).toBe(false)
+  })
+})
+
+describe('pin tooltips', () => {
+  it('desktop pins keep their label and explain the place on hover / focus', () => {
+    const w = mountMap()
+    const tip = w.findAll('[data-test=pin]')[0]!.get('[data-test=pin-tip]')
+    expect(tip.text()).toBe('City Museum of Art · Impressionist collection and rooftop view')
+    expect(tip.classes()).toContain('ody-glass')
+    expect(w.findAll('[data-test=pin]')[0]!.get('.ody-pin-label').text()).not.toContain('Impressionist') // the pin itself stays short
+  })
+
+  it('a dimmed pin (one outside the plan) keeps its tooltip hidden, not ghosted onto the map', () => {
+    // The dim rule must not touch the tooltip's own opacity, which is what reveals it on hover.
+    const css = readFileSync(resolve(process.cwd(), 'app/assets/css/odyssey.css'), 'utf8')
+    const dim = /\.ody-pin\.is-dimmed\s*>\s*([^{]+)\{/.exec(css)?.[1] ?? ''
+    expect(dim).toContain(':not(.ody-pin-tip)')
+  })
+
+  it('no tooltip on mobile, or when the venue has nothing to say', () => {
+    expect(mountMap({ mobile: true }).find('[data-test=pin-tip]').exists()).toBe(false)
+    const quiet = mountMap({ venues: [makeView(makeVenue({ knownFor: null }))] })
+    expect(quiet.find('[data-test=pin-tip]').exists()).toBe(false)
+  })
+
+  it('the live map builds the same tooltip, as text, and makes the pin focusable', () => {
+    const el = buildPinElement(makeView(), false)
+    const tip = el.querySelector('.ody-pin-tip')
+    expect(tip?.textContent).toBe('City Museum of Art · Impressionist collection and rooftop view')
+    expect(el.tabIndex).toBe(0)
+
+    const scripted = buildPinElement(makeView(makeVenue({ knownFor: '<b>bold</b>' })), false)
+    expect(scripted.querySelector('b')).toBeNull()
+    expect(buildPinElement(makeView(), true).querySelector('.ody-pin-tip')).toBeNull()
+    expect(buildPinElement(makeView(makeVenue({ knownFor: null })), false).querySelector('.ody-pin-tip')).toBeNull()
+  })
+})
+
 describe('live-map pin element', () => {
+  it('plan states: order number, accent outline class, dimming, and a tick for picked venues', () => {
+    const el = buildPinElement(makeView(makeVenue(), 20 * 60, { picked: true }), false)
+    expect(el.classList.contains('is-picked')).toBe(true)
+    updatePinElement(el, makeView(makeVenue(), 20 * 60, { picked: true, planOrder: 3 }))
+    expect(el.querySelector('.ody-pin-n')?.textContent).toBe('03')
+    expect(el.classList.contains('is-planned')).toBe(true)
+    expect(el.classList.contains('is-closed')).toBe(false)
+    expect(el.getAttribute('aria-label')).toContain('Stop 3')
+    updatePinElement(el, makeView(makeVenue(), 860, { dimmed: true }))
+    expect(el.classList.contains('is-dimmed')).toBe(true)
+    expect(el.querySelector('.ody-pin-n')?.textContent).toBe('01')
+
+    const badge = buildPinElement(makeView(makeVenue(), 860, { planOrder: 2 }), true)
+    expect(badge.querySelector('.ody-pin-badge')?.textContent).toBe('02')
+  })
+
   it('matches the pin spec and uses textContent for untrusted names', () => {
     const el = buildPinElement(makeView(makeVenue({ name: '<b>Bold</b> Café' })), false)
     expect(el.querySelector('b')).toBeNull()

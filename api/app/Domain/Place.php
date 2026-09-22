@@ -13,6 +13,7 @@ final readonly class Place
 {
     /**
      * @param  list<string>  $types
+     * @param  list<string>  $reviews  short excerpts of recent reviews
      * @param  list<array<string, mixed>>|null  $regularPeriods  null = hours unknown
      * @param  list<array<string, mixed>>|null  $currentPeriods  dated periods for the coming week (holidays applied)
      */
@@ -31,6 +32,10 @@ final readonly class Place
         public ?string $editorialSummary = null,
         public ?string $googleMapsUrl = null,
         public ?string $websiteUrl = null,
+        // Visitor-written text. Used once to brief the LLM and deliberately NOT part of
+        // toArray(): review text is never cached or stored.
+        public array $reviews = [],
+        public ?string $reviewSummary = null,
     ) {}
 
     /** @param array<string, mixed> $data */

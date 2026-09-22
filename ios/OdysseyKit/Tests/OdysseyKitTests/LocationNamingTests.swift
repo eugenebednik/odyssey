@@ -67,7 +67,7 @@ struct LocationNamingTests {
 @Suite("PlannerModel keeps the city with the location")
 struct PlannerLocationNamingTests {
     private func makeModel(api: FakeAPI) -> PlannerModel {
-        PlannerModel(api: api, locator: FakeLocator(result: .success(detroit)), preferences: MemoryPreferences(), now: Fixtures.afternoon, defaultUnits: .metric, radiusDebounce: .zero)
+        PlannerModel(api: api, locator: FakeLocator(result: .success(detroit)), preferences: MemoryPreferences(), now: Fixtures.afternoon, defaultUnits: .metric, defaultTimeFormat: .h24, defaultTemperature: .celsius, radiusDebounce: .zero)
     }
 
     @Test func namedDeviceFix() async {

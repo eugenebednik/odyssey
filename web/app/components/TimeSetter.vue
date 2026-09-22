@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useDismiss } from '~/composables/useDismiss'
-import { datePart, isLocalTime, joinLocalTime, timePart, type LocalTime } from '~/utils/time'
+import { datePart, formatClock, isLocalTime, joinLocalTime, timePart, type LocalTime, type TimeFormat } from '~/utils/time'
 
 // Not in the mockups: the planned time must be changeable, exactly like the location. It borrows
 // the location pill's language — live clock is tagged "device" (accent), an override "set by you"
 // (amber) — so it reads as part of the same design.
-const props = defineProps<{ localTime: LocalTime; overridden: boolean; mobile?: boolean; compact?: boolean }>()
-const emit = defineEmits<{ set: [value: LocalTime]; now: [] }>()
+const props = withDefaults(defineProps<{ localTime: LocalTime; overridden: boolean; format?: TimeFormat; mobile?: boolean; compact?: boolean }>(), { format: '24h' })
+const emit = defineEmits<{ set: [value: LocalTime]; now: []; format: [format: TimeFormat] }>()
 
 const open = ref(false)
 const root = ref<HTMLElement | null>(null)
@@ -15,6 +15,8 @@ useDismiss(root, open, () => (open.value = false))
 
 const date = computed(() => datePart(props.localTime))
 const time = computed(() => timePart(props.localTime))
+/** What the trigger shows: the same time, in the user's clock. */
+const shown = computed(() => formatClock(time.value, props.format))
 
 function update(nextDate: string, nextTime: string) {
   const next = joinLocalTime(nextDate, nextTime)
@@ -25,8 +27,8 @@ function onDate(event: Event) {
   update((event.target as HTMLInputElement).value, time.value)
 }
 
-function onTime(event: Event) {
-  update(date.value, (event.target as HTMLInputElement).value.slice(0, 5))
+function onTime(next: string) {
+  update(date.value, next)
 }
 
 function backToNow() {
@@ -41,7 +43,7 @@ function backToNow() {
       v-if="mobile" type="button" class="ody-glass ody-pill" data-test="time-trigger" aria-haspopup="dialog"
       :aria-expanded="open" title="Change time" @click="open = !open"
     >
-      <span class="ody-mono" style="color: #9184d9; font-size: 11px">{{ time }}</span>
+      <span class="ody-mono" style="color: #9184d9; font-size: 11px">{{ shown }}</span>
       <span v-if="overridden" class="ody-mono ody-src-manual" data-test="source">set by you</span>
       <span class="ody-pill-action">✎</span>
     </button>
@@ -49,8 +51,9 @@ function backToNow() {
       v-else type="button" class="ody-clock" data-test="time-trigger" aria-haspopup="dialog" :aria-expanded="open"
       title="Change time" @click="open = !open"
     >
-      <span class="ody-mono ody-clock-time">{{ time }}</span>
-      <span class="ody-mono" :class="overridden ? 'ody-src-manual' : 'ody-src-device'" data-test="source">
+      <span class="ody-mono ody-clock-time">{{ shown }}</span>
+      <!-- `compact` (the idle header also holds KM·MI and WALK·DRIVE): the live tag is dropped, an override shrinks to "set". -->
+      <span v-if="!compact || overridden" class="ody-mono" :class="overridden ? 'ody-src-manual' : 'ody-src-device'" data-test="source">
         {{ overridden ? (compact ? 'set' : 'set by you') : 'device' }}
       </span>
     </button>
@@ -71,10 +74,7 @@ function backToNow() {
           <span class="ody-sr">Date</span>
           <input class="ody-in-sm" type="date" :value="date" data-test="date-input" @change="onDate">
         </label>
-        <label>
-          <span class="ody-sr">Time</span>
-          <input class="ody-in-sm" type="time" :value="time" data-test="time-input" @change="onTime">
-        </label>
+        <TimeField :model-value="time" :format="format" @update:model-value="onTime" />
       </div>
       <p style="font-size: 12px; color: #9397ab; line-height: 1.5; margin-top: 10px">
         Opening hours are checked against this time at the place you’re searching.
@@ -83,6 +83,10 @@ function backToNow() {
         <button type="button" class="btn btn-ghost" data-test="now" :disabled="!overridden" style="font-size: 12px; min-height: 32px" @click="backToNow">
           ↺ Now
         </button>
+        <div class="ody-seg ody-units" role="group" aria-label="Clock format" data-test="format-toggle" style="margin-left: 8px">
+          <button type="button" data-test="format-12h" :aria-pressed="format === '12h'" @click="$emit('format', '12h')">12h</button>
+          <button type="button" data-test="format-24h" :aria-pressed="format === '24h'" @click="$emit('format', '24h')">24h</button>
+        </div>
         <button type="button" class="btn btn-secondary" style="margin-left: auto; font-size: 12px; min-height: 32px" @click="open = false">Done</button>
       </div>
     </div>

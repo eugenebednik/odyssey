@@ -65,7 +65,9 @@ public enum HoursLogic {
         .sorted { $0.open < $1.open }
     }
 
-    public static func derive(_ hours: Hours, at minutesOfDay: Int) -> DerivedHours {
+    public static func derive(_ hours: Hours, at minutesOfDay: Int, timeFormat: TimeFormat = .h24) -> DerivedHours {
+        func clockText(_ minutes: Int) -> String { Format.clock(minutes: minutes, timeFormat) }
+
         if hours.alwaysOpen {
             return DerivedHours(status: .open, statusText: "Always open", hoursText: "Open 24h")
         }
@@ -99,8 +101,8 @@ public enum HoursLogic {
         return DerivedHours(status: .closed, statusText: "Closed for today", hoursText: text)
     }
 
-    public static func derive(_ hours: Hours, at time: WallClock) -> DerivedHours {
-        derive(hours, at: time.minutesOfDay)
+    public static func derive(_ hours: Hours, at time: WallClock, timeFormat: TimeFormat = .h24) -> DerivedHours {
+        derive(hours, at: time.minutesOfDay, timeFormat: timeFormat)
     }
 
     /// Accent segments for the hours bar, clipped to the 08:00–24:00 scale.

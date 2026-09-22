@@ -12,6 +12,7 @@ struct RootView: View {
     @State private var showTimeSetter = false
     @State private var showRadius = false
     @State private var unitsInTopRow = true
+    @State private var exportedPDF: ExportedFile?
 
     var body: some View {
         GeometryReader { proxy in
@@ -38,11 +39,29 @@ struct RootView: View {
                 case .locating:
                     LocatingToast(message: model.locatingMessage)
                         .transition(.opacity)
-                case .idle, .thinking, .results:
+                case .idle, .thinking, .results, .planning, .plan:
                     mainLayers(safe: safe, size: proxy.size, topInset: topInset)
                         .transition(.opacity)
                 }
+
+                // Change-location sheet over everything: map, results, selection and plan stay
+                // exactly as they are underneath until a new location actually resolves.
+                if model.isChangingLocation, model.hasLocation {
+                    LocationGateView(model: model, bottomSafeArea: safe.bottom)
+                        .ignoresSafeArea(.container, edges: .bottom)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        .zIndex(5)
+                }
+
+                if let toast = model.toast {
+                    ToastView(message: toast) { model.dismissToast() }
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .padding(.top, topInset + 4)
+                        .zIndex(6)
+                }
             }
+            .animation(.easeOut(duration: 0.25), value: model.isChangingLocation)
+            .animation(.easeOut(duration: 0.2), value: model.toast)
             .animation(.easeOut(duration: 0.25), value: model.phase == .needsLocation)
             .animation(.easeOut(duration: 0.25), value: model.phase == .locating)
             // The camera frames content between the top controls and the sheet.
@@ -58,7 +77,11 @@ struct RootView: View {
             await runClock()
         }
         .sheet(isPresented: $showTimeSetter) {
-            TimeSetterView(model: model).glassSheet(height: 430)
+            TimeSetterView(model: model).glassSheet(height: 440)
+        }
+        .sheet(item: $exportedPDF) { file in
+            // Save to Files, print, AirDrop… — the system share sheet.
+            ShareSheet(url: file.url).presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showRadius) {
             RadiusSheet(model: model).glassSheet(height: 250)
@@ -87,7 +110,12 @@ struct RootView: View {
                     maxHeight: max(200, size.height - topControlsHeight - 24),
                     bottomSafeArea: safe.bottom,
                     showsUnits: !unitsInTopRow,
-                    onChangeRadius: { showRadius = true }
+                    onChangeRadius: { showRadius = true },
+                    onExportPlan: {
+                        Task {
+                            if let url = await model.exportPlanPDF() { exportedPDF = ExportedFile(url: url) }
+                        }
+                    }
                 )
             }
             .ignoresSafeArea(.container, edges: .bottom)
@@ -117,6 +145,30 @@ struct RootView: View {
         }
     }
 }
+
+private struct ExportedFile: Identifiable {
+    let url: URL
+    var id: URL { url }
+}
+
+/// UIActivityViewController for the exported PDF (Save to Files, Print, AirDrop…).
+#if canImport(UIKit)
+private struct ShareSheet: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+#else
+// macOS type-check only (scripts/typecheck-app.sh); the app ships the UIKit version above.
+private struct ShareSheet: View {
+    let url: URL
+    var body: some View { ShareLink(item: url) { Text("Share \(url.lastPathComponent)") } }
+}
+#endif
 
 private struct HeightKey: PreferenceKey {
     static let defaultValue: CGFloat = 0

@@ -151,8 +151,18 @@ it('exposes no routes beyond the contract', function () {
         'POST v1/context',
         'POST v1/locations/reverse',
         'POST v1/locations/search',
+        'POST v1/plans',
+        'POST v1/plans/pdf',
         'POST v1/session',
         'POST v1/travel-times',
         'POST v1/venues/search',
     ]);
+});
+
+it('lets the browser read the PDF filename across origins', function () {
+    $plan = $this->postJson('/v1/plans', planBody(), bearer())->json();
+
+    $response = $this->postJson('/v1/plans/pdf', ['units' => 'metric', 'plan' => $plan], bearer() + ['Origin' => 'http://localhost:3000'])->assertOk();
+
+    expect($response->headers->get('Access-Control-Expose-Headers'))->toContain('Content-Disposition');
 });
