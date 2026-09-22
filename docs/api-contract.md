@@ -5,7 +5,8 @@ SwiftUI iPhone app (`ios/`). Change this file first, then the three implementati
 
 - Base URL (local): `http://localhost:8080`
 - All bodies are JSON (`Content-Type: application/json`, `Accept: application/json`).
-- Every `/v1/*` endpoint except `POST /v1/session` requires `Authorization: Bearer <token>`.
+- Every `/v1/*` endpoint except `POST /v1/session` and `GET /v1/legal` requires
+  `Authorization: Bearer <token>`.
 - Anything carrying coordinates is a `POST` so locations never end up in URLs / access logs.
 - Responses are `Cache-Control: no-store`. The API stores no user data.
 - Distances are always metres; clients format km / mi.
@@ -44,6 +45,26 @@ Response `201`:
 ```json
 { "token": "eyJ…", "tokenType": "Bearer", "expiresAt": "2026-09-20T15:20:00Z" }
 ```
+
+## `GET /v1/legal`
+The About and Legal text, held server-side so the web and iPhone apps cannot drift apart. No
+auth. Clients should bundle a copy of the last known response so the panel still works offline.
+
+Response `200`:
+```json
+{
+  "app": "Odyssey",
+  "tagline": "What is open around you, right now.",
+  "authors": ["Roman Javadyan", "Eugene Bednik"],
+  "year": 2026,
+  "copyright": "© 2026 Roman Javadyan and Eugene Bednik. All rights reserved.",
+  "about": ["…paragraph…"],
+  "privacy": ["…paragraph…"],
+  "disclaimer": [ { "heading": "No warranty", "body": "…" } ],
+  "attributions": [ { "name": "Google Maps Platform", "detail": "…" } ]
+}
+```
+`year` and `copyright` are computed per request, so the notice stays current on its own.
 
 ## `POST /v1/locations/search`
 Manual location entry (State A — location gate).

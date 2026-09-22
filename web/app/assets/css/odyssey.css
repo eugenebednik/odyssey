@@ -332,6 +332,33 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
 .ody-pick:disabled .ody-pick-box { opacity: 0.35; box-shadow: none; border-color: rgba(233, 233, 237, 0.2); }
 .ody-pick-hint { color: #75798c; padding: 2px 10px 8px; }
 
+/* — about / legal — */
+.ody-about-row {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 6px;
+  font: 10px ui-monospace, Menlo, monospace; letter-spacing: 0.08em; color: #75798c; line-height: 1.5;
+}
+.ody-about-link {
+  font: inherit; letter-spacing: inherit; color: #9397ab; background: none; border: 0; padding: 0; cursor: pointer;
+  text-transform: uppercase; border-radius: 3px;
+}
+.ody-about-link:hover { color: #d2cefd; }
+.is-mobile .ody-about-link { padding: 6px 0; }
+.ody-about {
+  position: absolute; left: 50%; top: 50%; translate: -50% -50%; width: min(560px, calc(100% - 40px)); max-height: min(700px, calc(100% - 48px));
+  border-radius: 20px; overflow: hidden; display: flex; flex-direction: column; background: rgba(20, 22, 35, 0.96);
+}
+.is-mobile .ody-about { width: calc(100% - 24px); max-height: calc(100% - 32px); }
+.ody-about-h {
+  color: #9184d9; margin: 18px 0 8px; padding-top: 10px; position: sticky; top: 0; z-index: 1;
+  background: linear-gradient(rgba(20, 22, 35, 0.96) 70%, transparent);
+}
+.ody-about-h:first-child { margin-top: 0; }
+.ody-about-sub { font-size: 13.5px; font-weight: 500; color: #e9e9ed; margin: 14px 0 4px; letter-spacing: -0.005em; }
+.ody-about-p { font-size: 13px; line-height: 1.6; color: #b2b6ca; margin: 0 0 8px; }
+.ody-about-list { margin: 4px 0 0; padding-left: 16px; font-size: 12.5px; line-height: 1.6; color: #9397ab; }
+.ody-about-list > li { margin-bottom: 6px; }
+.ody-about-copy { margin: 18px 0 4px; letter-spacing: 0.06em; text-transform: none; }
+
 /* — venue facts: address, what it is known for, what to try — */
 .ody-facts-address {
   display: flex; align-items: flex-start; gap: 4px; font-size: 12.5px; color: #b2b6ca; line-height: 1.45; min-width: 0;

@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\ContextController;
 use App\Http\Controllers\DayPlanController;
+use App\Http\Controllers\LegalController;
 use App\Http\Controllers\LocationController;
 use App\Http\Controllers\SessionController;
 use App\Http\Controllers\TravelTimesController;
@@ -13,6 +14,7 @@ Route::get('/healthz', fn () => response()->json(['status' => 'ok']));
 
 Route::prefix('v1')->middleware('throttle:global')->group(function (): void {
     Route::post('/session', [SessionController::class, 'store'])->middleware('throttle:session');
+    Route::get('/legal', LegalController::class);
 
     Route::middleware(AuthenticateSession::class)->group(function (): void {
         Route::post('/locations/search', [LocationController::class, 'search']);

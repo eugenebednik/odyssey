@@ -138,9 +138,10 @@ it('protects every v1 route except session creation', function () {
     $unprotected = collect(Route::getRoutes())
         ->filter(fn ($route) => str_starts_with($route->uri(), 'v1/'))
         ->reject(fn ($route) => in_array(AuthenticateSession::class, $route->gatherMiddleware(), true))
-        ->map->uri()->values()->all();
+        ->map->uri()->sort()->values()->all();
 
-    expect($unprotected)->toBe(['v1/session']);
+    // The legal notice is public on purpose; everything else needs a token.
+    expect($unprotected)->toBe(['v1/legal', 'v1/session']);
 });
 
 it('exposes no routes beyond the contract', function () {
@@ -148,6 +149,7 @@ it('exposes no routes beyond the contract', function () {
 
     expect($routes)->toBe([
         'GET|HEAD healthz',
+        'GET|HEAD v1/legal',
         'POST v1/context',
         'POST v1/locations/reverse',
         'POST v1/locations/search',

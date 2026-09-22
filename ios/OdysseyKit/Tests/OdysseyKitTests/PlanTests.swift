@@ -884,6 +884,7 @@ private final class SlowLocationAPI: OdysseyAPI, @unchecked Sendable {
     func searchVenues(_ request: VenueSearchRequest) async throws -> VenueSearchResponse { try await inner.searchVenues(request) }
     func travelTimes(_ request: TravelTimesRequest) async throws -> TravelTimesResponse { try await inner.travelTimes(request) }
     func plan(_ request: PlanRequest) async throws -> PlanResult { try await inner.plan(request) }
+    func legal(ifNoneMatch etag: String?) async throws -> LegalFetch { try await inner.legal(ifNoneMatch: etag) }
     func planPDF(units: UnitSystem, timeFormat: TimeFormat, locationLabel: String, planJSON: Data, fallbackDate: String) async throws -> PlanPDF {
         try await inner.planPDF(units: units, timeFormat: timeFormat, locationLabel: locationLabel, planJSON: planJSON, fallbackDate: fallbackDate)
     }

@@ -2,6 +2,8 @@ import { computed, ref } from 'vue'
 import type {
   ContextResponse, Coordinates, NamedLocation, PlanResponse, Radius, TravelMode, TravelTimeResult, Venue, VenueSearchResponse,
 } from '~/types/api'
+import { BUNDLED_LEGAL } from './legalBundle'
+import type { LegalContent, LegalLoader } from './legal'
 import { decodePolyline } from './polyline'
 import type { ApiClient } from './apiClient'
 import { describeError } from './apiClient'
@@ -22,6 +24,8 @@ export interface PlannerDeps {
   getPosition: () => Promise<Coordinates>
   now: () => Date
   prefs: { load: () => Partial<Prefs> | null; save: (prefs: Prefs) => void }
+  /** About / Legal text: cached copy first, revalidated in the background. */
+  legal?: LegalLoader
   /** Hands a finished file (the plan PDF) to the browser. */
   saveFile?: (blob: Blob, filename: string) => void
   /** Browser locale, for the first-run unit system. */
@@ -76,8 +80,9 @@ export interface VenueView {
 }
 
 /** Mobile sheet heights from the design README (px). */
-// Taller than the README (150 / 320 / 440): a control row (KM·MI, WALK·DRIVE, radius) and the pinned "Plan my day" footer.
-export const SHEET_HEIGHTS = { idle: 210, thinking: 170, results: 412, selected: 532, full: 640 } as const
+// Taller than the README (150 / 320 / 440): a control row (KM·MI, WALK·DRIVE, radius), the pinned
+// "Plan my day" footer, and — when idle — the About / Legal row.
+export const SHEET_HEIGHTS = { idle: 248, thinking: 170, results: 412, selected: 532, full: 640 } as const
 
 /** A day holds at most this many stops (API limit). */
 export const MAX_STOPS = 8
@@ -130,6 +135,11 @@ export function createPlanner(deps: PlannerDeps) {
 
   // — change-location dialog (only ever over an existing location; the first-run gate is `needsLoc`) —
   const locDialog = ref(false)
+
+  // — about / legal —
+  const legal = ref<LegalContent>(BUNDLED_LEGAL)
+  /** null = closed; otherwise the section to open on. */
+  const aboutSection = ref<'about' | 'legal' | null>(null)
 
   const radius = ref<Radius>({ ...DEFAULT_RADIUS })
   // The radar's centre. null = on the user; set once the user drags the search area elsewhere.
@@ -661,6 +671,14 @@ export function createPlanner(deps: PlannerDeps) {
     if (wasMoved) commitSearchArea()
   }
 
+  function openAbout(section: 'about' | 'legal' = 'about') {
+    aboutSection.value = section
+  }
+
+  function closeAbout() {
+    aboutSection.value = null
+  }
+
   /** Call once on mount: restore the radius preference, then try the device location quietly. */
   function init() {
     const prefs = deps.prefs.load()
@@ -676,19 +694,24 @@ export function createPlanner(deps: PlannerDeps) {
       // First run: the unit system follows the browser's region (not persisted until the user chooses).
       radius.value = convertRadiusTo(DEFAULT_RADIUS, unitFor(defaultUnits(locale)))
     }
+    // Render from whatever copy we already hold, then revalidate — never blocking first paint.
+    if (deps.legal) {
+      legal.value = deps.legal.cached().content
+      void deps.legal.refresh().then((loaded) => (legal.value = loaded.content))
+    }
     return useDevice({ silent: true })
   }
 
   return {
     // state
     loc, locSource, locating, locBusy, locText, prompt, thinking, result, selectedId, sheet, radius, context, notice,
-    timeOverride, searchCenter, locTyped, travelMode, travelTimes, pickedIds, plan, planning, exporting, locDialog, timeFormat, temperatureUnit,
+    timeOverride, searchCenter, locTyped, travelMode, travelTimes, pickedIds, plan, planning, exporting, locDialog, timeFormat, temperatureUnit, legal, aboutSection,
     // derived
     locNamed, placeName, units, center, areaMoved, localTime, timeOverridden, clock, nowMinutes, nowX, hasLoc, needsLoc, idle, hasResults, radiusMeters, venues,
     selected, hasSel, sheetHeight, steps, planSteps, pickedCount, canPickMore, canPlan, showingPlan, planStale, planPath,
     // actions
     init, useDevice, submitLocation, changeLocation, cancelLocationDialog, focusVenue, togglePick, planDay, closePlan, exportPlan, submitPrompt, reset, select, toggleSheet, setTime, useNow, tick,
-    setRadius, setUnits, setTimeFormat, setTemperatureUnit, setTravelMode, refreshTravelTimes, previewRadius, previewSearchCenter, commitSearchArea, recenterSearchArea, notify, dismissNotice,
+    setRadius, setUnits, setTimeFormat, setTemperatureUnit, setTravelMode, refreshTravelTimes, previewRadius, previewSearchCenter, commitSearchArea, recenterSearchArea, notify, dismissNotice, openAbout, closeAbout,
   }
 }
 

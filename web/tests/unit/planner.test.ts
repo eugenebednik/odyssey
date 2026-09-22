@@ -4,7 +4,10 @@ import { MAX_STOPS, SEARCH_AREA_DEBOUNCE_MS, SHEET_HEIGHTS, createPlanner, isCoo
 import type {
   LocationSearchResponse, PlanPdfRequest, PlanRequest, PlanResponse, ReverseLocationResponse, TravelTimesRequest, TravelTimesResponse, VenueSearchRequest, VenueSearchResponse,
 } from '~/types/api'
+import { BUNDLED_LEGAL } from '~/lib/legalBundle'
 import { LISBON, makeHours, makePlan, makeResponse, makeVenue } from '../fixtures'
+
+const LIVE_LEGAL = { ...BUNDLED_LEGAL, year: 2031, copyright: '© 2031 Fresh from the API.' }
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -50,6 +53,7 @@ function setup(options: { position?: 'ok' | 'denied'; saved?: Partial<Prefs> | n
     now: () => clock.now,
     prefs: { load: () => options.saved ?? null, save: (p) => void saved.push(p) },
     locale: () => options.locale,
+    legal: { cached: () => ({ content: BUNDLED_LEGAL, source: 'bundle' as const }), refresh: async () => ({ content: LIVE_LEGAL, source: 'network' as const }) },
     saveFile: (blob, filename) => void files.push({ blob, filename }),
   }
   return { planner: createPlanner(deps), api, deps, clock, saved, files }
@@ -1206,5 +1210,35 @@ describe('clock format and temperature unit', () => {
     expect(planner.localTime.value).toBe('2026-09-20T14:20') // state and the API stay 24-hour
     expect(api.searchVenues).not.toHaveBeenCalled()
     expect(api.travelTimes).not.toHaveBeenCalled()
+  })
+})
+
+describe('about / legal', () => {
+  it('shows the cached copy at once, then the revalidated one — never blocking the screen', async () => {
+    const { planner } = setup()
+    expect(planner.legal.value.copyright).toBe(BUNDLED_LEGAL.copyright)
+    const pending = planner.init()
+    expect(planner.legal.value.copyright).toBe(BUNDLED_LEGAL.copyright) // synchronous: the bundle
+    await pending
+    await flush()
+    expect(planner.legal.value.copyright).toBe('© 2031 Fresh from the API.')
+  })
+
+  it('opens on the section asked for and closes', () => {
+    const { planner } = setup()
+    expect(planner.aboutSection.value).toBeNull()
+    planner.openAbout('legal')
+    expect(planner.aboutSection.value).toBe('legal')
+    planner.openAbout()
+    expect(planner.aboutSection.value).toBe('about')
+    planner.closeAbout()
+    expect(planner.aboutSection.value).toBeNull()
+  })
+
+  it('works without a legal loader at all (the bundle stands in)', async () => {
+    const ctx = setup()
+    const planner = createPlanner({ ...ctx.deps, legal: undefined })
+    await planner.init()
+    expect(planner.legal.value).toEqual(BUNDLED_LEGAL)
   })
 })

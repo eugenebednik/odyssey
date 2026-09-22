@@ -196,7 +196,9 @@ public struct VenuePresentation: Sendable, Equatable, Identifiable {
 @MainActor
 @Observable
 public final class PlannerModel {
-    public static let sheetHeights = (idle: 150.0, thinking: 170.0, results: 320.0, selected: 440.0, full: 640.0)
+    /// Design 2b's heights. `idle` is the one deviation: the mockup's 150 predates the weather
+    /// chip and the About · Legal footer, which do not fit in it.
+    public static let sheetHeights = (idle: 210.0, thinking: 170.0, results: 320.0, selected: 440.0, full: 640.0)
     public static let quickPrompts: [(chip: String, prompt: String)] = [
         ("Bike", "I want to bike today"),
         ("Museums", "I want to go see museums today"),

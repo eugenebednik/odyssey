@@ -11,6 +11,8 @@ struct BottomSheet: View {
     /// True when the unit control did not fit in the top pill row.
     let showsUnits: Bool
     let onChangeRadius: () -> Void
+    let legal: LegalModel
+    let onOpenLegal: (LegalPanelSection) -> Void
     let onExportPlan: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -29,7 +31,7 @@ struct BottomSheet: View {
             Group {
                 switch model.phase {
                 case .idle:
-                    IdleSheetContent(model: model, showsUnits: showsUnits, onChangeRadius: onChangeRadius)
+                    IdleSheetContent(model: model, showsUnits: showsUnits, onChangeRadius: onChangeRadius, legal: legal, onOpenLegal: onOpenLegal)
                 case .thinking, .planning:
                     ThinkingSheetContent(steps: model.steps)
                 case .results:
@@ -87,6 +89,8 @@ private struct IdleSheetContent: View {
     let model: PlannerModel
     let showsUnits: Bool
     let onChangeRadius: () -> Void
+    let legal: LegalModel
+    let onOpenLegal: (LegalPanelSection) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -135,9 +139,13 @@ private struct IdleSheetContent: View {
                     .foregroundStyle(Theme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
+
+            Spacer(minLength: 6)
+
+            LegalFooter(copyright: legal.copyright, onOpen: onOpenLegal)
         }
         .padding(.horizontal, 20)
-        .padding(.bottom, 20)
+        .padding(.bottom, 14)
     }
 }
 

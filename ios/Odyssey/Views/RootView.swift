@@ -5,6 +5,7 @@ import SwiftUI
 /// machine (`PlannerModel`) drives every layer.
 struct RootView: View {
     @Bindable var model: PlannerModel
+    let legal: LegalModel
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -13,6 +14,7 @@ struct RootView: View {
     @State private var showRadius = false
     @State private var unitsInTopRow = true
     @State private var exportedPDF: ExportedFile?
+    @State private var legalSection: LegalPanelSection?
 
     var body: some View {
         GeometryReader { proxy in
@@ -79,6 +81,9 @@ struct RootView: View {
         .sheet(isPresented: $showTimeSetter) {
             TimeSetterView(model: model).glassSheet(height: 440)
         }
+        .sheet(item: $legalSection) { section in
+            LegalPanelView(model: legal, section: section).glassSheet(height: 560, detents: [.large])
+        }
         .sheet(item: $exportedPDF) { file in
             // Save to Files, print, AirDrop… — the system share sheet.
             ShareSheet(url: file.url).presentationDetents([.medium, .large])
@@ -111,6 +116,8 @@ struct RootView: View {
                     bottomSafeArea: safe.bottom,
                     showsUnits: !unitsInTopRow,
                     onChangeRadius: { showRadius = true },
+                    legal: legal,
+                    onOpenLegal: { legalSection = $0 },
                     onExportPlan: {
                         Task {
                             if let url = await model.exportPlanPDF() { exportedPDF = ExportedFile(url: url) }
@@ -179,9 +186,9 @@ private struct HeightKey: PreferenceKey {
 
 private extension View {
     /// System sheet dressed as a Nocturne glass panel.
-    func glassSheet(height: CGFloat) -> some View {
+    func glassSheet(height: CGFloat, detents: Set<PresentationDetent>? = nil) -> some View {
         self
-            .presentationDetents([.height(height)])
+            .presentationDetents(detents ?? [.height(height)])
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(Theme.Radius.sheet)
             .presentationBackground {

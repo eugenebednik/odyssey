@@ -58,7 +58,7 @@ struct PlannerModelTests {
         #expect(!model.isLocating)
         #expect(!model.isMapDimmed)
         #expect(model.locationError == nil)
-        #expect(model.sheetHeight == 150)
+        #expect(model.sheetHeight == 210)
         // The idle tiles are fed right away.
         #expect(api.contextCalls == ["2026-09-20T14:20"])
         #expect(model.context?.weather?.temperatureC == 22)
@@ -334,12 +334,14 @@ struct PlannerModelTests {
         model.toggleSheet()
 
         #expect(model.sheet == .half)
-        #expect(model.sheetHeight == 150)
+        #expect(model.sheetHeight == 210)
     }
 
     @Test func sheetHeightsMatchTheDesign() {
         let heights = PlannerModel.sheetHeights
-        #expect([heights.idle, heights.thinking, heights.results, heights.selected, heights.full] == [150, 170, 320, 440, 640])
+        // idle is 210 rather than the mockup's 150: it also carries the weather chip and the
+        // About · Legal footer now.
+        #expect([heights.idle, heights.thinking, heights.results, heights.selected, heights.full] == [210, 170, 320, 440, 640])
     }
 
     // MARK: Change location / new request
@@ -355,7 +357,7 @@ struct PlannerModelTests {
         #expect(model.result == nil)
         #expect(model.selectedVenueID == nil)
         #expect(model.location?.label == "Alfama · Lisbon")
-        #expect(model.sheetHeight == 150)
+        #expect(model.sheetHeight == 210)
     }
 
     @Test func aNewSearchClearsTheSelection() async {

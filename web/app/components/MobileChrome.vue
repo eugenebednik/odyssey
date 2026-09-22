@@ -77,6 +77,8 @@ const QUICK: { label: string; prompt: string }[] = [
       <p style="font-size: 13px; color: #9397ab; line-height: 1.5">
         Tell me what you feel like doing and I’ll show what’s open around you today. Not where you actually are (VPN)? Tap Change.
       </p>
+      <!-- Idle only: in the results and plan states the sheet belongs to the list. -->
+      <AboutRow :copyright="planner.legal.copyright" style="margin-top: 12px" @open="planner.openAbout" />
     </div>
 
     <AgentSteps v-if="planner.thinking" :steps="planner.steps" style="padding: 6px 20px 16px; gap: 9px" />
