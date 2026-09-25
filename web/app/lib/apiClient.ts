@@ -1,4 +1,5 @@
 import type {
+  Account,
   ApiErrorEnvelope,
   ContextResponse,
   Coordinates,
@@ -7,7 +8,12 @@ import type {
   PlanRequest,
   PlanResponse,
   ReverseLocationResponse,
+  SavedPlan,
+  SavedPlanPayload,
   SessionResponse,
+  SignInResponse,
+  Trip,
+  TripResponse,
   TravelTimesRequest,
   TravelTimesResponse,
   VenueSearchRequest,
@@ -82,12 +88,44 @@ export function filenameFromDisposition(header: string | null | undefined): stri
   return clean ? clean : null
 }
 
+/**
+ * Where the sign-in token is kept between visits. Anonymous sessions stay in memory — there is
+ * nothing worth persisting about them — but being signed out on every reload would make an
+ * account pointless, so that one token is written down.
+ */
+export interface TokenStore {
+  read(): string | null
+  write(token: string | null): void
+}
+
+/** localStorage, but it throws in a private window and returns null with site data cleared. */
+export function browserTokenStore(key = 'odyssey.auth'): TokenStore {
+  return {
+    read() {
+      try {
+        return globalThis.localStorage?.getItem(key) ?? null
+      } catch {
+        return null
+      }
+    },
+    write(token) {
+      try {
+        if (token === null) globalThis.localStorage?.removeItem(key)
+        else globalThis.localStorage?.setItem(key, token)
+      } catch {
+        // A viewer with storage blocked simply signs in again next time.
+      }
+    },
+  }
+}
+
 export interface ApiClientOptions {
   baseUrl: string
   fetch?: typeof fetch
   /** Refresh this long before the token's stated expiry. */
   expirySkewMs?: number
   now?: () => number
+  store?: TokenStore
 }
 
 /**
@@ -102,12 +140,99 @@ export class ApiClient {
   private token: string | null = null
   private tokenExpiresAt = 0
   private pendingSession: Promise<string> | null = null
+  private readonly store: TokenStore
+  /** Set while signed in; used in place of the anonymous session token. */
+  private accountToken: string | null = null
 
   constructor(options: ApiClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '')
     this.fetchImpl = options.fetch ?? ((...args) => globalThis.fetch(...args))
     this.skew = options.expirySkewMs ?? 30_000
     this.now = options.now ?? (() => Date.now())
+    this.store = options.store ?? browserTokenStore()
+    this.accountToken = this.store.read()
+  }
+
+  get isSignedIn(): boolean {
+    return this.accountToken !== null
+  }
+
+  // ---- accounts ----------------------------------------------------------------
+
+  async signIn(provider: 'apple' | 'google', idToken: string, name?: string): Promise<Account> {
+    // Deliberately not through withSession: this call is what mints the account token, and a
+    // 401 here means the identity was rejected, not that a session needs refreshing.
+    const session = await this.send<SignInResponse>(
+      '/v1/auth/sign-in',
+      { provider, idToken, ...(name ? { name } : {}) },
+      await this.ensureToken(),
+    )
+    this.accountToken = session.token
+    this.store.write(session.token)
+    return session.account
+  }
+
+  signOut(): void {
+    this.accountToken = null
+    this.store.write(null)
+  }
+
+  me(): Promise<{ account: Account }> {
+    return this.call('/v1/me', undefined, 'GET')
+  }
+
+  /** Erasure: the account, its trips, everyone's positions in them, and its saved plans. */
+  async deleteAccount(): Promise<void> {
+    await this.call('/v1/me', undefined, 'DELETE')
+    this.signOut()
+  }
+
+  // ---- group trips -------------------------------------------------------------
+
+  createTrip(name: string): Promise<TripResponse> {
+    return this.call('/v1/trips', { name })
+  }
+
+  myTrips(): Promise<{ trips: Trip[] }> {
+    return this.call('/v1/trips', undefined, 'GET')
+  }
+
+  joinTrip(code: string, displayName: string): Promise<TripResponse> {
+    return this.call(`/v1/trips/${encodeURIComponent(code)}/join`, { displayName })
+  }
+
+  trip(code: string, pass: string): Promise<{ trip: Trip }> {
+    return this.withPass(`/v1/trips/${encodeURIComponent(code)}`, undefined, pass, 'GET')
+  }
+
+  putPosition(code: string, pass: string, position: { lat: number, lng: number, accuracyM?: number }): Promise<{ trip: Trip }> {
+    return this.withPass(`/v1/trips/${encodeURIComponent(code)}/me/position`, position, pass, 'PUT')
+  }
+
+  stopSharing(code: string, pass: string): Promise<{ trip: Trip }> {
+    return this.withPass(`/v1/trips/${encodeURIComponent(code)}/me/position`, undefined, pass, 'DELETE')
+  }
+
+  leaveTrip(code: string, pass: string): Promise<{ left: boolean }> {
+    return this.withPass(`/v1/trips/${encodeURIComponent(code)}/me`, undefined, pass, 'DELETE')
+  }
+
+  endTrip(code: string, pass: string): Promise<{ ended: boolean }> {
+    return this.withPass(`/v1/trips/${encodeURIComponent(code)}`, undefined, pass, 'DELETE')
+  }
+
+  // ---- saved plans -------------------------------------------------------------
+
+  savePlan(title: string, plan: SavedPlanPayload): Promise<{ plan: SavedPlan }> {
+    return this.call('/v1/plans/saved', { title, plan })
+  }
+
+  savedPlans(): Promise<{ plans: SavedPlan[] }> {
+    return this.call('/v1/plans/saved', undefined, 'GET')
+  }
+
+  deleteSavedPlan(id: string): Promise<{ deleted: boolean }> {
+    return this.call(`/v1/plans/saved/${encodeURIComponent(id)}`, undefined, 'DELETE')
   }
 
   searchLocations(query: string): Promise<LocationSearchResponse> {
@@ -151,6 +276,9 @@ export class ApiClient {
       return await call(await this.ensureToken())
     } catch (err) {
       if (!(err instanceof ApiError) || !err.isAuth) throw err
+      // A dead account token cannot be refreshed — the person has to sign in again — so drop it
+      // and fall back to an anonymous session rather than retrying it forever.
+      if (this.accountToken) this.signOut()
       // token_expired / unauthenticated → one fresh session, one retry.
       this.token = null
       return call(await this.ensureToken())
@@ -158,6 +286,8 @@ export class ApiClient {
   }
 
   private ensureToken(): Promise<string> {
+    // Signed in: that token stands in for the session and lasts 30 days.
+    if (this.accountToken) return Promise.resolve(this.accountToken)
     if (this.token && this.now() < this.tokenExpiresAt - this.skew) return Promise.resolve(this.token)
     // Single-flight: concurrent calls share one session request.
     this.pendingSession ??= this.send<SessionResponse>('/v1/session', { client: 'web' }, null)
@@ -173,22 +303,47 @@ export class ApiClient {
     return this.pendingSession
   }
 
-  private async send<T>(path: string, body: unknown, token: string | null): Promise<T> {
-    return (await (await this.request(path, body, token, 'application/json')).json().catch(() => null)) as T
+  private async send<T>(
+    path: string,
+    body: unknown,
+    token: string | null,
+    method = 'POST',
+    extraHeaders: Record<string, string> = {},
+  ): Promise<T> {
+    const response = await this.request(path, body, token, 'application/json', method, extraHeaders)
+    return (await response.json().catch(() => null)) as T
+  }
+
+  private call<T>(path: string, body: unknown, method = 'POST', extraHeaders: Record<string, string> = {}): Promise<T> {
+    return this.withSession((token) => this.send<T>(path, body, token, method, extraHeaders))
+  }
+
+  /** Requests inside a group trip carry the trip pass alongside the session token. */
+  private withPass<T>(path: string, body: unknown, pass: string, method = 'POST'): Promise<T> {
+    return this.call<T>(path, body, method, { 'X-Trip-Token': pass })
   }
 
   /** Resolves with an OK response; every failure becomes an ApiError (errors are always JSON). */
-  private async request(path: string, body: unknown, token: string | null, accept: string): Promise<Response> {
+  private async request(
+    path: string,
+    body: unknown,
+    token: string | null,
+    accept: string,
+    method = 'POST',
+    extraHeaders: Record<string, string> = {},
+  ): Promise<Response> {
     let response: Response
     try {
       response = await this.fetchImpl(`${this.baseUrl}${path}`, {
-        method: 'POST',
+        method,
         headers: {
           'Content-Type': 'application/json',
           Accept: accept === 'application/json' ? accept : `${accept}, application/json`,
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...extraHeaders,
         },
-        body: JSON.stringify(body),
+        // GET must not carry one; anything with coordinates is a POST or PUT by contract.
+        ...(method === 'GET' || body === undefined ? {} : { body: JSON.stringify(body) }),
         credentials: 'omit',
         cache: 'no-store',
       })

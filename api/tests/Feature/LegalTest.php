@@ -35,11 +35,24 @@ it('states the privacy basics plainly', function () {
     $privacy = LegalContent::toArray()['privacy'];
     $all = implode(' ', $privacy['summary']).' '.implode(' ', array_column($privacy['sections'], 'body'));
 
-    expect(implode(' ', $privacy['summary']))->toContain('no accounts')->toContain('stores no personal data');
+    // Anonymous use is still the default, and the policy has to lead with that.
+    expect(implode(' ', $privacy['summary']))
+        ->toContain('without an account')
+        ->toContain('keep nothing at all');
+
+    // The promise the schema is built around: a position is overwritten, never appended to.
+    // If a movement history is ever added, this assertion is the thing that should stop it.
+    expect($all)->toContain('never where you have been')
+        ->toContain('no trail of your movements');
 
     // The headings the GDPR expects a policy to answer.
     expect(array_column($privacy['sections'], 'heading'))
-        ->toContain('What is collected, and why', 'Lawful basis', 'Who else sees it', 'How long anything is kept', 'Your rights');
+        ->toContain('Lawful basis', 'Who else sees it', 'How long anything is kept', 'Your rights');
+
+    // Group trips are the reason any of this is stored, so they are described, not implied.
+    expect($all)->toContain('30 days')
+        ->toContain('withdraw it by turning sharing off')
+        ->toContain('delete your account');
 
     // A policy with no contact route is not a policy: the address appears where rights are claimed.
     expect(LegalContent::toArray()['contactEmail'])->toBe('removed@example.com');
@@ -84,7 +97,10 @@ it('describes storage truthfully: no cookies, and what local storage holds', fun
         // Google is a third party and gets named rather than glossed over.
         ->toContain('Google');
 
-    expect(array_column($cookies['items'], 'name'))->toBe(['odyssey.prefs', 'odyssey.legal', 'Session token']);
+    // Every durable thing Odyssey puts on a device is listed here, including the two that
+    // arrived with accounts and group trips.
+    expect(array_column($cookies['items'], 'name'))
+        ->toBe(['odyssey.prefs', 'odyssey.legal', 'Session token', 'Sign-in token', 'Trip pass']);
 
     foreach ($cookies['items'] as $item) {
         expect($item['kind'])->not->toBeEmpty()->and($item['purpose'])->not->toBeEmpty()->and($item['retention'])->not->toBeEmpty();

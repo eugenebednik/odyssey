@@ -222,3 +222,67 @@ export interface ApiErrorEnvelope {
     details?: Record<string, string[]>
   }
 }
+
+// ---- Accounts and group trips ---------------------------------------------------
+// Signing in is needed only to host a trip or save a plan; everything else works signed out.
+
+export interface Account {
+  id: string
+  displayName: string
+  email: string | null
+  provider: 'apple' | 'google'
+}
+
+export interface SignInResponse {
+  token: string
+  tokenType: string
+  expiresAt: string
+  account: Account
+}
+
+/**
+ * Where one member is right now. Null whenever there is nothing worth drawing — not opted in,
+ * opted out, or gone quiet — because the map draws the same nothing for all three.
+ */
+export interface TripPosition {
+  lat: number
+  lng: number
+  accuracyM: number | null
+  at: string
+}
+
+export interface TripMember {
+  id: string
+  displayName: string
+  isHost: boolean
+  isYou: boolean
+  sharing: boolean
+  position: TripPosition | null
+}
+
+export interface Trip {
+  code: string
+  name: string
+  shareUrl: string
+  expiresAt: string
+  youAreHost: boolean
+  members: TripMember[]
+}
+
+/** Joining or creating hands back the pass that proves membership on later calls. */
+export interface TripResponse {
+  trip: Trip
+  tripToken: string
+}
+
+export interface SavedPlanPayload {
+  stops: { name: string, lat: number, lng: number }[]
+  [key: string]: unknown
+}
+
+export interface SavedPlan {
+  id: string
+  title: string
+  savedAt: string
+  plan: SavedPlanPayload
+}
