@@ -20,9 +20,34 @@ arch('controllers stay thin: no direct vendor or provider access')
     ->expect('App\Http\Controllers')
     ->not->toUse(['App\Integrations', 'App\Contracts', 'Illuminate\Support\Facades\Http']);
 
-arch('the app stores no user data: no database or models')
+/*
+ * Odyssey held no user data at all until group trips arrived. It now stores four things —
+ * accounts, trips, the latest position of each trip member, and plans someone asked us to keep.
+ * The rules below are what stops that list growing by accident.
+ */
+
+// Reaching the database from a new place should take a deliberate edit to this list, not a
+// stray `use` statement. Everything that may touch it is named here.
+arch('the database is reachable only from the models and the services that own them')
+    ->expect(['Illuminate\Support\Facades\DB', 'Illuminate\Database\Eloquent\Model'])
+    ->toOnlyBeUsedIn([
+        'App\Models',
+        'App\Services\AccountService',
+        'App\Services\TripService',
+        'App\Services\SavedPlanService',
+        'App\Console\Commands\PruneTrips',
+    ]);
+
+// Planning without signing in is still anonymous, and that is the part people get for free.
+// Nothing on the search or plan path may read or write a stored person.
+arch('anonymous planning never touches stored data')
+    ->expect(['App\Services\VenueSearchService', 'App\Services\DayPlanService', 'App\Domain'])
+    ->not->toUse('App\Models');
+
+// Sessions remain stateless signed tokens. No cookies, no server-side session store.
+arch('no cookies and no server-side session')
     ->expect('App')
-    ->not->toUse(['Illuminate\Support\Facades\DB', 'Illuminate\Database\Eloquent\Model', 'Illuminate\Support\Facades\Session', 'Illuminate\Support\Facades\Cookie']);
+    ->not->toUse(['Illuminate\Support\Facades\Session', 'Illuminate\Support\Facades\Cookie']);
 
 arch('only integrations talk to the outside world')
     ->expect('Illuminate\Http\Client')

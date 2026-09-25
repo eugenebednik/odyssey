@@ -17,4 +17,10 @@ php artisan package:discover --ansi >/dev/null
 php artisan config:cache >/dev/null
 php artisan route:cache >/dev/null
 
+# Group trips need a schema. Postgres is healthy before this container starts (compose waits on
+# its healthcheck), so a failure here is a real problem rather than a race.
+if [ -n "$DATABASE_URL" ] || [ -n "$DB_HOST" ]; then
+    php artisan migrate --force --no-interaction
+fi
+
 exec "$@"

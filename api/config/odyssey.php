@@ -12,8 +12,55 @@ return [
     'session' => [
         'secret' => env('ODYSSEY_SESSION_SECRET'),
         'ttl' => (int) env('ODYSSEY_SESSION_TTL', 3600),
+        // A signed-in session lasts far longer: being bounced to a sign-in screen every hour
+        // would be miserable, and the token carries no more authority than the account itself.
+        'account_ttl' => (int) env('ODYSSEY_ACCOUNT_SESSION_TTL', 30 * 24 * 3600),
         'issuer' => env('ODYSSEY_SESSION_ISSUER', 'odyssey-api'),
         'audience' => env('ODYSSEY_SESSION_AUDIENCE', 'odyssey-client'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Signing in
+    |--------------------------------------------------------------------------
+    | Apple and Google only. There is no password anywhere in Odyssey, so there
+    | is no password for us to leak and no reset mail for us to send.
+    |
+    | The client ids are the audiences we accept in an identity token: a genuine
+    | token minted for somebody else's app is still not ours to trust. Apple
+    | needs the iOS bundle id and the web Services ID; Google needs each OAuth
+    | client. Comma-separated. Empty means that provider is switched off.
+    */
+    'identity' => [
+        'apple' => [
+            'client_ids' => array_values(array_filter(array_map('trim', explode(',', (string) env('APPLE_CLIENT_IDS', ''))))),
+            'issuers' => ['https://appleid.apple.com'],
+            'jwks_url' => 'https://appleid.apple.com/auth/keys',
+        ],
+        'google' => [
+            'client_ids' => array_values(array_filter(array_map('trim', explode(',', (string) env('GOOGLE_OAUTH_CLIENT_IDS', ''))))),
+            'issuers' => ['https://accounts.google.com', 'accounts.google.com'],
+            'jwks_url' => 'https://www.googleapis.com/oauth2/v3/certs',
+        ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Group trips
+    |--------------------------------------------------------------------------
+    | A trip is reachable by anyone holding its link, so it expires on its own:
+    | trips:prune deletes anything past `lifetime_days` and the members cascade
+    | with it. `web_url` is the origin a share link points at.
+    |
+    | `position_max_age` is how long a member's pin is still worth showing. A
+    | phone that stopped pinging is a phone whose owner has closed the app or
+    | lost signal, and a stale pin on a map is worse than no pin.
+    */
+    'trips' => [
+        'lifetime_days' => (int) env('ODYSSEY_TRIP_LIFETIME_DAYS', 30),
+        'web_url' => rtrim((string) env('ODYSSEY_WEB_URL', 'http://localhost:3000'), '/'),
+        'max_members' => (int) env('ODYSSEY_TRIP_MAX_MEMBERS', 25),
+        'position_max_age_seconds' => (int) env('ODYSSEY_TRIP_POSITION_MAX_AGE', 300),
     ],
 
     /*
@@ -25,6 +72,9 @@ return [
         'global' => (int) env('ODYSSEY_RATE_LIMIT_GLOBAL', 120),
         'search' => (int) env('ODYSSEY_RATE_LIMIT_SEARCH', 12),
         'session' => (int) env('ODYSSEY_RATE_LIMIT_SESSION', 10),
+        // Position pings are frequent by design; the client sends one every few seconds while
+        // a trip is open, so this limit is about stopping abuse, not pacing normal use.
+        'ping' => (int) env('ODYSSEY_RATE_LIMIT_PING', 60),
     ],
 
     // Comma-separated proxy IPs/CIDRs whose X-Forwarded-* headers are trusted ("*" = all).

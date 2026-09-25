@@ -13,6 +13,32 @@ function bearer(): array
     return ['Authorization' => "Bearer $token"];
 }
 
+/** Signs in with the mock identity verifier and returns headers for that account. */
+function signedIn(string $subject = 'roman', string $name = 'Roman'): array
+{
+    $token = test()->postJson('/v1/auth/sign-in', [
+        'provider' => 'apple',
+        'idToken' => "mock:$subject:$subject@example.com:$name",
+    ], bearer())->assertCreated()->json('token');
+
+    return ['Authorization' => "Bearer $token"];
+}
+
+/** The host, their trip, and the pass that proves they are in it. */
+function hostedTrip(string $name = 'Lisbon weekend'): array
+{
+    $host = signedIn();
+    $created = test()->postJson('/v1/trips', ['name' => $name], $host)->assertCreated();
+
+    return [$host, $created->json('trip'), $created->json('tripToken')];
+}
+
+/** A trip pass rides alongside a session token; it does not replace one. */
+function pass(array $headers, string $tripToken): array
+{
+    return ($headers ?: bearer()) + ['X-Trip-Token' => $tripToken];
+}
+
 /** A valid venue search body; override any part of it. */
 function searchBody(array $overrides = []): array
 {

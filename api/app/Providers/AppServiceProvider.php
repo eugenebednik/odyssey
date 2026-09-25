@@ -6,6 +6,7 @@ use Anthropic\Client as AnthropicClient;
 use App\Contracts\ContextProvider;
 use App\Contracts\DayPlanner;
 use App\Contracts\GeocodingProvider;
+use App\Contracts\IdentityVerifier;
 use App\Contracts\LlmProvider;
 use App\Contracts\PlacesProvider;
 use App\Contracts\RoutePlanner;
@@ -17,18 +18,22 @@ use App\Integrations\Google\GoogleGeocoder;
 use App\Integrations\Google\GooglePlaces;
 use App\Integrations\Google\GoogleRoutes;
 use App\Integrations\Google\GoogleWeather;
+use App\Integrations\Identity\OidcVerifier;
 use App\Integrations\Mock\EstimatedTravel;
 use App\Integrations\Mock\HeuristicLlm;
 use App\Integrations\Mock\MockContext;
 use App\Integrations\Mock\MockGeocoder;
+use App\Integrations\Mock\MockIdentity;
 use App\Integrations\Mock\MockPlaces;
 use App\Integrations\OpenAi\OpenAiLlm;
+use App\Services\AccountService;
 use App\Services\ContextService;
 use App\Services\DayPlanService;
 use App\Services\LocationService;
 use App\Services\ResponseCache;
 use App\Services\TokenService;
 use App\Services\TravelTimeService;
+use App\Services\TripService;
 use App\Services\VenueSearchService;
 use GuzzleHttp\Client as GuzzleClient;
 use Illuminate\Cache\RateLimiting\Limit;
@@ -49,8 +54,14 @@ class AppServiceProvider extends ServiceProvider
             $config = config('odyssey.session');
             $secret = (string) ($config['secret'] ?: hash_hmac('sha256', 'odyssey-session-tokens', (string) config('app.key')));
 
-            return new TokenService($secret, $config['ttl'], $config['issuer'], $config['audience']);
+            return new TokenService($secret, $config['ttl'], $config['issuer'], $config['audience'], $config['account_ttl']);
         });
+
+        $this->app->singleton(TripService::class, fn () => new TripService(config('odyssey.trips')));
+
+        $this->app->singleton(AccountService::class, fn (Application $app) => new AccountService(
+            $this->identityVerifiers($app),
+        ));
 
         $this->app->singleton(ResponseCache::class, fn (Application $app) => new ResponseCache(
             $app->make(CacheFactory::class), config('odyssey.cache'),
@@ -141,6 +152,7 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('global', $byIp('global'));
         RateLimiter::for('search', $byIp('search'));
         RateLimiter::for('session', $byIp('session'));
+        RateLimiter::for('ping', $byIp('ping'));
     }
 
     private function llm(Application $app): LlmProvider
@@ -203,6 +215,40 @@ class AppServiceProvider extends ServiceProvider
      * Should the real integration be used? Production never silently falls back
      * to fake data: a missing key there is a deployment error.
      */
+    /**
+     * One verifier per configured provider. A provider with no client ids is simply absent, so
+     * the clients can ask what sign-in options exist rather than offering a button that fails.
+     *
+     * @return array<string, IdentityVerifier>
+     */
+    private function identityVerifiers(Application $app): array
+    {
+        $verifiers = [];
+
+        foreach (['apple', 'google'] as $provider) {
+            $settings = config("odyssey.identity.$provider");
+            $clientIds = $settings['client_ids'] ?? [];
+
+            if (! $this->live("identity.$provider", $clientIds === [] ? null : 'configured')) {
+                $verifiers[$provider] = new MockIdentity($provider);
+
+                continue;
+            }
+
+            $verifiers[$provider] = new OidcVerifier(
+                $app->make(Http::class),
+                $app->make(CacheFactory::class)->store(),
+                $provider,
+                $settings['issuers'],
+                $clientIds,
+                $settings['jwks_url'],
+                (int) config('odyssey.google.timeout', 6),
+            );
+        }
+
+        return $verifiers;
+    }
+
     private function live(string $service, ?string $key): bool
     {
         $mode = config('odyssey.provider_mode', 'auto');
