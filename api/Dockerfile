@@ -7,8 +7,13 @@
 
 # ---- PHP base ------------------------------------------------------------------
 FROM php:8.4-fpm-alpine AS base
-RUN apk add --no-cache fcgi \
-    && docker-php-ext-install opcache
+# libpq is the Postgres client library; its headers are only needed to build pdo_pgsql, so they
+# are removed again rather than shipped. Without this extension the app has PDO but no way to
+# reach Postgres, and every group-trip request fails at the connection.
+RUN apk add --no-cache fcgi libpq \
+    && apk add --no-cache --virtual .build-deps postgresql-dev \
+    && docker-php-ext-install opcache pdo_pgsql \
+    && apk del .build-deps
 WORKDIR /app
 
 # ---- Production dependencies -----------------------------------------------------
