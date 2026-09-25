@@ -1,13 +1,19 @@
 <?php
 
+use App\Http\Controllers\AuthController;
 use App\Http\Controllers\ContextController;
 use App\Http\Controllers\DayPlanController;
 use App\Http\Controllers\LegalController;
 use App\Http\Controllers\LocationController;
+use App\Http\Controllers\SavedPlanController;
 use App\Http\Controllers\SessionController;
 use App\Http\Controllers\TravelTimesController;
+use App\Http\Controllers\TripController;
+use App\Http\Controllers\TripMemberController;
 use App\Http\Controllers\VenueSearchController;
 use App\Http\Middleware\AuthenticateSession;
+use App\Http\Middleware\RequireAccount;
+use App\Http\Middleware\ResolveTripMember;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/healthz', fn () => response()->json(['status' => 'ok']));
@@ -24,5 +30,30 @@ Route::prefix('v1')->middleware('throttle:global')->group(function (): void {
         Route::post('/plans', [DayPlanController::class, 'store'])->middleware('throttle:search');
         Route::post('/plans/pdf', [DayPlanController::class, 'pdf']);
         Route::post('/venues/search', VenueSearchController::class)->middleware('throttle:search');
+
+        // Signing in. Everything above this line works without an account and stores nothing.
+        Route::post('/auth/sign-in', [AuthController::class, 'store'])->middleware('throttle:session');
+
+        Route::middleware(RequireAccount::class)->group(function (): void {
+            Route::get('/me', [AuthController::class, 'show']);
+            Route::delete('/me', [AuthController::class, 'destroy']);
+            Route::post('/trips', [TripController::class, 'store']);
+            Route::get('/trips', [TripController::class, 'index']);
+            Route::post('/plans/saved', [SavedPlanController::class, 'store']);
+            Route::get('/plans/saved', [SavedPlanController::class, 'index']);
+            Route::delete('/plans/saved/{plan}', [SavedPlanController::class, 'destroy']);
+        });
+
+        // Joining needs the link, not an account. The trip pass returned here is what proves
+        // membership on the routes below.
+        Route::post('/trips/{code}/join', [TripMemberController::class, 'join']);
+
+        Route::middleware(ResolveTripMember::class)->group(function (): void {
+            Route::get('/trips/{code}', [TripController::class, 'show']);
+            Route::delete('/trips/{code}', [TripController::class, 'destroy']);
+            Route::put('/trips/{code}/me/position', [TripMemberController::class, 'position'])->middleware('throttle:ping');
+            Route::delete('/trips/{code}/me/position', [TripMemberController::class, 'stopSharing']);
+            Route::delete('/trips/{code}/me', [TripMemberController::class, 'leave']);
+        });
     });
 });

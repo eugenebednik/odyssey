@@ -1,0 +1,254 @@
+<?php
+
+use App\Models\SavedPlan;
+use App\Models\Trip;
+use App\Models\TripMember;
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+
+uses(RefreshDatabase::class);
+
+describe('hosting', function () {
+    it('needs an account, not just a session', function () {
+        test()->postJson('/v1/trips', ['name' => 'Lisbon'], bearer())
+            ->assertStatus(401)
+            ->assertJsonPath('error.code', 'sign_in_required');
+    });
+
+    it('hands back a share link and a code that is safe to read aloud', function () {
+        [, $trip] = hostedTrip();
+
+        expect($trip['code'])->toMatch('/^[23456789ABCDEFGHJKMNPQRSTVWXYZ]{8}$/')
+            ->and($trip['shareUrl'])->toEndWith('/t/'.$trip['code'])
+            ->and($trip['youAreHost'])->toBeTrue()
+            // The host is in the list but not on the map: hosting is not consent to be tracked.
+            ->and($trip['members'])->toHaveCount(1)
+            ->and($trip['members'][0]['sharing'])->toBeFalse()
+            ->and($trip['members'][0]['position'])->toBeNull();
+    });
+
+    it('expires thirty days out, and the link dies with it', function () {
+        [$host, $trip, $tripToken] = hostedTrip();
+
+        expect(now()->diffInDays(Trip::first()->expires_at))->toEqualWithDelta(30, 1);
+
+        test()->travel(31)->days();
+
+        // A fresh session, because the old one expired along the way. The trip is gone on its
+        // own account, not because the caller's token lapsed.
+        expect($host)->toBeArray();
+        test()->getJson('/v1/trips/'.$trip['code'], pass([], $tripToken))
+            ->assertStatus(404)
+            ->assertJsonPath('error.code', 'trip_not_found');
+    });
+
+    it('lets only the host end the trip', function () {
+        [, $trip, $hostToken] = hostedTrip();
+        $guest = bearer();
+        $guestToken = test()->postJson('/v1/trips/'.$trip['code'].'/join', ['displayName' => 'Eugene'], $guest)
+            ->json('tripToken');
+
+        test()->deleteJson('/v1/trips/'.$trip['code'], [], pass($guest, $guestToken))
+            ->assertStatus(403)
+            ->assertJsonPath('error.code', 'not_the_host');
+
+        test()->deleteJson('/v1/trips/'.$trip['code'], [], pass([], $hostToken))->assertOk();
+
+        expect(Trip::count())->toBe(0)->and(TripMember::count())->toBe(0);
+    });
+});
+
+describe('joining', function () {
+    it('works from the link alone, with no account', function () {
+        [, $trip] = hostedTrip();
+
+        $joined = test()->postJson('/v1/trips/'.$trip['code'].'/join', ['displayName' => 'Eugene'], bearer())
+            ->assertCreated();
+
+        expect($joined->json('trip.members'))->toHaveCount(2)
+            ->and($joined->json('tripToken'))->toBeString()
+            // Joining is not sharing. Two separate decisions, in that order.
+            ->and($joined->json('trip.members.1.sharing'))->toBeFalse()
+            ->and($joined->json('trip.members.1.position'))->toBeNull();
+    });
+
+    it('accepts a code the way a person retypes it', function () {
+        [, $trip] = hostedTrip();
+        $typed = strtolower(implode('-', str_split($trip['code'], 4)));
+
+        test()->postJson('/v1/trips/'.$typed.'/join', ['displayName' => 'Eugene'], bearer())->assertCreated();
+    });
+
+    it('does not make a second pin out of someone who signs in and rejoins', function () {
+        [, $trip] = hostedTrip();
+        $guest = signedIn('eugene', 'Eugene');
+
+        test()->postJson('/v1/trips/'.$trip['code'].'/join', ['displayName' => 'Eugene'], $guest)->assertCreated();
+        $again = test()->postJson('/v1/trips/'.$trip['code'].'/join', ['displayName' => 'Eugene'], $guest)->assertCreated();
+
+        expect($again->json('trip.members'))->toHaveCount(2);
+    });
+
+    it('turns an unknown or expired code away without confirming it ever existed', function () {
+        test()->postJson('/v1/trips/ZZZZZZZZ/join', ['displayName' => 'Eugene'], bearer())
+            ->assertStatus(404)
+            ->assertJsonPath('error.code', 'trip_not_found');
+    });
+});
+
+describe('positions', function () {
+    it('shows a pin to the rest of the trip once someone opts in', function () {
+        [$host, $trip, $hostToken] = hostedTrip();
+        $guest = bearer();
+        $guestToken = test()->postJson('/v1/trips/'.$trip['code'].'/join', ['displayName' => 'Eugene'], $guest)
+            ->json('tripToken');
+
+        test()->putJson('/v1/trips/'.$trip['code'].'/me/position', [
+            'lat' => 38.7118, 'lng' => -9.13, 'accuracyM' => 12,
+        ], pass($guest, $guestToken))->assertOk();
+
+        $seen = test()->getJson('/v1/trips/'.$trip['code'], pass($host, $hostToken))->assertOk();
+        $eugene = collect($seen->json('trip.members'))->firstWhere('displayName', 'Eugene');
+
+        expect($eugene['sharing'])->toBeTrue()
+            ->and($eugene['position']['lat'])->toBe(38.7118)
+            ->and($eugene['position']['lng'])->toBe(-9.13)
+            ->and($eugene['position']['accuracyM'])->toBe(12);
+    });
+
+    it('keeps one position per person however many times they ping', function () {
+        [, $trip, $hostToken] = hostedTrip();
+
+        foreach ([[38.71, -9.13], [38.72, -9.14], [38.73, -9.15]] as [$lat, $lng]) {
+            test()->putJson('/v1/trips/'.$trip['code'].'/me/position', ['lat' => $lat, 'lng' => $lng], pass([], $hostToken))
+                ->assertOk();
+        }
+
+        // Three pings, one row, one position — the first two are not anywhere.
+        expect(TripMember::count())->toBe(1)
+            ->and(TripMember::first()->latitude)->toBe(38.73);
+    });
+
+    it('erases the position when someone withdraws, and keeps them in the trip', function () {
+        [, $trip, $hostToken] = hostedTrip();
+        test()->putJson('/v1/trips/'.$trip['code'].'/me/position', ['lat' => 38.71, 'lng' => -9.13], pass([], $hostToken));
+
+        $after = test()->deleteJson('/v1/trips/'.$trip['code'].'/me/position', [], pass([], $hostToken))->assertOk();
+
+        expect($after->json('trip.members.0.sharing'))->toBeFalse()
+            ->and($after->json('trip.members.0.position'))->toBeNull()
+            ->and($after->json('trip.members'))->toHaveCount(1)
+            ->and(TripMember::first()->latitude)->toBeNull();
+    });
+
+    it('stops showing a pin once the phone has gone quiet', function () {
+        [, $trip, $hostToken] = hostedTrip();
+        test()->putJson('/v1/trips/'.$trip['code'].'/me/position', ['lat' => 38.71, 'lng' => -9.13], pass([], $hostToken));
+
+        // A pin left where someone used to be sends the group to the wrong place.
+        test()->travel(config('odyssey.trips.position_max_age_seconds') + 60)->seconds();
+
+        $seen = test()->getJson('/v1/trips/'.$trip['code'], pass([], $hostToken))->assertOk();
+        expect($seen->json('trip.members.0.position'))->toBeNull();
+    });
+
+    it('takes the position with the person when they leave', function () {
+        [$host, $trip, $hostToken] = hostedTrip();
+        $guest = bearer();
+        $guestToken = test()->postJson('/v1/trips/'.$trip['code'].'/join', ['displayName' => 'Eugene'], $guest)->json('tripToken');
+        test()->putJson('/v1/trips/'.$trip['code'].'/me/position', ['lat' => 38.71, 'lng' => -9.13], pass($guest, $guestToken));
+
+        test()->deleteJson('/v1/trips/'.$trip['code'].'/me', [], pass($guest, $guestToken))->assertOk();
+
+        $seen = test()->getJson('/v1/trips/'.$trip['code'], pass($host, $hostToken))->assertOk();
+        expect($seen->json('trip.members'))->toHaveCount(1)
+            ->and(TripMember::where('display_name', 'Eugene')->exists())->toBeFalse();
+    });
+
+    it('rejects coordinates that are not coordinates', function () {
+        [, $trip, $hostToken] = hostedTrip();
+
+        test()->putJson('/v1/trips/'.$trip['code'].'/me/position', ['lat' => 91, 'lng' => -9.13], pass([], $hostToken))
+            ->assertStatus(422);
+    });
+});
+
+describe('trip passes', function () {
+    it('will not open a trip without one', function () {
+        [$host, $trip] = hostedTrip();
+
+        test()->getJson('/v1/trips/'.$trip['code'], $host)
+            ->assertStatus(401)
+            ->assertJsonPath('error.code', 'not_a_member');
+    });
+
+    it('will not carry a pass from one trip to another', function () {
+        [$host, $first, $firstToken] = hostedTrip('Lisbon');
+        $second = test()->postJson('/v1/trips', ['name' => 'Porto'], signedIn('other', 'Other'))->json('trip');
+
+        test()->getJson('/v1/trips/'.$second['code'], pass($host, $firstToken))
+            ->assertStatus(401)
+            ->assertJsonPath('error.code', 'not_a_member');
+
+        expect($first['code'])->not->toBe($second['code']);
+    });
+
+    // Both token kinds are signed with the same secret, so only the `typ` claim tells them
+    // apart. Without it either would be accepted in the other's place.
+    it('is not a session token, and a session token is not a pass', function () {
+        [, $trip, $tripToken] = hostedTrip();
+
+        test()->getJson('/v1/trips/'.$trip['code'], ['Authorization' => "Bearer $tripToken", 'X-Trip-Token' => $tripToken])
+            ->assertStatus(401)
+            ->assertJsonPath('error.code', 'unauthenticated');
+
+        $session = test()->postJson('/v1/session', ['client' => 'web'])->json('token');
+        test()->getJson('/v1/trips/'.$trip['code'], ['Authorization' => "Bearer $session", 'X-Trip-Token' => $session])
+            ->assertStatus(401)
+            ->assertJsonPath('error.code', 'not_a_member');
+    });
+});
+
+describe('accounts', function () {
+    it('recognises the same person on their next sign-in rather than making a second account', function () {
+        signedIn('roman', 'Roman');
+        signedIn('roman', 'Roman');
+
+        expect(User::count())->toBe(1);
+    });
+
+    it('stores no password, because there is never one to store', function () {
+        signedIn();
+
+        expect(Schema::hasColumn('users', 'password'))->toBeFalse()
+            ->and(User::first()->email)->toBe('roman@example.com');
+    });
+
+    it('erases everything the account touched when it is deleted', function () {
+        [$host, $trip] = hostedTrip();
+        test()->postJson('/v1/trips/'.$trip['code'].'/join', ['displayName' => 'Eugene'], bearer());
+        SavedPlan::create(['user_id' => User::first()->id, 'title' => 'Saturday', 'payload' => []]);
+
+        test()->deleteJson('/v1/me', [], $host)->assertOk();
+
+        expect(User::count())->toBe(0)
+            ->and(Trip::count())->toBe(0)
+            ->and(TripMember::count())->toBe(0)
+            ->and(SavedPlan::count())->toBe(0);
+    });
+
+    it('refuses a token whose account has since been deleted', function () {
+        $host = signedIn();
+        test()->deleteJson('/v1/me', [], $host)->assertOk();
+
+        test()->getJson('/v1/me', $host)
+            ->assertStatus(401)
+            ->assertJsonPath('error.code', 'sign_in_required');
+    });
+
+    it('turns away a handmade identity token', function () {
+        test()->postJson('/v1/auth/sign-in', ['provider' => 'apple', 'idToken' => 'not-a-real-token'], bearer())
+            ->assertStatus(401)
+            ->assertJsonPath('error.code', 'identity_rejected');
+    });
+});

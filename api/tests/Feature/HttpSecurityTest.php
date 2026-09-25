@@ -148,16 +148,30 @@ it('exposes no routes beyond the contract', function () {
     $routes = collect(Route::getRoutes())->map(fn ($route) => implode('|', $route->methods()).' '.$route->uri())->sort()->values()->all();
 
     expect($routes)->toBe([
+        'DELETE v1/me',
+        'DELETE v1/plans/saved/{plan}',
+        'DELETE v1/trips/{code}',
+        'DELETE v1/trips/{code}/me',
+        'DELETE v1/trips/{code}/me/position',
         'GET|HEAD healthz',
         'GET|HEAD v1/legal',
+        'GET|HEAD v1/me',
+        'GET|HEAD v1/plans/saved',
+        'GET|HEAD v1/trips',
+        'GET|HEAD v1/trips/{code}',
+        'POST v1/auth/sign-in',
         'POST v1/context',
         'POST v1/locations/reverse',
         'POST v1/locations/search',
         'POST v1/plans',
         'POST v1/plans/pdf',
+        'POST v1/plans/saved',
         'POST v1/session',
         'POST v1/travel-times',
+        'POST v1/trips',
+        'POST v1/trips/{code}/join',
         'POST v1/venues/search',
+        'PUT v1/trips/{code}/me/position',
     ]);
 });
 

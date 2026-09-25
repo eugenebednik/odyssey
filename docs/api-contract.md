@@ -8,7 +8,11 @@ SwiftUI iPhone app (`ios/`). Change this file first, then the three implementati
 - Every `/v1/*` endpoint except `POST /v1/session` and `GET /v1/legal` requires
   `Authorization: Bearer <token>`.
 - Anything carrying coordinates is a `POST` so locations never end up in URLs / access logs.
-- Responses are `Cache-Control: no-store`. The API stores no user data.
+- Responses are `Cache-Control: no-store`.
+- Planning is anonymous and stores nothing. Signing in is needed only to **host a group trip**
+  or **save a plan**; those, and the members' latest positions inside a trip, are the only
+  things the API keeps. A member's position is overwritten on every ping — there is no
+  movement history, by design.
 - Distances are always metres; clients format km / mi.
 - Clock times are always 24-hour `HH:mm` strings; clients format them to the user's 12h/24h
   preference (and re-derive `statusText` locally, as they already do for the time setter).
@@ -27,6 +31,12 @@ SwiftUI iPhone app (`ios/`). Change this file first, then the three implementati
 | 400 | `bad_request` | malformed JSON |
 | 401 | `unauthenticated` | missing / invalid token |
 | 401 | `token_expired` | expired token — call `POST /v1/session` again and retry once |
+| 401 | `sign_in_required` | the endpoint needs an account, not just a session |
+| 401 | `identity_rejected` | the Apple/Google identity token did not verify |
+| 401 | `not_a_member` | missing, expired or wrong-trip `X-Trip-Token` |
+| 403 | `not_the_host` | only the trip's host may do that |
+| 404 | `trip_not_found` | unknown **or expired** trip code (deliberately the same answer) |
+| 409 | `trip_full` | the trip is at its member limit |
 | 404 | `not_found` | unknown route, or location search with no match (`location_not_found`) |
 | 413 | `payload_too_large` | body over 16 KB |
 | 422 | `validation_failed` | `details` maps field → messages |
@@ -255,6 +265,101 @@ Request: `{ "units": "metric" | "imperial", "timeFormat": "24h" | "12h", "locati
 Each stop is printed with its address and an "Open in Google Maps" link (built server-side from
 the stop's coordinates and place id). Unknown fields are ignored; everything rendered is
 validated and escaped. Errors are JSON as usual.
+
+## Accounts
+
+Sign-in is Apple and Google only; there is no password anywhere in Odyssey. The client obtains
+an identity token from the provider and posts it here. We verify its signature against the
+provider's published keys before believing any of it — an unverified token would let anyone
+name any subject and become that account.
+
+### `POST /v1/auth/sign-in`
+Request: `{ "provider": "apple" | "google", "idToken": "eyJ…", "name": "Roman" }`
+
+`name` is optional and used only when the token carries none — Apple sends a name to the client
+on the first authorisation and never again.
+
+Response `201`:
+```json
+{ "token": "eyJ…", "tokenType": "Bearer", "expiresAt": "2026-10-25T15:20:00Z",
+  "account": { "id": "…", "displayName": "Roman", "email": "…", "provider": "apple" } }
+```
+
+The returned token is an ordinary session token that additionally carries the account, and it
+lasts 30 days rather than an hour.
+
+### `GET /v1/me` → `{ "account": { … } }`
+
+### `DELETE /v1/me`
+Erasure. The account, the trips it hosts, every member row in them and every saved plan are
+deleted. `200 { "deleted": true }`.
+
+## Group trips
+
+A trip is a short code anyone can open. Holding the link is the only thing that grants access,
+so a code is 8 characters from a 30-letter alphabet with the look-alike pairs (0/O, 1/I/L)
+removed entirely. A trip expires 30 days after it is created; an expired code answers exactly
+like an unknown one, so a stranger cannot learn that a code was ever real.
+
+Membership is proved by a **trip pass** — a separate token returned when you join, sent as
+`X-Trip-Token` alongside the usual session bearer. It is kept apart from the session so that
+reloading, or signing in halfway through, does not turn one person into a second pin.
+
+### `POST /v1/trips` — needs an account
+Request: `{ "name": "Lisbon weekend" }`
+
+Response `201`:
+```json
+{ "trip": { "code": "K7M2PQ4T", "name": "Lisbon weekend",
+            "shareUrl": "https://odyssey-web.fly.dev/t/K7M2PQ4T",
+            "expiresAt": "2026-10-25T15:20:00Z", "youAreHost": true,
+            "members": [ { "id": "…", "displayName": "Roman", "isHost": true, "isYou": true,
+                           "sharing": false, "position": null } ] },
+  "tripToken": "eyJ…" }
+```
+
+### `GET /v1/trips` — needs an account
+The trips this account hosts that have not expired: `{ "trips": [ … ] }`.
+
+### `POST /v1/trips/{code}/join` — no account needed
+Request: `{ "displayName": "Eugene" }` → `201 { "trip": { … }, "tripToken": "eyJ…" }`
+
+Joining puts a name in the list. It shares nothing: `sharing` is `false` and `position` is
+`null` until the person opts in, which is a separate act.
+
+The code is matched case-insensitively and ignores spaces and dashes, so a code read down the
+phone and retyped works.
+
+### `GET /v1/trips/{code}` — needs `X-Trip-Token`
+The trip as you should see it. Each member carries `position: null` unless they are sharing
+**and** have pinged recently; a pin older than `ODYSSEY_TRIP_POSITION_MAX_AGE` (default 5
+minutes) is dropped, because a pin left where someone used to be sends the group to the wrong
+place.
+
+### `PUT /v1/trips/{code}/me/position` — needs `X-Trip-Token`
+Request: `{ "lat": 38.7118, "lng": -9.13, "accuracyM": 12 }`
+
+Overwrites the one position held for you and returns the whole trip. There is no second row:
+the previous value is gone, not archived.
+
+### `DELETE /v1/trips/{code}/me/position` — needs `X-Trip-Token`
+Withdraw. The coordinates are erased rather than hidden; you stay in the trip by name.
+
+### `DELETE /v1/trips/{code}/me` — needs `X-Trip-Token`
+Leave the trip entirely. Your row and your last position go.
+
+### `DELETE /v1/trips/{code}` — host only
+Ends the trip early, deleting every member and position with it.
+
+## Saved plans
+
+### `POST /v1/plans/saved` — needs an account
+Request: `{ "title": "Saturday in Alfama", "plan": { "stops": [ { "name": "…", "lat": 0, "lng": 0 } ] } }`
+→ `201 { "plan": { "id": "…", "title": "…", "savedAt": "…", "plan": { … } } }`
+
+### `GET /v1/plans/saved` → `{ "plans": [ … ] }`
+### `DELETE /v1/plans/saved/{id}` → `{ "deleted": true }`
+A plan belonging to another account answers `404`, not `403`.
 
 ## Rate limits (per IP)
 `POST /v1/session` 10/min · `POST /v1/venues/search` 12/min · everything else 120/min.

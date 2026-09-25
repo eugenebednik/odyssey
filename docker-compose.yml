@@ -17,6 +17,23 @@ services:
       retries: 10
     restart: unless-stopped
 
+  postgres:
+    image: postgres:17-alpine
+    # Group trips and accounts live here. Unlike redis this one does persist: losing it would
+    # lose people's trips, not just a cache.
+    environment:
+      POSTGRES_DB: odyssey
+      POSTGRES_USER: odyssey
+      POSTGRES_PASSWORD: odyssey
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U odyssey -d odyssey"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
   api:
     build:
       context: ./api
@@ -32,6 +49,19 @@ services:
 
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+
+      DB_CONNECTION: pgsql
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_DATABASE: odyssey
+      DB_USERNAME: odyssey
+      DB_PASSWORD: odyssey
+
+      # Sign in with Apple / Google. Empty means that provider is off and the mock verifier
+      # stands in, exactly as the Google and LLM keys behave.
+      APPLE_CLIENT_IDS: ${APPLE_CLIENT_IDS:-}
+      GOOGLE_OAUTH_CLIENT_IDS: ${GOOGLE_OAUTH_CLIENT_IDS:-}
+      ODYSSEY_WEB_URL: ${ODYSSEY_WEB_URL:-http://localhost:3000}
 
       CACHE_STORE: redis
       REDIS_CLIENT: predis
@@ -69,6 +99,8 @@ services:
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
     depends_on:
       redis:
+        condition: service_healthy
+      postgres:
         condition: service_healthy
     restart: unless-stopped
 
@@ -113,3 +145,6 @@ services:
     build:
       context: ./web
       target: test
+
+volumes:
+  postgres-data:

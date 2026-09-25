@@ -25,3 +25,7 @@ _ide_helper.php
 Homestead.json
 Homestead.yaml
 Thumbs.db
+
+# A local SQLite file, if anyone points DB_DATABASE at one
+*.sqlite
+*.sqlite-journal

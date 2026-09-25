@@ -17,6 +17,12 @@ php artisan package:discover --ansi >/dev/null
 php artisan config:cache >/dev/null
 php artisan route:cache >/dev/null
 
+# Bring the schema up to date before serving. Group trips need a database; without this a fresh
+# machine would answer every trip request with a missing-table error.
+if [ -n "$DATABASE_URL" ] || [ -n "$DB_HOST" ]; then
+    php artisan migrate --force --no-interaction
+fi
+
 php-fpm --daemonize
 
 # Wait for the socket rather than sleeping blindly, so nginx never starts against a dead pool.

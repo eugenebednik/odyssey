@@ -1,0 +1,99 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Http\Requests\JoinTripRequest;
+use App\Http\Requests\TripPositionRequest;
+use App\Models\Trip;
+use App\Models\TripMember;
+use App\Models\User;
+use App\Services\AccountService;
+use App\Services\TokenService;
+use App\Services\TripService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+
+class TripMemberController extends Controller
+{
+    public function __construct(
+        private readonly TripService $trips,
+        private readonly TokenService $tokens,
+        private readonly AccountService $accounts,
+    ) {}
+
+    /**
+     * Open the link, give a name, and you are in the list. No account needed, and nothing is
+     * shared yet — joining and sharing your position are deliberately two separate acts.
+     */
+    public function join(JoinTripRequest $request, string $code): JsonResponse
+    {
+        $trip = $this->trips->byCode($code);
+        $member = $this->trips->join($trip, (string) $request->input('displayName'), $this->signedInUser($request));
+
+        return response()->json([
+            'trip' => $this->trips->present($trip, $member),
+            'tripToken' => $this->tokens->issueTripToken($member->id, $trip->id, $trip->expires_at),
+        ], 201);
+    }
+
+    /** Overwrites the one position we hold for this member. There is no second row. */
+    public function position(TripPositionRequest $request): JsonResponse
+    {
+        $member = $this->member($request);
+        $member->putPosition(
+            (float) $request->input('lat'),
+            (float) $request->input('lng'),
+            $request->input('accuracyM') === null ? null : (int) $request->input('accuracyM'),
+        );
+
+        return response()->json(['trip' => $this->trips->present($this->trip($request), $member->fresh())]);
+    }
+
+    /**
+     * Withdrawing consent, which the GDPR says must be as easy as giving it. One call, and the
+     * coordinates are gone rather than merely hidden — the member stays in the list by name.
+     */
+    public function stopSharing(Request $request): JsonResponse
+    {
+        $member = $this->member($request);
+        $member->stopSharing();
+
+        return response()->json(['trip' => $this->trips->present($this->trip($request), $member->fresh())]);
+    }
+
+    /** Leaving removes the person from the trip entirely, last position included. */
+    public function leave(Request $request): JsonResponse
+    {
+        $this->trips->leave($this->member($request));
+
+        return response()->json(['left' => true]);
+    }
+
+    /**
+     * A joiner may or may not be signed in. If they are, the membership is tied to the account
+     * so that opening the same link on their laptop finds them again instead of adding a pin.
+     */
+    private function signedInUser(Request $request): ?User
+    {
+        $claims = (array) $request->attributes->get('session', []);
+        $userId = $claims['uid'] ?? null;
+
+        return is_string($userId) && $userId !== '' ? $this->accounts->find($userId) : null;
+    }
+
+    private function trip(Request $request): Trip
+    {
+        /** @var Trip $trip set by the ResolveTripMember middleware */
+        $trip = $request->attributes->get('trip');
+
+        return $trip;
+    }
+
+    private function member(Request $request): TripMember
+    {
+        /** @var TripMember $member set by the ResolveTripMember middleware */
+        $member = $request->attributes->get('member');
+
+        return $member;
+    }
+}

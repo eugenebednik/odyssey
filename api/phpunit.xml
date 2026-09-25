@@ -29,6 +29,8 @@
         <env name="APP_DEBUG" value="false" force="true"/>
         <env name="APP_MAINTENANCE_DRIVER" value="file"/>
         <env name="CACHE_STORE" value="array" force="true"/>
+        <env name="DB_CONNECTION" value="sqlite" force="true"/>
+        <env name="DB_DATABASE" value=":memory:" force="true"/>
         <env name="LOG_CHANNEL" value="null" force="true"/>
         <env name="ODYSSEY_PROVIDER_MODE" value="mock" force="true"/>
         <env name="GOOGLE_MAPS_API_KEY" value="" force="true"/>

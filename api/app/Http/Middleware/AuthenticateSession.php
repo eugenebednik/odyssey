@@ -22,7 +22,8 @@ class AuthenticateSession
         }
 
         try {
-            $this->tokens->verify($token);
+            // Kept on the request so RequireAccount can read `uid` without verifying twice.
+            $request->attributes->set('session', $this->tokens->verify($token));
         } catch (ExpiredException) {
             throw new ApiException(401, 'token_expired', 'The session token has expired.');
         } catch (Throwable) {
