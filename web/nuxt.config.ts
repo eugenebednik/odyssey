@@ -29,6 +29,10 @@ export default defineNuxtConfig({
       googleMapsKey: '',
       // NUXT_PUBLIC_GOOGLE_MAPS_MAP_ID — optional cloud-styled map id.
       googleMapsMapId: '',
+      // NUXT_PUBLIC_GOOGLE_CLIENT_ID — the Web OAuth client. Public by design: it names the
+      // app requesting a sign-in, and the API checks it again as the token's audience. Empty
+      // means the Google button is not shown at all.
+      googleClientId: '',
     },
   },
   app: {

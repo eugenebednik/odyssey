@@ -681,3 +681,7 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
 .ody-memberpin-host { color: #9184d9; margin-left: 4px; }
 .ody-memberpin-stem { width: 1px; height: 10px; background: linear-gradient(to bottom, rgba(145, 132, 217, 0.8), rgba(145, 132, 217, 0.15)); }
 .ody-memberpin-dot { width: 8px; height: 8px; border-radius: 50%; background: #9184d9; box-shadow: 0 0 10px rgba(145, 132, 217, 0.9); }
+
+/* Google renders its own button; this only reserves the space and dims it while busy. */
+.ody-gsi { min-height: 32px; display: flex; }
+.ody-gsi.is-disabled { opacity: 0.5; pointer-events: none; }

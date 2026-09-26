@@ -15,6 +15,11 @@ primary_region = 'yyz'
 
 [env]
   NODE_ENV = 'production'
+  # The Google Web OAuth client. Public by design — it names the app asking for a sign-in, and
+  # the API checks it again as the token's audience — so it belongs in version control rather
+  # than in a secret nobody can read back.
+  NUXT_PUBLIC_GOOGLE_CLIENT_ID = '344560465752-lhco12v53d821r9t6ufqu1i796n1gfef.apps.googleusercontent.com'
+
 
 [http_service]
   internal_port = 3000

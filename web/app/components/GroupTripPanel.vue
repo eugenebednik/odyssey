@@ -15,10 +15,14 @@ const props = defineProps<{
   joining: string | null
   /** Which sign-in buttons can actually work on this deployment. */
   providers?: ('apple' | 'google')[]
+  /** The Google Web OAuth client id; empty hides the Google button. */
+  googleClientId?: string
 }>()
 
 const emit = defineEmits<{
   'sign-in': [provider: 'apple' | 'google']
+  /** An identity token straight from Google, for the API to verify. */
+  'google-credential': [idToken: string]
   'create': [name: string]
   'join': [code: string, displayName: string]
   'open': [code: string]
@@ -181,12 +185,11 @@ function submitJoin(): void {
         >
            Sign in with Apple
         </button>
-        <button
-          v-if="available.includes('google')" type="button" class="ody-chip2 ody-trip-provider"
-          :disabled="busy" data-test="sign-in-google" @click="emit('sign-in', 'google')"
-        >
-          Sign in with Google
-        </button>
+        <GoogleSignInButton
+          v-if="available.includes('google') && googleClientId"
+          :client-id="googleClientId" :disabled="busy"
+          @credential="emit('google-credential', $event)"
+        />
       </div>
       <p v-if="available.length" class="ody-trip-note">No password. We keep your name, and your email if the provider gives us one.</p>
       <p v-else class="ody-trip-note" data-test="no-providers">Signing in is not set up on this deployment yet, so group trips are unavailable. Everything else works as usual.</p>

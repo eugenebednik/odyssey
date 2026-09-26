@@ -10,10 +10,20 @@ const trips = useTripStore()
 
 onMounted(() => void trips.restore())
 
+const config = useRuntimeConfig()
+
+/**
+ * Apple's flow is not wired yet — it needs a paid developer enrolment we do not have — so this
+ * is only reached when a provider is configured without a real client flow, which today means
+ * the local mock verifier.
+ */
 function signIn(provider: 'apple' | 'google'): void {
-  // Wired to the real Apple/Google flows in signIn.client.ts; until a provider is configured
-  // this falls through to the mock verifier the API uses locally.
   void trips.signIn(provider, `mock:${provider}-local:local@example.com:Traveller`)
+}
+
+/** A real identity token from Google's button; the API verifies it before believing it. */
+function signInWithGoogle(idToken: string): void {
+  void trips.signIn('google', idToken)
 }
 
 const QUICK = ['I want to bike today', 'Show me museums', "I'm here and hungry", 'Just exploring']
@@ -92,7 +102,8 @@ const QUICK = ['I want to bike today', 'Show me museums', "I'm here and hungry",
     <GroupTripPanel
       :account="trips.account" :trip="trips.trip" :my-trips="trips.myTrips" :sharing="trips.sharing" :awaiting-fix="trips.awaitingFix"
       :busy="trips.busy" :error="trips.error" :joining="trips.joining" :providers="trips.providers"
-      @sign-in="signIn" @create="trips.create" @join="trips.join" @open="trips.open"
+      :google-client-id="config.public.googleClientId"
+      @sign-in="signIn" @google-credential="signInWithGoogle" @create="trips.create" @join="trips.join" @open="trips.open"
       @start-sharing="trips.startSharing" @stop-sharing="trips.stopSharing"
       @leave="trips.leave" @end="trips.end" @close="trips.close"
     />
