@@ -1,0 +1,333 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createGroupTrip, type TripDeps } from '~/lib/groupTrip'
+import type { Trip } from '~/types/api'
+
+function tripWith(overrides: Partial<Trip> = {}): Trip {
+  return {
+    code: 'K7M2PQ4T',
+    name: 'Lisbon weekend',
+    shareUrl: 'https://odyssey-web.fly.dev/t/K7M2PQ4T',
+    expiresAt: '2026-10-25T15:20:00Z',
+    youAreHost: true,
+    members: [
+      { id: 'm1', displayName: 'Roman', isHost: true, isYou: true, sharing: false, position: null },
+      { id: 'm2', displayName: 'Eugene', isHost: false, isYou: false, sharing: false, position: null },
+    ],
+    ...overrides,
+  }
+}
+
+function harness(apiOverrides: Partial<TripDeps['api']> = {}) {
+  const store = new Map<string, string>()
+  let onFix: ((fix: { lat: number, lng: number, accuracyM?: number }) => void) | null = null
+  let onError: ((err: unknown) => void) | null = null
+  const stopFix = vi.fn()
+  const timers = new Map<number, () => void>()
+  const deadlines = new Map<number, () => void>()
+  let nextTimer = 1
+
+  const api = {
+    isSignedIn: false,
+    signIn: vi.fn(async () => ({ id: 'u1', displayName: 'Roman', email: null, provider: 'apple' as const })),
+    signOut: vi.fn(),
+    me: vi.fn(async () => ({ account: { id: 'u1', displayName: 'Roman', email: null, provider: 'apple' as const } })),
+    deleteAccount: vi.fn(async () => {}),
+    createTrip: vi.fn(async () => ({ trip: tripWith(), tripToken: 'pass-1' })),
+    myTrips: vi.fn(async () => ({ trips: [] })),
+    joinTrip: vi.fn(async () => ({ trip: tripWith(), tripToken: 'pass-2' })),
+    trip: vi.fn(async () => ({ trip: tripWith() })),
+    putPosition: vi.fn(async () => ({ trip: tripWith() })),
+    stopSharing: vi.fn(async () => ({ trip: tripWith() })),
+    leaveTrip: vi.fn(async () => ({ left: true })),
+    endTrip: vi.fn(async () => ({ ended: true })),
+    ...apiOverrides,
+  }
+
+  const deps: TripDeps = {
+    api: api as unknown as TripDeps['api'],
+    watchPosition: (fix, err) => {
+      onFix = fix
+      onError = err
+      return stopFix
+    },
+    passes: {
+      read: (code) => store.get(code) ?? null,
+      write: (code, pass) => {
+        if (pass === null) store.delete(code)
+        else store.set(code, pass)
+      },
+    },
+    setInterval: (fn) => {
+      timers.set(nextTimer, fn)
+      return nextTimer++
+    },
+    clearInterval: (handle) => {
+      timers.delete(handle)
+    },
+    setTimeout: (fn) => {
+      deadlines.set(nextTimer, fn)
+      return nextTimer++
+    },
+    clearTimeout: (handle) => {
+      deadlines.delete(handle)
+    },
+  }
+
+  return {
+    trip: createGroupTrip(deps),
+    api,
+    store,
+    stopFix,
+    fix: (v: { lat: number, lng: number, accuracyM?: number }) => onFix?.(v),
+    failFix: (e: unknown) => onError?.(e),
+    tick: () => timers.forEach((fn) => fn()),
+    expireFixDeadline: () => deadlines.forEach((fn) => fn()),
+    timerCount: () => timers.size,
+    deadlineCount: () => deadlines.size,
+  }
+}
+
+describe('joining', () => {
+  it('asks for a name when the device holds no pass for that link', async () => {
+    const h = harness()
+
+    await h.trip.open('K7M2PQ4T')
+
+    expect(h.trip.joining.value).toBe('K7M2PQ4T')
+    expect(h.api.trip).not.toHaveBeenCalled()
+  })
+
+  // A guest who reloads must not become a second pin, which is the whole reason the pass is
+  // kept separately from the session token.
+  it('rejoins silently when a pass is already held', async () => {
+    const h = harness()
+    await h.trip.join('K7M2PQ4T', 'Eugene')
+    const reopened = harness()
+    reopened.store.set('K7M2PQ4T', 'pass-2')
+
+    await reopened.trip.open('K7M2PQ4T')
+
+    expect(reopened.trip.joining.value).toBeNull()
+    expect(reopened.api.joinTrip).not.toHaveBeenCalled()
+    expect(reopened.api.trip).toHaveBeenCalledWith('K7M2PQ4T', 'pass-2')
+  })
+
+  it('falls back to asking for a name when the held pass is no longer good', async () => {
+    const h = harness({ trip: vi.fn(async () => { throw new Error('gone') }) })
+    h.store.set('K7M2PQ4T', 'stale')
+
+    await h.trip.open('K7M2PQ4T')
+
+    expect(h.trip.joining.value).toBe('K7M2PQ4T')
+    expect(h.store.get('K7M2PQ4T')).toBeUndefined()
+  })
+
+  // Being asked "what should the others call you?" about your own trip is nonsense, and the
+  // API already hands a signed-in person their existing membership back.
+  it('rejoins a signed-in person under their account name instead of asking', async () => {
+    const h = harness({ isSignedIn: true } as never)
+    await h.trip.restore()
+
+    await h.trip.open('K7M2PQ4T')
+
+    expect(h.trip.joining.value).toBeNull()
+    expect(h.api.joinTrip).toHaveBeenCalledWith('K7M2PQ4T', 'Roman')
+  })
+
+  it('does not share anything just by joining', async () => {
+    const h = harness()
+
+    await h.trip.join('K7M2PQ4T', 'Eugene')
+
+    expect(h.trip.sharing.value).toBe(false)
+    expect(h.api.putPosition).not.toHaveBeenCalled()
+  })
+})
+
+describe('sharing where you are', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  // After the first one has landed, a phone reporting many times a second still produces one
+  // request per interval, carrying wherever it has got to.
+  it('batches later fixes onto the interval', async () => {
+    const h = harness()
+    await h.trip.create('Lisbon weekend')
+    await h.trip.startSharing()
+
+    h.fix({ lat: 38.70, lng: -9.12, accuracyM: 20 })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(h.api.putPosition).toHaveBeenCalledTimes(1)
+
+    h.fix({ lat: 38.71, lng: -9.13, accuracyM: 12 })
+    h.fix({ lat: 38.72, lng: -9.14, accuracyM: 8 })
+    h.tick()
+    await Promise.resolve()
+
+    expect(h.api.putPosition).toHaveBeenCalledTimes(2)
+    expect(h.api.putPosition).toHaveBeenLastCalledWith('K7M2PQ4T', 'pass-1', { lat: 38.72, lng: -9.14, accuracyM: 8 })
+  })
+
+  // Withdrawing consent has to erase what the server holds, not just stop sending.
+  it('erases the position on the server when sharing stops', async () => {
+    const h = harness()
+    await h.trip.create('Lisbon weekend')
+    await h.trip.startSharing()
+
+    await h.trip.stopSharing()
+
+    expect(h.api.stopSharing).toHaveBeenCalledWith('K7M2PQ4T', 'pass-1')
+    expect(h.stopFix).toHaveBeenCalled()
+    expect(h.trip.sharing.value).toBe(false)
+  })
+
+  // Hiding the page is not withdrawal: the device stops reporting, and the position we already
+  // sent ages out on its own.
+  it('stops reporting when the page goes away, without erasing anything', async () => {
+    const h = harness()
+    await h.trip.create('Lisbon weekend')
+    await h.trip.startSharing()
+
+    h.trip.stopWatching()
+
+    expect(h.stopFix).toHaveBeenCalled()
+    expect(h.api.stopSharing).not.toHaveBeenCalled()
+    expect(h.trip.sharing.value).toBe(false)
+  })
+
+  // Found in a browser: permission granted, no position ever produced, and the switch sat
+  // there saying "Sharing where you are" while the server still had nothing.
+  it('does not claim to be sharing until a position has actually landed', async () => {
+    const h = harness()
+    await h.trip.create('Lisbon weekend')
+
+    await h.trip.startSharing()
+
+    expect(h.trip.sharing.value).toBe(true)
+    expect(h.trip.awaitingFix.value).toBe(true)
+
+    h.fix({ lat: 38.71, lng: -9.13 })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(h.trip.awaitingFix.value).toBe(false)
+  })
+
+  it('sends the first fix at once rather than waiting out the interval', async () => {
+    const h = harness()
+    await h.trip.create('Lisbon weekend')
+    await h.trip.startSharing()
+
+    h.fix({ lat: 38.71, lng: -9.13 })
+    await Promise.resolve()
+
+    expect(h.api.putPosition).toHaveBeenCalledTimes(1)
+  })
+
+  it('gives up when permission is granted but no position ever arrives', async () => {
+    const h = harness()
+    await h.trip.create('Lisbon weekend')
+    await h.trip.startSharing()
+
+    h.expireFixDeadline()
+
+    expect(h.trip.sharing.value).toBe(false)
+    expect(h.trip.awaitingFix.value).toBe(false)
+    expect(h.trip.error.value).toContain('Could not get a position')
+    expect(h.stopFix).toHaveBeenCalled()
+  })
+
+  it('gives up sharing when the browser refuses a fix', async () => {
+    const h = harness()
+    await h.trip.create('Lisbon weekend')
+    await h.trip.startSharing()
+
+    h.failFix(new Error('Permission denied'))
+    await Promise.resolve()
+
+    expect(h.trip.sharing.value).toBe(false)
+  })
+
+  it('sends nothing before a first fix arrives', async () => {
+    const h = harness()
+    await h.trip.create('Lisbon weekend')
+    await h.trip.startSharing()
+
+    h.tick()
+    await Promise.resolve()
+
+    expect(h.api.putPosition).not.toHaveBeenCalled()
+  })
+})
+
+describe('the map', () => {
+  it('draws only the members with something worth drawing', async () => {
+    const withPins = tripWith({
+      members: [
+        { id: 'm1', displayName: 'Roman', isHost: true, isYou: true, sharing: true, position: { lat: 38.7, lng: -9.1, accuracyM: 10, at: '2026-09-25T10:00:00Z' } },
+        { id: 'm2', displayName: 'Eugene', isHost: false, isYou: false, sharing: false, position: null },
+        { id: 'm3', displayName: 'Ana', isHost: false, isYou: false, sharing: true, position: null },
+      ],
+    })
+    const h = harness({ createTrip: vi.fn(async () => ({ trip: withPins, tripToken: 'pass-1' })) })
+
+    await h.trip.create('Lisbon weekend')
+
+    // Ana has sharing on but has gone quiet; she is in the list and not on the map.
+    expect(h.trip.members.value).toHaveLength(3)
+    expect(h.trip.pins.value.map((m) => m.displayName)).toEqual(['Roman'])
+    expect(h.trip.you.value?.displayName).toBe('Roman')
+  })
+
+  it('closes the trip when it has expired or been ended underneath us', async () => {
+    const h = harness({ trip: vi.fn(async () => { throw new Error('trip_not_found') }) })
+    await h.trip.create('Lisbon weekend')
+
+    await h.trip.refresh()
+
+    expect(h.trip.trip.value).toBeNull()
+    expect(h.store.get('K7M2PQ4T')).toBeUndefined()
+  })
+
+  it('stops both timers when the trip closes', async () => {
+    const h = harness()
+    await h.trip.create('Lisbon weekend')
+    await h.trip.startSharing()
+    expect(h.timerCount()).toBe(2)
+
+    h.trip.close()
+
+    expect(h.timerCount()).toBe(0)
+  })
+})
+
+describe('the account', () => {
+  it('restores a session kept from a previous visit', async () => {
+    const h = harness({ isSignedIn: true } as never)
+
+    await h.trip.restore()
+
+    expect(h.trip.account.value?.displayName).toBe('Roman')
+    expect(h.trip.isSignedIn.value).toBe(true)
+  })
+
+  it('treats a rejected stored session as simply signed out', async () => {
+    const h = harness({ isSignedIn: true, me: vi.fn(async () => { throw new Error('nope') }) } as never)
+
+    await h.trip.restore()
+
+    expect(h.trip.account.value).toBeNull()
+  })
+
+  it('clears everything on this device when the account is deleted', async () => {
+    const h = harness()
+    await h.trip.signIn('apple', 'mock:roman')
+    await h.trip.create('Lisbon weekend')
+
+    await h.trip.deleteAccount()
+
+    expect(h.trip.account.value).toBeNull()
+    expect(h.trip.trip.value).toBeNull()
+    expect(h.trip.myTrips.value).toEqual([])
+  })
+})

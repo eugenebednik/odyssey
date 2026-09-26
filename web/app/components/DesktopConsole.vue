@@ -1,8 +1,20 @@
 <script setup lang="ts">
 import { usePlannerStore } from '~/stores/planner'
+import { useTripStore } from '~/stores/trip'
 
 // 2a — floating glass console, left of a full-bleed map.
 const planner = usePlannerStore()
+// Group trips sit below the planner rather than replacing it: you can still search and plan
+// while a trip is open, which is the point of having the map underneath.
+const trips = useTripStore()
+
+onMounted(() => void trips.restore())
+
+function signIn(provider: 'apple' | 'google'): void {
+  // Wired to the real Apple/Google flows in signIn.client.ts; until a provider is configured
+  // this falls through to the mock verifier the API uses locally.
+  void trips.signIn(provider, `mock:${provider}-local:local@example.com:Traveller`)
+}
 
 const QUICK = ['I want to bike today', 'Show me museums', "I'm here and hungry", 'Just exploring']
 </script>
@@ -77,6 +89,14 @@ const QUICK = ['I want to bike today', 'Show me museums', "I'm here and hungry",
     </template>
 
     <div class="ody-hair" style="opacity: 0.35; margin-top: auto" />
+    <GroupTripPanel
+      :account="trips.account" :trip="trips.trip" :my-trips="trips.myTrips" :sharing="trips.sharing" :awaiting-fix="trips.awaitingFix"
+      :busy="trips.busy" :error="trips.error" :joining="trips.joining"
+      @sign-in="signIn" @create="trips.create" @join="trips.join" @open="trips.open"
+      @start-sharing="trips.startSharing" @stop-sharing="trips.stopSharing"
+      @leave="trips.leave" @end="trips.end" @close="trips.close"
+    />
+    <div class="ody-hair" style="opacity: 0.35" />
     <AboutRow :copyright="planner.legal.copyright" style="padding: 8px 22px 10px" @open="planner.openAbout" />
   </aside>
 </template>

@@ -144,6 +144,19 @@ it('protects every v1 route except session creation', function () {
     expect($unprotected)->toBe(['v1/legal', 'v1/session']);
 });
 
+// A browser cannot send the trip pass, or a PUT, unless CORS says so. When it cannot, every
+// group-trip request surfaces as "can't reach Odyssey" — which is what happened the first time.
+it('lets a browser send the methods and headers group trips need', function () {
+    expect(config('cors.allowed_methods'))->toContain('PUT', 'DELETE')
+        ->and(config('cors.allowed_headers'))->toContain('X-Trip-Token');
+
+    $this->call('OPTIONS', '/v1/trips/K7M2PQ4T', [], [], [], [
+        'HTTP_ORIGIN' => 'http://localhost:3000',
+        'HTTP_ACCESS_CONTROL_REQUEST_METHOD' => 'PUT',
+        'HTTP_ACCESS_CONTROL_REQUEST_HEADERS' => 'x-trip-token,authorization,content-type',
+    ])->assertSuccessful()->assertHeader('Access-Control-Allow-Origin', 'http://localhost:3000');
+});
+
 it('exposes no routes beyond the contract', function () {
     $routes = collect(Route::getRoutes())->map(fn ($route) => implode('|', $route->methods()).' '.$route->uri())->sort()->values()->all();
 

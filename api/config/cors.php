@@ -9,7 +9,8 @@ return [
 
     'paths' => ['v1/*', 'healthz'],
 
-    'allowed_methods' => ['GET', 'POST', 'OPTIONS'],
+    // Group trips added PUT (send my position) and DELETE (stop sharing, leave, end a trip).
+    'allowed_methods' => ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
 
     'allowed_origins' => array_values(array_filter(array_map(
         'trim', explode(',', (string) env('CORS_ALLOWED_ORIGINS', 'http://localhost:3000')),
@@ -17,7 +18,9 @@ return [
 
     'allowed_origins_patterns' => [],
 
-    'allowed_headers' => ['Content-Type', 'Accept', 'Authorization'],
+    // X-Trip-Token is the trip pass. Without it here the browser's preflight fails and every
+    // trip request looks like a network outage to the client — native apps never see this.
+    'allowed_headers' => ['Content-Type', 'Accept', 'Authorization', 'X-Trip-Token'],
 
     // Content-Disposition lets the web app read the PDF export's filename.
     'exposed_headers' => ['Retry-After', 'X-RateLimit-Limit', 'X-RateLimit-Remaining', 'Content-Disposition'],

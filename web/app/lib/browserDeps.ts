@@ -79,6 +79,59 @@ export function saveFile(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 10_000)
 }
 
+const TRIP_PASS_PREFIX = 'odyssey.trip.'
+
+/**
+ * A continuous fix, for sharing your position inside a group trip. Returns the stopper.
+ *
+ * `enableHighAccuracy` is on because the point is telling a group which end of the street you
+ * are on, and `maximumAge: 0` because a cached fix from ten minutes ago is exactly the stale
+ * pin the trip view is designed not to show.
+ */
+export function watchDevicePosition(
+  onFix: (fix: { lat: number, lng: number, accuracyM?: number }) => void,
+  onError: (err: unknown) => void,
+): () => void {
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    onError(new Error('Geolocation unavailable'))
+    return () => {}
+  }
+
+  const id = navigator.geolocation.watchPosition(
+    (pos) => onFix({
+      lat: pos.coords.latitude,
+      lng: pos.coords.longitude,
+      accuracyM: Number.isFinite(pos.coords.accuracy) ? Math.round(pos.coords.accuracy) : undefined,
+    }),
+    onError,
+    { enableHighAccuracy: true, maximumAge: 0, timeout: 15_000 },
+  )
+
+  return () => navigator.geolocation.clearWatch(id)
+}
+
+/**
+ * One trip pass per trip, kept so that reloading the page does not add you to the map a second
+ * time. It grants nothing beyond that one trip and carries no position.
+ */
+export const tripPasses = {
+  read(code: string): string | null {
+    try {
+      return localStorage.getItem(TRIP_PASS_PREFIX + code)
+    } catch {
+      return null
+    }
+  },
+  write(code: string, pass: string | null): void {
+    try {
+      if (pass === null) localStorage.removeItem(TRIP_PASS_PREFIX + code)
+      else localStorage.setItem(TRIP_PASS_PREFIX + code, pass)
+    } catch {
+      // Storage blocked: the person is asked for a name again next time, which is survivable.
+    }
+  },
+}
+
 export function browserDeps(apiBase: string): PlannerDeps {
   return {
     api: new ApiClient({ baseUrl: apiBase }),
