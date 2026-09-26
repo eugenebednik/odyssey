@@ -685,3 +685,27 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
 /* Google renders its own button; this only reserves the space and dims it while busy. */
 .ody-gsi { min-height: 32px; display: flex; }
 .ody-gsi.is-disabled { opacity: 0.5; pointer-events: none; }
+
+/* — Sign in with Google —
+   Our own button, because Google's rendered one overlays a cross-origin iframe that paints an
+   opaque white rectangle we cannot style. Their mark and wording are kept exactly; the shell
+   follows the dark treatment they publish, which lands close to Nocturne anyway. */
+.ody-gbtn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 10px; width: 100%;
+  padding: 9px 14px; border-radius: 10px; cursor: pointer;
+  font: inherit; font-size: 12.5px; letter-spacing: 0.01em;
+  color: #e3e3e3; background: #131314;
+  border: 1px solid #5f6368;
+  transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
+}
+.ody-gbtn:hover:not(:disabled) { background: #1b1b1c; border-color: #8e918f; box-shadow: 0 0 16px rgba(145, 132, 217, 0.12); }
+.ody-gbtn:focus-visible { outline: none; border-color: #9184d9; box-shadow: 0 0 0 1px #9184d9; }
+.ody-gbtn:disabled { opacity: 0.55; cursor: default; }
+.ody-gbtn-mark { width: 16px; height: 16px; flex: none; }
+
+/* The popup's landing page: seen for a blink, so it only has to not flash white. */
+.ody-auth-return {
+  min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  background: #0f1019; color: #b2b6ca; font-size: 13px;
+}
+.ody-auth-hint { color: #75798c; font-size: 11px; }

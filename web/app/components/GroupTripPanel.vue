@@ -35,6 +35,8 @@ const emit = defineEmits<{
 }>()
 
 const available = computed(() => props.providers ?? [])
+/** A problem getting as far as Google — a blocked pop-up, say — rather than an API error. */
+const signInProblem = ref<string | null>(null)
 
 const tripName = ref('')
 const joinName = ref('')
@@ -88,7 +90,7 @@ function submitJoin(): void {
       <button v-if="trip" type="button" class="ody-about-link" data-test="trip-close" @click="emit('close')">Close</button>
     </div>
 
-    <p v-if="error" class="ody-trip-error" data-test="trip-error">{{ error }}</p>
+    <p v-if="error || signInProblem" class="ody-trip-error" data-test="trip-error">{{ error ?? signInProblem }}</p>
 
     <!-- 1. Someone opened a share link and we do not know what to call them yet. -->
     <form v-if="joining && !trip" class="ody-trip-body" data-test="trip-join" @submit.prevent="submitJoin">
@@ -188,7 +190,7 @@ function submitJoin(): void {
         <GoogleSignInButton
           v-if="available.includes('google') && googleClientId"
           :client-id="googleClientId" :disabled="busy"
-          @credential="emit('google-credential', $event)"
+          @credential="emit('google-credential', $event)" @failed="signInProblem = $event"
         />
       </div>
       <p v-if="available.length" class="ody-trip-note">No password. We keep your name, and your email if the provider gives us one.</p>
