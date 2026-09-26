@@ -1,4 +1,6 @@
 User-agent: *
+# A trip share link is the only key to that trip. Never index one.
+Disallow: /t/
 Allow: /
 
 Sitemap: https://odyssey-web.fly.dev/sitemap.xml

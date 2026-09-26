@@ -1,0 +1,337 @@
+import Foundation
+import Observation
+
+/// Continuous device fixes, for sharing your position inside a group trip.
+///
+/// Separate from `LocationProviding`, which is one-shot: this one keeps reporting, and the
+/// caller stops it. CoreLocation in the app, a fake in tests.
+public protocol LocationWatching: Sendable {
+    /// Starts reporting. Returns a handle; releasing or cancelling it stops the updates.
+    func watch(onFix: @escaping @Sendable (Coordinate, Int?) -> Void, onError: @escaping @Sendable (Error) -> Void) -> LocationWatch
+}
+
+public protocol LocationWatch: Sendable {
+    func stop()
+}
+
+/// One trip pass per trip, so relaunching does not make you a second pin on the map.
+public protocol TripPassStoring: Sendable {
+    func pass(for code: String) -> String?
+    func setPass(_ pass: String?, for code: String)
+}
+
+public final class UserDefaultsTripPasses: TripPassStoring, @unchecked Sendable {
+    private let defaults: UserDefaults
+    private let prefix = "odyssey.trip."
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    public func pass(for code: String) -> String? {
+        defaults.string(forKey: prefix + code)
+    }
+
+    public func setPass(_ pass: String?, for code: String) {
+        if let pass {
+            defaults.set(pass, forKey: prefix + code)
+        } else {
+            defaults.removeObject(forKey: prefix + code)
+        }
+    }
+}
+
+/// How often the app sends its own position, and how often it asks where everyone else is.
+public enum TripTiming {
+    public static let ping: Duration = .seconds(5)
+    public static let refresh: Duration = .seconds(5)
+    /// Permission can be granted and still produce no position — a phone indoors, or a
+    /// simulator with no location set. Without a deadline the switch would sit there claiming
+    /// to share while nothing was being sent.
+    public static let firstFix: Duration = .seconds(20)
+}
+
+/// Group trips on the phone: signing in, hosting, joining by link, and putting yourself on the
+/// map for the others.
+///
+/// Two behaviours here are promises the privacy policy makes out loud, not implementation
+/// details: sharing runs only while Odyssey is on screen, and switching it off erases the
+/// position on the server rather than merely ceasing to send.
+@MainActor
+@Observable
+public final class TripModel {
+    public private(set) var account: Account?
+    public private(set) var trip: Trip?
+    public private(set) var myTrips: [Trip] = []
+    public private(set) var sharing = false
+    /// Asked to share, but nothing has reached the server yet.
+    public private(set) var awaitingFix = false
+    public private(set) var busy = false
+    public private(set) var error: String?
+    /// Set when a share link was opened and we do not yet know what to call the person.
+    public private(set) var joiningCode: String?
+    /// Which sign-in buttons are worth showing at all.
+    public private(set) var providers: [String] = []
+
+    @ObservationIgnored private let api: APIClient
+    @ObservationIgnored private let watcher: LocationWatching
+    @ObservationIgnored private let passes: TripPassStoring
+
+    @ObservationIgnored private var pass: String?
+    @ObservationIgnored private var watch: LocationWatch?
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var pingTask: Task<Void, Never>?
+    @ObservationIgnored private var deadlineTask: Task<Void, Never>?
+    @ObservationIgnored private var latest: (Coordinate, Int?)?
+
+    public init(api: APIClient, watcher: LocationWatching, passes: TripPassStoring = UserDefaultsTripPasses()) {
+        self.api = api
+        self.watcher = watcher
+        self.passes = passes
+    }
+
+    public var isSignedIn: Bool { account != nil }
+    /// Everyone with something worth drawing. The map shows nothing for the rest.
+    public var pins: [TripMember] { trip?.pins ?? [] }
+    public var members: [TripMember] { trip?.members ?? [] }
+
+    // MARK: Account
+
+    public func restore() async {
+        // Any call establishes a session, which is where the provider list comes from.
+        _ = try? await api.myTrips()
+        providers = await api.signInProviders
+
+        guard await api.isSignedIn else { return }
+        do {
+            account = try await api.me()
+            await loadMyTrips()
+        } catch {
+            // A stored token the server no longer honours simply means signed out.
+            account = nil
+        }
+    }
+
+    public func signIn(provider: String, idToken: String, name: String?) async {
+        await guarded {
+            self.account = try await self.api.signIn(provider: provider, idToken: idToken, name: name)
+            await self.loadMyTrips()
+        }
+    }
+
+    public func signOut() async {
+        await api.signOut()
+        account = nil
+        myTrips = []
+    }
+
+    public func deleteAccount() async {
+        await guarded {
+            try await self.api.deleteAccount()
+            self.stopWatching()
+            self.account = nil
+            self.myTrips = []
+            self.trip = nil
+            self.pass = nil
+        }
+    }
+
+    private func loadMyTrips() async {
+        myTrips = (try? await api.myTrips()) ?? []
+    }
+
+    // MARK: Hosting and joining
+
+    public func create(name: String) async {
+        await guarded {
+            let created = try await self.api.createTrip(name: name)
+            self.adopt(created.trip, pass: created.tripToken)
+            await self.loadMyTrips()
+        }
+    }
+
+    /// Opening a share link, or reopening one of your own trips.
+    ///
+    /// A pass held on this device rejoins silently. Without one, someone signed in is rejoined
+    /// under their account name — the API hands a signed-in person their existing membership
+    /// back — so a host is never asked to join their own trip and a second device does not add
+    /// a second pin. Only a guest with no account has to say what to call them.
+    public func open(code: String) async {
+        if let existing = passes.pass(for: code) {
+            if let opened = try? await api.trip(code: code, pass: existing) {
+                adopt(opened, pass: existing)
+                return
+            }
+            passes.setPass(nil, for: code)
+        }
+
+        if let name = account?.displayName {
+            await join(code: code, displayName: name)
+            return
+        }
+
+        joiningCode = code
+    }
+
+    public func join(code: String, displayName: String) async {
+        await guarded {
+            let joined = try await self.api.joinTrip(code: code, displayName: displayName)
+            self.adopt(joined.trip, pass: joined.tripToken)
+            self.joiningCode = nil
+        }
+    }
+
+    private func adopt(_ next: Trip, pass token: String) {
+        trip = next
+        pass = token
+        passes.setPass(token, for: next.code)
+        sharing = next.you?.sharing ?? false
+        startRefreshing()
+    }
+
+    public func leave() async {
+        guard let code = trip?.code, let pass else { return }
+        await guarded { try await self.api.leaveTrip(code: code, pass: pass) }
+        passes.setPass(nil, for: code)
+        close()
+    }
+
+    public func end() async {
+        guard let code = trip?.code, let pass else { return }
+        await guarded { try await self.api.endTrip(code: code, pass: pass) }
+        passes.setPass(nil, for: code)
+        close()
+        await loadMyTrips()
+    }
+
+    /// Leaves the trip view without leaving the trip itself.
+    public func close() {
+        stopWatching()
+        refreshTask?.cancel()
+        refreshTask = nil
+        trip = nil
+        pass = nil
+        sharing = false
+    }
+
+    // MARK: Sharing where you are
+
+    public func startSharing() {
+        guard trip != nil, pass != nil, watch == nil else { return }
+        sharing = true
+        awaitingFix = true
+        error = nil
+
+        watch = watcher.watch(
+            onFix: { [weak self] coordinate, accuracy in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.latest = (coordinate, accuracy)
+                    // Send the first one at once: five seconds of nothing reads as broken.
+                    if self.awaitingFix { await self.flush() }
+                }
+            },
+            onError: { [weak self] _ in
+                Task { @MainActor in await self?.stopSharing() }
+            }
+        )
+
+        pingTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: TripTiming.ping)
+                guard let self, !Task.isCancelled else { return }
+                await self.flush()
+            }
+        }
+
+        deadlineTask = Task { [weak self] in
+            try? await Task.sleep(for: TripTiming.firstFix)
+            guard let self, !Task.isCancelled, self.awaitingFix else { return }
+            self.stopWatching()
+            self.error = "Could not get a position from this device, so nothing was shared."
+        }
+    }
+
+    private func flush() async {
+        guard let code = trip?.code, let pass, let (coordinate, accuracy) = latest else { return }
+        do {
+            trip = try await api.putPosition(code: code, pass: pass, lat: coordinate.lat, lng: coordinate.lng, accuracyM: accuracy)
+            awaitingFix = false
+            deadlineTask?.cancel()
+            deadlineTask = nil
+        } catch {
+            self.error = Self.describe(error)
+        }
+    }
+
+    /// Withdrawing consent. The coordinates are erased on the server, not merely no longer sent.
+    public func stopSharing() async {
+        let code = trip?.code
+        let heldPass = pass
+        stopWatching()
+        guard let code, let heldPass else { return }
+        do {
+            trip = try await api.stopSharing(code: code, pass: heldPass)
+        } catch {
+            self.error = Self.describe(error)
+        }
+    }
+
+    /// Stops the device reporting without touching what the server holds. This is what
+    /// backgrounding the app calls: closing Odyssey is not the same as withdrawing consent,
+    /// and the position already sent ages out by itself within a few minutes.
+    public func stopWatching() {
+        watch?.stop()
+        watch = nil
+        latest = nil
+        sharing = false
+        awaitingFix = false
+        pingTask?.cancel()
+        pingTask = nil
+        deadlineTask?.cancel()
+        deadlineTask = nil
+    }
+
+    // MARK: Seeing everyone else
+
+    private func startRefreshing() {
+        refreshTask?.cancel()
+        refreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: TripTiming.refresh)
+                guard let self, !Task.isCancelled else { return }
+                await self.refresh()
+            }
+        }
+    }
+
+    public func refresh() async {
+        guard let code = trip?.code, let pass else { return }
+        do {
+            trip = try await api.trip(code: code, pass: pass)
+        } catch {
+            // A trip that expired or was ended underneath us simply closes.
+            self.error = Self.describe(error)
+            passes.setPass(nil, for: code)
+            close()
+        }
+    }
+
+    // MARK: Helpers
+
+    private func guarded(_ run: @escaping () async throws -> Void) async {
+        busy = true
+        error = nil
+        do {
+            try await run()
+        } catch {
+            self.error = Self.describe(error)
+        }
+        busy = false
+    }
+
+    private static func describe(_ error: Error) -> String {
+        if let api = error as? APIError { return api.userMessage }
+        return "Something went wrong. Try again."
+    }
+}
