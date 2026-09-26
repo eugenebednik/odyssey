@@ -48,6 +48,27 @@ flyctl secrets set -a odyssey-planner-api \
 it logs everyone out. Add `ANTHROPIC_WORKSPACE_ID` as well if your key is organisation-level
 rather than workspace-scoped.
 
+## 3b. Postgres
+
+Group trips and accounts need a database. Anonymous planning still does not.
+
+```sh
+flyctl postgres create --name odyssey-db          # pick the same region
+flyctl postgres attach odyssey-db -a odyssey-planner-api
+```
+
+Attaching sets `DATABASE_URL` on the API, which `config/database.php` prefers over the discrete
+`DB_*` variables. Migrations run on boot from the container entrypoint, so the first deploy
+after this creates the schema by itself.
+
+Trips delete themselves 30 days out. That is done by `trips:prune`, scheduled hourly — make
+sure something runs the Laravel scheduler (a Fly cron machine, or `flyctl ssh console -C 'php
+artisan trips:prune'` on a timer). Without it expired trips still stop working, but the rows —
+including people's last positions — stay in the database, which is the part the privacy policy
+promises not to do.
+
+Sign-in needs its own configuration: see `docs/sign-in-setup.md`.
+
 ## 4. Deploy
 
 ```sh
