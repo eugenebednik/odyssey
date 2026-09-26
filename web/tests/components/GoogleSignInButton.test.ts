@@ -75,7 +75,23 @@ describe('Sign in with Google', () => {
     await w.vm.$nextTick()
 
     expect(w.emitted('credential')).toBeUndefined()
-    expect(w.emitted('failed')).toBeTruthy()
+    expect(w.emitted('failed')?.[0]?.[0]).toContain('different attempt')
+  })
+
+  // An unreadable token and a mismatched one are different faults and must say so — one vague
+  // sentence for both made a stale-cache problem look like a security check working correctly.
+  it('distinguishes a token it cannot read from one that answers another attempt', async () => {
+    const w = mount(GoogleSignInButton, { props: { clientId: CLIENT_ID } })
+    await w.get('[data-test=sign-in-google]').trigger('click')
+    const state = new URL(opened!.url).searchParams.get('state')
+
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: window.location.origin,
+      data: { source: 'odyssey-google-auth', idToken: 'not-a-jwt', state },
+    }))
+    await w.vm.$nextTick()
+
+    expect(w.emitted('failed')?.[0]?.[0]).toContain('could not be read')
   })
 
   // A reply belonging to a different attempt is simply not ours to act on.

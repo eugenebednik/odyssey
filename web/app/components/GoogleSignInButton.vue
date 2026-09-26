@@ -105,10 +105,24 @@ function signIn(): void {
       return
     }
 
-    // The nonce lives inside the token, so a replayed one fails here even though its state
-    // was right.
-    if (!data.idToken || nonceClaim(data.idToken) !== nonce) {
-      emit('failed', 'That sign-in could not be matched to this window. Try again.')
+    if (!data.idToken) {
+      emit('failed', 'Google did not return a sign-in token. Try again.')
+      cleanUp()
+      return
+    }
+
+    // The nonce lives inside the token, so a replay fails here even with the right state. The
+    // messages are deliberately different: "wrong nonce" and "could not read the token" are
+    // different faults, and a single vague sentence for both made a stale-cache problem look
+    // identical to a security check doing its job.
+    const claim = nonceClaim(data.idToken)
+    if (claim === null) {
+      emit('failed', 'That sign-in token could not be read. Reload the page and try again.')
+      cleanUp()
+      return
+    }
+    if (claim !== nonce) {
+      emit('failed', 'That sign-in answered a different attempt. Reload the page and try again.')
       cleanUp()
       return
     }
