@@ -20,7 +20,7 @@ import { describeError } from './apiClient'
 
 export interface TripDeps {
   api: Pick<ApiClient,
-    'signIn' | 'signOut' | 'me' | 'deleteAccount' | 'isSignedIn' |
+    'signIn' | 'signOut' | 'me' | 'deleteAccount' | 'isSignedIn' | 'signInProviders' |
     'createTrip' | 'myTrips' | 'joinTrip' | 'trip' | 'putPosition' | 'stopSharing' | 'leaveTrip' | 'endTrip'>
   /** Starts a continuous fix; returns a function that stops it. */
   watchPosition: (onFix: (fix: { lat: number, lng: number, accuracyM?: number }) => void, onError: (err: unknown) => void) => () => void
@@ -62,6 +62,8 @@ export function createGroupTrip(deps: TripDeps) {
   let latest: { lat: number, lng: number, accuracyM?: number } | null = null
 
   const isSignedIn = computed(() => account.value !== null)
+  /** Which sign-in buttons are worth showing; learned from the API at session time. */
+  const providers = ref<('apple' | 'google')[]>([])
   const members = computed<TripMember[]>(() => trip.value?.members ?? [])
   /** Everyone with something worth drawing — the map shows nothing for the rest. */
   const pins = computed(() => members.value.filter((m) => m.position !== null))
@@ -95,6 +97,14 @@ export function createGroupTrip(deps: TripDeps) {
 
   /** Picks up a session kept from a previous visit, quietly — a failure just means signed out. */
   async function restore(): Promise<void> {
+    // Any call establishes a session, which is where the provider list comes from.
+    try {
+      await deps.api.myTrips()
+    } catch {
+      // Signed out: expected, and the session still happened.
+    }
+    providers.value = deps.api.signInProviders
+
     if (!deps.api.isSignedIn) return
     try {
       account.value = (await deps.api.me()).account
@@ -322,7 +332,7 @@ export function createGroupTrip(deps: TripDeps) {
   }
 
   return {
-    account, trip, myTrips, sharing, awaitingFix, busy, error, joining,
+    account, trip, myTrips, sharing, awaitingFix, busy, error, joining, providers,
     isSignedIn, members, pins, you,
     signIn, restore, signOut, deleteAccount,
     create, open, join, leave, end, close,
