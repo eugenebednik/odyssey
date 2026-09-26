@@ -208,11 +208,21 @@ describe('what an error actually tells the person', () => {
     expect(describe_('some_new_code', '   ').message).toBe('Please try again.')
   })
 
-  // A 5xx can carry a driver error or a stack frame. Whatever the server said, it is not shown.
+  // A 5xx can carry a driver error or a stack frame. Whatever the server said, it is not shown
+  // — but it still says whose problem it is, rather than "try again" and nothing else.
   it('never repeats a server-side failure back to the person', () => {
     const out = describeError(new ApiError({ code: 'unknown_5xx', status: 503, message: 'SQLSTATE[HY000] connection refused' }))
 
-    expect(out.message).toBe('Please try again.')
     expect(out.message).not.toContain('SQLSTATE')
+    expect(out.message).toContain('at our end')
+  })
+
+  // A fault in our own code is not something a retry fixes, and telling someone to try again
+  // invites them to repeat something that will fail identically.
+  it('does not dress a bug in our code as a transient glitch', () => {
+    const out = describeError(new TypeError('x.map is not a function'))
+
+    expect(out.message).toContain('Reloading')
+    expect(out.message).not.toContain('Please try again.')
   })
 })

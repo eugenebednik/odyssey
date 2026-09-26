@@ -1,7 +1,7 @@
 import { computed, ref } from 'vue'
 import type { Account, Trip, TripMember } from '~/types/api'
 import type { ApiClient } from './apiClient'
-import { describeError } from './apiClient'
+import { ApiError, describeError } from './apiClient'
 
 /**
  * Group trips: signing in, hosting, joining by link, and putting yourself on the map.
@@ -323,8 +323,16 @@ export function createGroupTrip(deps: TripDeps) {
     if (!code || !pass) return
     try {
       trip.value = (await deps.api.trip(code, pass)).trip
+      // A refresh that works clears a complaint from one that did not.
+      error.value = null
     } catch (err) {
-      // A trip that has expired or been ended underneath us simply closes.
+      // Only a trip that is genuinely gone closes the view. Everything else — a blip, a cold
+      // start, a 500 — is transient, and the next tick in five seconds will sort it out.
+      // Closing on any failure meant one bad request threw someone out of a live trip and
+      // deleted the pass that would have let them back in without rejoining.
+      const gone = err instanceof ApiError && (err.code === 'trip_not_found' || err.code === 'not_a_member')
+      if (!gone) return
+
       fail(err)
       deps.passes.write(code, null)
       close()
