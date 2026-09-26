@@ -28,7 +28,7 @@ class AccountService
     public function signIn(string $provider, string $idToken, ?string $fallbackName = null): User
     {
         $verifier = $this->verifiers[$provider] ?? throw new ApiException(
-            404, 'unknown_provider', 'Odyssey does not sign people in with that.'
+            503, 'sign_in_unavailable', 'Signing in with '.$provider.' is not available.'
         );
 
         $identity = $verifier->verify($idToken)->withFallbackName($fallbackName);

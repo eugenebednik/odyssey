@@ -4,6 +4,7 @@ use App\Models\SavedPlan;
 use App\Models\Trip;
 use App\Models\TripMember;
 use App\Models\User;
+use App\Services\AccountService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 
 uses(RefreshDatabase::class);
@@ -250,5 +251,22 @@ describe('accounts', function () {
         test()->postJson('/v1/auth/sign-in', ['provider' => 'apple', 'idToken' => 'not-a-real-token'], bearer())
             ->assertStatus(401)
             ->assertJsonPath('error.code', 'identity_rejected');
+    });
+});
+
+describe('when sign-in is not configured', function () {
+    it('says so, rather than bringing the rest of Odyssey down with it', function () {
+        // Planning needs no account, so an unconfigured provider must not be a fatal error:
+        // in production that would take the whole API down for everyone.
+        app()->instance(AccountService::class, new AccountService([]));
+
+        test()->postJson('/v1/auth/sign-in', ['provider' => 'apple', 'idToken' => 'mock:x'], bearer())
+            ->assertStatus(503)
+            ->assertJsonPath('error.code', 'sign_in_unavailable');
+
+        // Everything that does not need an account still works.
+        test()->postJson('/v1/context', [
+            'location' => ['lat' => 38.7118, 'lng' => -9.13], 'localTime' => '2026-09-20T14:20',
+        ], bearer())->assertOk();
     });
 });
