@@ -19,6 +19,8 @@ export interface SessionResponse {
   token: string
   tokenType: 'Bearer'
   expiresAt: string
+  /** Which sign-in providers this deployment can use; empty means signing in is off. */
+  signInProviders?: ('apple' | 'google')[]
 }
 
 export interface LocationSearchResponse {

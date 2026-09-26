@@ -16,7 +16,9 @@ it('issues an anonymous session token', function (string $client) {
 
     expect($response->json('tokenType'))->toBe('Bearer')
         ->and($response->json('expiresAt'))->toBe('2026-09-20T15:20:00Z')
-        ->and(array_keys($response->json()))->toBe(['token', 'tokenType', 'expiresAt']);
+        // The response says nothing about the caller. signInProviders describes the
+        // deployment, not the person: which sign-in buttons are worth showing at all.
+        ->and(array_keys($response->json()))->toBe(['token', 'tokenType', 'expiresAt', 'signInProviders']);
 
     $claims = app(TokenService::class)->verify($response->json('token'));
     expect($claims['cli'])->toBe($client)

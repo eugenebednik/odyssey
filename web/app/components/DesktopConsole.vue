@@ -91,7 +91,7 @@ const QUICK = ['I want to bike today', 'Show me museums', "I'm here and hungry",
     <div class="ody-hair" style="opacity: 0.35; margin-top: auto" />
     <GroupTripPanel
       :account="trips.account" :trip="trips.trip" :my-trips="trips.myTrips" :sharing="trips.sharing" :awaiting-fix="trips.awaitingFix"
-      :busy="trips.busy" :error="trips.error" :joining="trips.joining"
+      :busy="trips.busy" :error="trips.error" :joining="trips.joining" :providers="trips.providers"
       @sign-in="signIn" @create="trips.create" @join="trips.join" @open="trips.open"
       @start-sharing="trips.startSharing" @stop-sharing="trips.stopSharing"
       @leave="trips.leave" @end="trips.end" @close="trips.close"

@@ -28,6 +28,7 @@ function harness(apiOverrides: Partial<TripDeps['api']> = {}) {
 
   const api = {
     isSignedIn: false,
+    signInProviders: ['apple', 'google'] as ('apple' | 'google')[],
     signIn: vi.fn(async () => ({ id: 'u1', displayName: 'Roman', email: null, provider: 'apple' as const })),
     signOut: vi.fn(),
     me: vi.fn(async () => ({ account: { id: 'u1', displayName: 'Roman', email: null, provider: 'apple' as const } })),
@@ -298,6 +299,26 @@ describe('the map', () => {
     h.trip.close()
 
     expect(h.timerCount()).toBe(0)
+  })
+})
+
+describe('which sign-in buttons to show', () => {
+  // Sign in with Apple needs a paid Apple developer enrolment. A deployment without one should
+  // show a Google button and no Apple button, rather than one that can only fail.
+  it('offers only the providers the deployment can actually use', async () => {
+    const h = harness({ signInProviders: ['google'] } as never)
+
+    await h.trip.restore()
+
+    expect(h.trip.providers.value).toEqual(['google'])
+  })
+
+  it('offers none when signing in is not set up at all', async () => {
+    const h = harness({ signInProviders: [] } as never)
+
+    await h.trip.restore()
+
+    expect(h.trip.providers.value).toEqual([])
   })
 })
 

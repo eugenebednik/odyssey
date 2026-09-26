@@ -143,6 +143,7 @@ export class ApiClient {
   private readonly store: TokenStore
   /** Set while signed in; used in place of the anonymous session token. */
   private accountToken: string | null = null
+  private providers: ('apple' | 'google')[] = []
 
   constructor(options: ApiClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '')
@@ -155,6 +156,15 @@ export class ApiClient {
 
   get isSignedIn(): boolean {
     return this.accountToken !== null
+  }
+
+  /**
+   * Which sign-in providers this deployment can actually use, learned from the session
+   * response. Empty until the first session, which is the honest answer: better to show no
+   * buttons for a moment than one that can only fail.
+   */
+  get signInProviders(): ('apple' | 'google')[] {
+    return this.providers
   }
 
   // ---- accounts ----------------------------------------------------------------
@@ -293,6 +303,7 @@ export class ApiClient {
     this.pendingSession ??= this.send<SessionResponse>('/v1/session', { client: 'web' }, null)
       .then((session) => {
         this.token = session.token
+        this.providers = Array.isArray(session.signInProviders) ? session.signInProviders : []
         const expires = Date.parse(session.expiresAt)
         this.tokenExpiresAt = Number.isNaN(expires) ? this.now() + 5 * 60_000 : expires
         return session.token

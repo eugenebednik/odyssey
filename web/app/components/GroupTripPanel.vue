@@ -13,6 +13,8 @@ const props = defineProps<{
   error: string | null
   /** Set when a share link was opened but no name has been given yet. */
   joining: string | null
+  /** Which sign-in buttons can actually work on this deployment. */
+  providers?: ('apple' | 'google')[]
 }>()
 
 const emit = defineEmits<{
@@ -27,6 +29,8 @@ const emit = defineEmits<{
   'end': []
   'close': []
 }>()
+
+const available = computed(() => props.providers ?? [])
 
 const tripName = ref('')
 const joinName = ref('')
@@ -168,15 +172,24 @@ function submitJoin(): void {
     <!-- 4. Signed out. Everything else in Odyssey works without this. -->
     <div v-else class="ody-trip-body" data-test="trip-signed-out">
       <p class="ody-trip-copy">Planning works without an account. Sign in to start a group trip and see where everyone is.</p>
-      <div class="ody-trip-row">
-        <button type="button" class="ody-chip2 ody-trip-provider" :disabled="busy" data-test="sign-in-apple" @click="emit('sign-in', 'apple')">
+      <!-- Only the providers this deployment can actually use. Sign in with Apple needs a paid
+           Apple developer enrolment, so a button that can only fail is not offered at all. -->
+      <div v-if="available.length" class="ody-trip-row">
+        <button
+          v-if="available.includes('apple')" type="button" class="ody-chip2 ody-trip-provider"
+          :disabled="busy" data-test="sign-in-apple" @click="emit('sign-in', 'apple')"
+        >
            Sign in with Apple
         </button>
-        <button type="button" class="ody-chip2 ody-trip-provider" :disabled="busy" data-test="sign-in-google" @click="emit('sign-in', 'google')">
+        <button
+          v-if="available.includes('google')" type="button" class="ody-chip2 ody-trip-provider"
+          :disabled="busy" data-test="sign-in-google" @click="emit('sign-in', 'google')"
+        >
           Sign in with Google
         </button>
       </div>
-      <p class="ody-trip-note">No password. We keep your name, and your email if the provider gives us one.</p>
+      <p v-if="available.length" class="ody-trip-note">No password. We keep your name, and your email if the provider gives us one.</p>
+      <p v-else class="ody-trip-note" data-test="no-providers">Signing in is not set up on this deployment yet, so group trips are unavailable. Everything else works as usual.</p>
     </div>
   </section>
 </template>

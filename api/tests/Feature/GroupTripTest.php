@@ -1,5 +1,6 @@
 <?php
 
+use App\Integrations\Mock\MockIdentity;
 use App\Models\SavedPlan;
 use App\Models\Trip;
 use App\Models\TripMember;
@@ -251,6 +252,26 @@ describe('accounts', function () {
         test()->postJson('/v1/auth/sign-in', ['provider' => 'apple', 'idToken' => 'not-a-real-token'], bearer())
             ->assertStatus(401)
             ->assertJsonPath('error.code', 'identity_rejected');
+    });
+});
+
+describe('which sign-in providers are on offer', function () {
+    it('tells the client at session time, so it never offers a button that cannot work', function () {
+        app()->instance(AccountService::class, new AccountService([
+            'google' => new MockIdentity('google'),
+        ]));
+
+        test()->postJson('/v1/session', ['client' => 'web'])
+            ->assertCreated()
+            ->assertJsonPath('signInProviders', ['google']);
+    });
+
+    it('offers none when neither is configured', function () {
+        app()->instance(AccountService::class, new AccountService([]));
+
+        test()->postJson('/v1/session', ['client' => 'web'])
+            ->assertCreated()
+            ->assertJsonPath('signInProviders', []);
     });
 });
 
