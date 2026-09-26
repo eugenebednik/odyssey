@@ -229,8 +229,14 @@ class AppServiceProvider extends ServiceProvider
             $settings = config("odyssey.identity.$provider");
             $clientIds = $settings['client_ids'] ?? [];
 
-            if (! $this->live("identity.$provider", $clientIds === [] ? null : 'configured')) {
-                $verifiers[$provider] = new MockIdentity($provider);
+            if ($clientIds === []) {
+                // Sign-in is optional: it unlocks hosting a trip and saving a plan, and nothing
+                // else. So an unconfigured provider is simply absent — the endpoint answers
+                // sign_in_unavailable — rather than taking the whole API down and with it the
+                // anonymous planning that needs no account at all.
+                if (! $this->app->isProduction() && config('odyssey.provider_mode') !== 'live') {
+                    $verifiers[$provider] = new MockIdentity($provider);
+                }
 
                 continue;
             }
