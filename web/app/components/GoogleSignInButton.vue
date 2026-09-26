@@ -23,14 +23,35 @@ const emit = defineEmits<{ credential: [idToken: string], failed: [message: stri
 const busy = ref(false)
 let popup: Window | null = null
 let onMessage: ((event: MessageEvent) => void) | null = null
+/** Echoed back by Google in the fragment: this is what matches a reply to this window. */
+let state = ''
+/** Carried *inside* the token as a claim, not echoed — so it is checked against the token. */
 let nonce = ''
 
 const AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth'
 
-function randomNonce(): string {
+function randomToken(): string {
   const bytes = new Uint8Array(16)
   crypto.getRandomValues(bytes)
   return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+/**
+ * The `nonce` claim out of an identity token, without verifying anything.
+ *
+ * Reading a token we have not verified is only safe because of what this is used for: checking
+ * that the token answers *this* attempt before sending it on. The API is what decides whether
+ * the token is genuine, by checking its signature against Google's published keys.
+ */
+function nonceClaim(idToken: string): string | null {
+  try {
+    const payload = idToken.split('.')[1]
+    if (!payload) return null
+    const json = atob(payload.replace(/-/g, '+').replace(/_/g, '/'))
+    return (JSON.parse(json) as { nonce?: string }).nonce ?? null
+  } catch {
+    return null
+  }
 }
 
 function cleanUp(): void {
@@ -43,7 +64,8 @@ function cleanUp(): void {
 function signIn(): void {
   if (props.disabled || busy.value || !props.clientId) return
 
-  nonce = randomNonce()
+  state = randomToken()
+  nonce = randomToken()
   const redirectUri = `${window.location.origin}/auth/google`
   const url = new URL(AUTH_ENDPOINT)
   url.search = new URLSearchParams({
@@ -51,6 +73,7 @@ function signIn(): void {
     response_type: 'id_token',
     scope: 'openid email profile',
     redirect_uri: redirectUri,
+    state,
     nonce,
     // Always ask which account, rather than silently reusing one — several people share a
     // laptop and a trip is not something to join as the wrong person.
@@ -69,8 +92,10 @@ function signIn(): void {
   onMessage = (event: MessageEvent) => {
     // Only our own callback page may speak, and only about this attempt.
     if (event.origin !== window.location.origin) return
-    const data = event.data as { source?: string, idToken?: string, nonce?: string, error?: string } | null
+    const data = event.data as { source?: string, idToken?: string, state?: string, error?: string } | null
     if (!data || data.source !== 'odyssey-google-auth') return
+    // A reply for a different attempt belongs to a different window; leave it alone.
+    if (data.state !== state) return
 
     popup?.close()
 
@@ -80,8 +105,9 @@ function signIn(): void {
       return
     }
 
-    // A token for a different attempt is a replay; drop it.
-    if (!data.idToken || data.nonce !== nonce) {
+    // The nonce lives inside the token, so a replayed one fails here even though its state
+    // was right.
+    if (!data.idToken || nonceClaim(data.idToken) !== nonce) {
       emit('failed', 'That sign-in could not be matched to this window. Try again.')
       cleanUp()
       return
