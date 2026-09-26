@@ -7,6 +7,8 @@ import type { Coordinates, Radius } from '~/types/api'
 // One interface over both maps: the live Google map when a browser key is configured, the
 // mockup's CSS map otherwise (or if Google fails to load). Both pan and zoom freely.
 const props = defineProps<{
+  /** Group-trip members currently on the map; passed straight through to the map. */
+  members?: { id: string, displayName: string, isHost: boolean, position: { lat: number, lng: number } | null }[]
   user: Coordinates | null
   center: Coordinates | null
   venues: VenueView[]
@@ -55,7 +57,7 @@ const controlsStyle = computed(() =>
     <template v-if="live">
       <GoogleMap
         ref="handle" :api-key="config.public.googleMapsKey" :map-id="config.public.googleMapsMapId || undefined" :user="user" :center="center"
-        :venues="venues" :radius="radius" :radius-meters="radiusMeters" :area-moved="areaMoved" :plan-path="planPath" :padding="padding" :mobile="mobile"
+        :venues="venues" :radius="radius" :radius-meters="radiusMeters" :area-moved="areaMoved" :plan-path="planPath" :padding="padding" :mobile="mobile" :members="members"
         @select="$emit('select', $event)" @failed="googleFailed = true" @update:panned="panned = $event"
         @preview-radius="$emit('preview-radius', $event)" @preview-center="$emit('preview-center', $event)" @commit-area="$emit('commit-area')"
       />
@@ -63,7 +65,7 @@ const controlsStyle = computed(() =>
       <div class="ody-atmos" aria-hidden="true" />
     </template>
     <PlaceholderMap
-      v-else ref="handle" :user="user" :center="center" :venues="venues" :radius="radius" :radius-meters="radiusMeters" :area-moved="areaMoved"
+      v-else ref="handle" :user="user" :center="center" :venues="venues" :radius="radius" :radius-meters="radiusMeters" :area-moved="areaMoved" :members="members"
       :plan-path="planPath" :padding="padding" :mobile="mobile" @select="$emit('select', $event)" @update:panned="panned = $event"
       @preview-radius="$emit('preview-radius', $event)" @preview-center="$emit('preview-center', $event)" @commit-area="$emit('commit-area')"
     />

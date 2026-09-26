@@ -2,6 +2,7 @@
 import { importLibrary, setOptions } from '@googlemaps/js-api-loader'
 import { h, onBeforeUnmount, onMounted, ref, render, watch } from 'vue'
 import RadarOverlay from '~/components/RadarOverlay.vue'
+import MemberPin from '~/components/MemberPin.vue'
 import UserPin from '~/components/UserPin.vue'
 import { centerAfterReveal, createCameraTracker, isAway, revealDelta, type Padding, type Point } from '~/lib/mapCamera'
 import type { VenueView } from '~/lib/planner'
@@ -15,6 +16,8 @@ import { buildPinElement, updatePinElement } from '~/utils/pin'
 // radar, the user pin and the venue pins, polylines for the route and the "moved" link — so it all
 // stays glued to the map while the user pans and zooms. The camera is never locked.
 const props = defineProps<{
+  /** Other people in a group trip who are currently on the map. */
+  members?: { id: string, displayName: string, isHost: boolean, position: { lat: number, lng: number } | null }[]
   apiKey: string
   mapId?: string
   user: Coordinates | null
@@ -217,6 +220,39 @@ function syncArea() {
   }
 }
 
+/**
+ * One overlay per person, reused across refreshes and removed when they stop sharing or leave.
+ * Rebuilding them every five seconds would make the pins flicker as the trip refreshes.
+ */
+const memberPins = new Map<string, HtmlOverlay>()
+
+function syncMembers() {
+  if (!map || !Overlay) return
+
+  const live = (props.members ?? []).filter((m) => m.position !== null)
+  const seen = new Set(live.map((m) => m.id))
+
+  for (const [id, overlay] of memberPins) {
+    if (!seen.has(id)) {
+      overlay.setMap(null)
+      memberPins.delete(id)
+    }
+  }
+
+  for (const member of live) {
+    let overlay = memberPins.get(member.id)
+    if (!overlay) {
+      const node = document.createElement('div')
+      node.style.pointerEvents = 'none'
+      overlay = new Overlay(member.position as google.maps.LatLngLiteral, node, Z.user - 1)
+      overlay.setMap(map)
+      memberPins.set(member.id, overlay)
+    }
+    overlay.setPosition(member.position as google.maps.LatLngLiteral)
+    render(h(MemberPin, { name: member.displayName, host: member.isHost }), overlay.el)
+  }
+}
+
 function onUserChanged() {
   if (!map) return
   syncArea()
@@ -385,6 +421,8 @@ watch([() => props.user?.lat, () => props.user?.lng], onUserChanged)
 watch([() => props.center?.lat, () => props.center?.lng, () => props.radiusMeters, () => props.radius.unit, () => props.areaMoved, () => props.mobile], syncArea)
 watch(() => [props.venues, props.mobile], syncPins, { deep: false })
 watch(() => props.planPath, syncPlan)
+// Deep, because the refresh replaces positions inside the same member objects.
+watch(() => props.members, syncMembers, { deep: true })
 watch(() => props.radiusMeters, fitGrownRadar)
 watch(() => props.venues.find((v) => v.selected)?.venue.id, () => syncRoute(true))
 

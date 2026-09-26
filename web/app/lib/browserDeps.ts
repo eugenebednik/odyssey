@@ -136,6 +136,7 @@ export function browserDeps(apiBase: string): PlannerDeps {
   return {
     api: new ApiClient({ baseUrl: apiBase }),
     getPosition: getDevicePosition,
+    watchPosition: watchDevicePosition,
     now: () => new Date(),
     prefs: plannerPrefs,
     legal: createLegalLoader({ baseUrl: apiBase }),

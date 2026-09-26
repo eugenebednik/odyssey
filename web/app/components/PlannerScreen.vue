@@ -3,10 +3,13 @@ import { computed, nextTick, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useIsMobile } from '~/composables/useIsMobile'
 import { panelPadding } from '~/lib/mapCamera'
 import { usePlannerStore } from '~/stores/planner'
+import { useTripStore } from '~/stores/trip'
 
 // One screen, one state machine (lib/planner.ts). 2a and 2b differ only in chrome.
 const planner = usePlannerStore()
 const isMobile = useIsMobile()
+// Group-trip pins ride on the same map as everything else.
+const trips = useTripStore()
 
 const padding = computed(() =>
   panelPadding({ mobile: isMobile.value, sheetHeight: planner.sheetHeight, hasDetail: planner.hasSel, hasLocation: planner.hasLoc }),
@@ -43,7 +46,8 @@ onBeforeUnmount(() => clearInterval(clock))
   <main class="ody-app" :class="{ 'is-mobile': isMobile }">
     <MapCanvas
       :user="planner.loc" :center="planner.center" :venues="planner.venues" :radius="planner.radius" :radius-meters="planner.radiusMeters"
-      :area-moved="planner.areaMoved" :plan-path="planner.planPath" :padding="padding" :dimmed="!planner.hasLoc" :mobile="isMobile" @select="planner.select"
+      :area-moved="planner.areaMoved" :plan-path="planner.planPath" :padding="padding" :dimmed="!planner.hasLoc" :mobile="isMobile"
+      :members="trips.pins" @select="planner.select"
       @preview-radius="planner.previewRadius" @preview-center="planner.previewSearchCenter" @commit-area="planner.commitSearchArea()"
       @recenter-area="planner.recenterSearchArea()"
     />

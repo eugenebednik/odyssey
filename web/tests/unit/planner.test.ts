@@ -27,6 +27,9 @@ function setup(options: { position?: 'ok' | 'denied'; saved?: Partial<Prefs> | n
   const clock = { now: new Date(2026, 8, 20, 14, 20) }
   const saved: Prefs[] = []
   const files: { blob: Blob; filename: string }[] = []
+  const fixes: ((c: { lat: number, lng: number }) => void)[] = []
+  const errors: ((e: unknown) => void)[] = []
+  const stopFix = vi.fn()
   const api = {
     searchLocations: vi.fn(async (query: string): Promise<LocationSearchResponse> => ({ results: [{ ...LISBON, label: `${query} (found)` }] })),
     reverseLocation: vi.fn(async (): Promise<ReverseLocationResponse> => ({ location: LISBON })),
@@ -55,8 +58,15 @@ function setup(options: { position?: 'ok' | 'denied'; saved?: Partial<Prefs> | n
     locale: () => options.locale,
     legal: { cached: () => ({ content: BUNDLED_LEGAL, source: 'bundle' as const }), refresh: async () => ({ content: LIVE_LEGAL, source: 'network' as const }) },
     saveFile: (blob, filename) => void files.push({ blob, filename }),
+    watchPosition: (onFix, onError) => {
+      fixes.push(onFix)
+      errors.push(onError)
+      return stopFix
+    },
   }
-  return { planner: createPlanner(deps), api, deps, clock, saved, files }
+  return { planner: createPlanner(deps), api, deps, clock, saved, files, stopFix,
+    fix: (c: { lat: number, lng: number }) => fixes.forEach((f) => f(c)),
+    failFix: (e: unknown) => errors.forEach((f) => f(e)) }
 }
 
 describe('location gate → locating → idle', () => {
@@ -1240,5 +1250,56 @@ describe('about / legal', () => {
     const planner = createPlanner({ ...ctx.deps, legal: undefined })
     await planner.init()
     expect(planner.legal.value).toEqual(BUNDLED_LEGAL)
+  })
+})
+
+// The "You" pin follows the person as they walk. The user asked for live movement; they also
+// asked that it not re-run the search, because every search is a paid Places call.
+describe('following the device as it moves', () => {
+  it('moves the pin without clearing results or searching again', async () => {
+    const ctx = setup()
+    await ctx.planner.useDevice()
+    await ctx.planner.submitPrompt('Show me museums')
+    const searchesBefore = ctx.api.searchVenues.mock.calls.length
+    const resultsBefore = ctx.planner.venues.value.length
+
+    ctx.fix({ lat: LISBON.lat + 0.004, lng: LISBON.lng })
+    await Promise.resolve()
+
+    expect(ctx.planner.loc.value?.lat).toBeCloseTo(LISBON.lat + 0.004, 5)
+    expect(ctx.api.searchVenues.mock.calls.length).toBe(searchesBefore)
+    expect(ctx.planner.venues.value).toHaveLength(resultsBefore)
+  })
+
+  // GPS jitters by a few metres while standing still; a pin twitching on the spot reads as a fault.
+  it('ignores jitter smaller than the movement threshold', async () => {
+    const ctx = setup()
+    await ctx.planner.useDevice()
+
+    ctx.fix({ lat: LISBON.lat + 0.00002, lng: LISBON.lng })
+
+    expect(ctx.planner.loc.value?.lat).toBe(LISBON.lat)
+  })
+
+  // If the person said they are in Porto, the device disagreeing does not get a vote.
+  it('never overrides a location the person typed in', async () => {
+    const ctx = setup()
+    await ctx.planner.useDevice()
+    await ctx.planner.submitLocation('Porto')
+
+    ctx.fix({ lat: LISBON.lat + 0.01, lng: LISBON.lng })
+
+    expect(ctx.planner.locSource.value).toBe('manual')
+    expect(ctx.planner.loc.value?.lat).not.toBeCloseTo(LISBON.lat + 0.01, 4)
+  })
+
+  it('stops the watch when following stops', async () => {
+    const ctx = setup()
+    await ctx.planner.useDevice()
+
+    ctx.planner.stopFollowing()
+
+    expect(ctx.stopFix).toHaveBeenCalled()
+    expect(ctx.planner.following.value).toBe(false)
   })
 })
