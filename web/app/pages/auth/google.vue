@@ -15,10 +15,11 @@ definePageMeta({ layout: false })
 
 onMounted(() => {
   const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ''))
+  // Google echoes `state`; the nonce travels inside the token as a claim, so it is not here.
   const message = {
     source: 'odyssey-google-auth',
     idToken: fragment.get('id_token') ?? undefined,
-    nonce: fragment.get('nonce') ?? undefined,
+    state: fragment.get('state') ?? undefined,
     error: fragment.get('error') ?? (fragment.get('id_token') ? undefined : 'no_token'),
   }
 
