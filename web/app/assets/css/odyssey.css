@@ -709,3 +709,35 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
   background: #0f1019; color: #b2b6ca; font-size: 13px;
 }
 .ody-auth-hint { color: #75798c; font-size: 11px; }
+
+/* — group trip: invite, section headings, and the one destructive action — */
+.ody-trip-invite {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 9px 12px; border-radius: 10px;
+  box-shadow: inset 0 0 0 1px rgba(233, 233, 237, 0.10);
+}
+.ody-trip-invite-code { min-width: 0; }
+.ody-trip-invite-label { color: #75798c; }
+/* The code is read aloud and retyped, so it is spaced and unmistakable. */
+.ody-trip-code {
+  font: 15px ui-monospace, Menlo, monospace; letter-spacing: 0.18em;
+  color: #d2cefd; margin-top: 2px;
+}
+.ody-trip-copybtn { flex: none; }
+
+.ody-trip-section {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  margin-top: 4px; padding-top: 8px; border-top: 1px solid rgba(233, 233, 237, 0.06);
+}
+.ody-trip-count { color: #75798c; }
+
+/* Kept apart from everything above it: ending a trip is the only thing here that cannot be
+   undone, and it should not sit shoulder to shoulder with a copy button. */
+.ody-trip-danger { margin-top: 6px; padding-top: 8px; border-top: 1px solid rgba(233, 233, 237, 0.06); }
+.ody-trip-destructive {
+  background: none; border: 0; padding: 4px 0; cursor: pointer; font: inherit; font-size: 12px;
+  color: #75798c; transition: color 0.15s;
+}
+.ody-trip-destructive:hover { color: #c98b8b; }
+/* Armed: it now means it, and says so before it happens. */
+.ody-trip-destructive.is-armed { color: #e08b8b; font-weight: 500; }

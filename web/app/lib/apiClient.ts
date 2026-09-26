@@ -60,8 +60,35 @@ export function describeError(err: unknown): { label: string; message: string } 
     }
     case 'upstream_failed':
       return { label: 'Service unavailable', message: 'Venue data is unavailable right now. Try again shortly.' }
-    default:
-      return { label: 'Something went wrong', message: 'Please try again.' }
+
+    // Group trips and accounts. The API writes these for people to read and they never leak
+    // internals, so the useful ones are worth saying rather than flattening.
+    case 'trip_not_found':
+      return { label: 'Trip not found', message: 'That trip link is not valid any more. It may have expired or been ended.' }
+    case 'not_a_member':
+      return { label: 'Not in this trip', message: 'Open the invite link again to rejoin this trip.' }
+    case 'not_the_host':
+      return { label: 'Host only', message: 'Only the person who started this trip can end it.' }
+    case 'trip_full':
+      return { label: 'Trip is full', message: 'This trip already has as many people as it can hold.' }
+    case 'sign_in_required':
+      return { label: 'Sign in', message: 'Sign in to start a group trip.' }
+    case 'sign_in_unavailable':
+      return { label: 'Unavailable', message: 'That way of signing in is not set up yet.' }
+    case 'identity_rejected':
+      return { label: 'Sign-in failed', message: 'That sign-in could not be verified. Try again.' }
+
+    default: {
+      // The API's own message beats a shrug — but only for the errors it writes *for people*.
+      // A 5xx can carry internals (a driver's SQLSTATE, a stack frame), and those are never
+      // shown, whatever the server said. Swallowing everything is how "Please try again."
+      // came to stand for an expired link and a full trip alike; passing everything through
+      // is how a database error ends up on someone's screen.
+      const speaksToPeople = err.status > 0 && err.status < 500
+      const message = speaksToPeople ? err.message?.trim() : ''
+
+      return { label: 'Something went wrong', message: message || 'Please try again.' }
+    }
   }
 }
 
