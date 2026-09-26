@@ -43,7 +43,14 @@ export class ApiError extends Error {
 
 /** Short, human copy for the toast — never echoes server internals. */
 export function describeError(err: unknown): { label: string; message: string } {
-  if (!(err instanceof ApiError)) return { label: 'Something went wrong', message: 'Please try again.' }
+  if (!(err instanceof ApiError)) {
+    // Not an API failure at all: a fault in our own code. Saying "try again" invites someone
+    // to repeat something that will fail identically, so it says what it is — and the real
+    // error goes to the console, because otherwise it is lost entirely.
+    if (typeof console !== 'undefined') console.error('[odyssey] unexpected failure', err)
+
+    return { label: 'Something went wrong', message: 'Odyssey hit an unexpected problem. Reloading the page usually clears it.' }
+  }
   switch (err.code) {
     case 'network_error':
       return { label: 'Offline', message: "Can't reach Odyssey. Check your connection and try again." }
@@ -86,8 +93,13 @@ export function describeError(err: unknown): { label: string; message: string } 
       // is how a database error ends up on someone's screen.
       const speaksToPeople = err.status > 0 && err.status < 500
       const message = speaksToPeople ? err.message?.trim() : ''
+      if (message) return { label: 'Something went wrong', message }
 
-      return { label: 'Something went wrong', message: message || 'Please try again.' }
+      // A 5xx is ours, not theirs, and saying so is more use than "try again" — which for a
+      // long time was all anyone was told, whatever had actually happened.
+      return err.status >= 500
+        ? { label: 'Odyssey is having trouble', message: 'Something went wrong at our end. Try again in a moment.' }
+        : { label: 'Something went wrong', message: 'Please try again.' }
     }
   }
 }

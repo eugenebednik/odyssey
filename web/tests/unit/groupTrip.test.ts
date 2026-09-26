@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '~/lib/apiClient'
 import { createGroupTrip, type TripDeps } from '~/lib/groupTrip'
 import type { Trip } from '~/types/api'
 
@@ -280,14 +281,38 @@ describe('the map', () => {
     expect(h.trip.you.value?.displayName).toBe('Roman')
   })
 
-  it('closes the trip when it has expired or been ended underneath us', async () => {
-    const h = harness({ trip: vi.fn(async () => { throw new Error('trip_not_found') }) })
+  it('closes the trip when it has genuinely gone', async () => {
+    const gone = new ApiError({ code: 'trip_not_found', status: 404, message: 'gone' })
+    const h = harness({ trip: vi.fn(async () => { throw gone }) })
     await h.trip.create('Lisbon weekend')
 
     await h.trip.refresh()
 
     expect(h.trip.trip.value).toBeNull()
     expect(h.store.get('K7M2PQ4T')).toBeUndefined()
+  })
+
+  // A blip used to throw someone out of a live trip and delete the pass that would have let
+  // them back in without rejoining — for one failed request out of a refresh every 5 seconds.
+  it('rides out a transient failure without closing the trip or dropping the pass', async () => {
+    const blip = new ApiError({ code: 'server_error', status: 503, message: 'upstream hiccup' })
+    const h = harness({ trip: vi.fn(async () => { throw blip }) })
+    await h.trip.create('Lisbon weekend')
+
+    await h.trip.refresh()
+
+    expect(h.trip.trip.value).not.toBeNull()
+    expect(h.store.get('K7M2PQ4T')).toBe('pass-1')
+  })
+
+  it('clears an earlier complaint once a refresh works again', async () => {
+    const h = harness()
+    await h.trip.create('Lisbon weekend')
+    h.trip.error.value = 'something earlier'
+
+    await h.trip.refresh()
+
+    expect(h.trip.error.value).toBeNull()
   })
 
   it('stops both timers when the trip closes', async () => {
