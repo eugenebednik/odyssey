@@ -1,0 +1,333 @@
+import { computed, ref } from 'vue'
+import type { Account, Trip, TripMember } from '~/types/api'
+import type { ApiClient } from './apiClient'
+import { describeError } from './apiClient'
+
+/**
+ * Group trips: signing in, hosting, joining by link, and putting yourself on the map.
+ *
+ * Kept out of any component so it can be tested without a browser, the same way planner.ts is.
+ * Everything that touches the outside world — the API, geolocation, timers, storage — arrives
+ * through `deps`.
+ *
+ * Two behaviours here are promises rather than implementation details, and the privacy policy
+ * says both out loud:
+ *
+ *  - Sharing only runs while Odyssey is actually on screen. `stopWatching` is called the moment
+ *    the page is hidden, so a phone in a pocket is not quietly reporting its position.
+ *  - Switching sharing off erases the position server-side rather than just stopping the sends.
+ */
+
+export interface TripDeps {
+  api: Pick<ApiClient,
+    'signIn' | 'signOut' | 'me' | 'deleteAccount' | 'isSignedIn' |
+    'createTrip' | 'myTrips' | 'joinTrip' | 'trip' | 'putPosition' | 'stopSharing' | 'leaveTrip' | 'endTrip'>
+  /** Starts a continuous fix; returns a function that stops it. */
+  watchPosition: (onFix: (fix: { lat: number, lng: number, accuracyM?: number }) => void, onError: (err: unknown) => void) => () => void
+  /** Remembers one trip pass per trip code, so a reload does not add a second pin. */
+  passes: { read: (code: string) => string | null, write: (code: string, pass: string | null) => void }
+  setInterval: (fn: () => void, ms: number) => number
+  clearInterval: (handle: number) => void
+  setTimeout: (fn: () => void, ms: number) => number
+  clearTimeout: (handle: number) => void
+}
+
+/** How often we send our own position, and how often we ask where everyone else is. */
+export const PING_INTERVAL_MS = 5_000
+export const REFRESH_INTERVAL_MS = 5_000
+/**
+ * How long to wait for a first fix before giving up. Granting permission is not the same as
+ * having a position: a desktop with no location provider leaves watchPosition pending forever,
+ * neither succeeding nor erroring, and the switch would sit there claiming to share.
+ */
+export const FIRST_FIX_DEADLINE_MS = 20_000
+
+export function createGroupTrip(deps: TripDeps) {
+  const account = ref<Account | null>(null)
+  const trip = ref<Trip | null>(null)
+  const myTrips = ref<Trip[]>([])
+  const sharing = ref(false)
+  /** True between asking to share and the first position actually reaching the server. */
+  const awaitingFix = ref(false)
+  const busy = ref(false)
+  const error = ref<string | null>(null)
+  /** Set when a link was opened but no name has been given yet. */
+  const joining = ref<string | null>(null)
+
+  let pass: string | null = null
+  let stopFix: (() => void) | null = null
+  let refreshTimer: number | null = null
+  let pingTimer: number | null = null
+  let fixDeadline: number | null = null
+  let latest: { lat: number, lng: number, accuracyM?: number } | null = null
+
+  const isSignedIn = computed(() => account.value !== null)
+  const members = computed<TripMember[]>(() => trip.value?.members ?? [])
+  /** Everyone with something worth drawing — the map shows nothing for the rest. */
+  const pins = computed(() => members.value.filter((m) => m.position !== null))
+  const you = computed(() => members.value.find((m) => m.isYou) ?? null)
+
+  function fail(err: unknown): void {
+    error.value = describeError(err).message
+  }
+
+  async function guard<T>(run: () => Promise<T>): Promise<T | null> {
+    busy.value = true
+    error.value = null
+    try {
+      return await run()
+    } catch (err) {
+      fail(err)
+      return null
+    } finally {
+      busy.value = false
+    }
+  }
+
+  // ---- account ------------------------------------------------------------------
+
+  async function signIn(provider: 'apple' | 'google', idToken: string, name?: string): Promise<void> {
+    await guard(async () => {
+      account.value = await deps.api.signIn(provider, idToken, name)
+      await loadMyTrips()
+    })
+  }
+
+  /** Picks up a session kept from a previous visit, quietly — a failure just means signed out. */
+  async function restore(): Promise<void> {
+    if (!deps.api.isSignedIn) return
+    try {
+      account.value = (await deps.api.me()).account
+      await loadMyTrips()
+    } catch {
+      account.value = null
+    }
+  }
+
+  function signOut(): void {
+    deps.api.signOut()
+    account.value = null
+    myTrips.value = []
+  }
+
+  async function deleteAccount(): Promise<void> {
+    await guard(async () => {
+      await deps.api.deleteAccount()
+      stopWatching()
+      account.value = null
+      myTrips.value = []
+      trip.value = null
+      pass = null
+    })
+  }
+
+  async function loadMyTrips(): Promise<void> {
+    try {
+      myTrips.value = (await deps.api.myTrips()).trips
+    } catch {
+      myTrips.value = []
+    }
+  }
+
+  // ---- hosting and joining ------------------------------------------------------
+
+  async function create(name: string): Promise<void> {
+    await guard(async () => {
+      const created = await deps.api.createTrip(name)
+      adopt(created.trip, created.tripToken)
+      await loadMyTrips()
+    })
+  }
+
+  /**
+   * Opening a share link, or reopening one of your own trips.
+   *
+   * A pass held on this device rejoins silently. Without one, someone signed in is rejoined
+   * under their account name rather than being asked for one — the API hands a signed-in
+   * person their existing membership back, so a host does not get asked to join their own
+   * trip, and returning on a second device does not add a second pin. Only a guest with no
+   * account and no pass has to say what to call them.
+   */
+  async function open(code: string): Promise<void> {
+    const existing = deps.passes.read(code)
+
+    if (existing !== null) {
+      const opened = await guard(() => deps.api.trip(code, existing))
+      if (opened !== null) {
+        adopt(opened.trip, existing)
+        return
+      }
+      // The pass is dead or the trip is gone; fall through and start again.
+      deps.passes.write(code, null)
+    }
+
+    if (account.value !== null) {
+      await join(code, account.value.displayName)
+      return
+    }
+
+    joining.value = code
+  }
+
+  async function join(code: string, displayName: string): Promise<void> {
+    await guard(async () => {
+      const joined = await deps.api.joinTrip(code, displayName)
+      adopt(joined.trip, joined.tripToken)
+      joining.value = null
+    })
+  }
+
+  function adopt(next: Trip, tripToken: string): void {
+    trip.value = next
+    pass = tripToken
+    deps.passes.write(next.code, tripToken)
+    sharing.value = next.members.find((m) => m.isYou)?.sharing ?? false
+    startRefreshing()
+  }
+
+  async function leave(): Promise<void> {
+    const code = trip.value?.code
+    if (!code || !pass) return
+    await guard(() => deps.api.leaveTrip(code, pass as string))
+    deps.passes.write(code, null)
+    close()
+  }
+
+  async function end(): Promise<void> {
+    const code = trip.value?.code
+    if (!code || !pass) return
+    await guard(() => deps.api.endTrip(code, pass as string))
+    deps.passes.write(code, null)
+    close()
+    await loadMyTrips()
+  }
+
+  /** Leaves the trip view without leaving the trip itself. */
+  function close(): void {
+    stopWatching()
+    stopRefreshing()
+    trip.value = null
+    pass = null
+    sharing.value = false
+  }
+
+  // ---- sharing where you are ----------------------------------------------------
+
+  async function startSharing(): Promise<void> {
+    if (!trip.value || !pass || stopFix) return
+    sharing.value = true
+    awaitingFix.value = true
+    error.value = null
+
+    stopFix = deps.watchPosition(
+      (fix) => {
+        latest = fix
+        // Send the first one at once rather than waiting out the interval: the point of
+        // turning this on is appearing on the map, and five seconds of nothing reads as broken.
+        if (awaitingFix.value) void flush()
+      },
+      (err) => {
+        fail(err)
+        void stopSharing()
+      },
+    )
+
+    // Sent on a timer rather than on every fix: a phone can report many times a second, and
+    // the map does not move meaningfully between them.
+    pingTimer = deps.setInterval(() => void flush(), PING_INTERVAL_MS)
+
+    // Permission granted with no position forthcoming is silent by design in the browser, so
+    // it needs its own deadline — otherwise the switch lies.
+    fixDeadline = deps.setTimeout(() => {
+      if (!awaitingFix.value) return
+      stopWatching()
+      error.value = 'Could not get a position from this device, so nothing was shared.'
+    }, FIRST_FIX_DEADLINE_MS)
+  }
+
+  async function flush(): Promise<void> {
+    const code = trip.value?.code
+    if (!code || !pass || !latest) return
+    try {
+      trip.value = (await deps.api.putPosition(code, pass, latest)).trip
+      awaitingFix.value = false
+      clearDeadline()
+    } catch (err) {
+      fail(err)
+    }
+  }
+
+  function clearDeadline(): void {
+    if (fixDeadline !== null) {
+      deps.clearTimeout(fixDeadline)
+      fixDeadline = null
+    }
+  }
+
+  /** Withdrawing consent: the position is erased on the server, not merely no longer sent. */
+  async function stopSharing(): Promise<void> {
+    const code = trip.value?.code
+    stopWatching()
+    if (!code || !pass) return
+    try {
+      trip.value = (await deps.api.stopSharing(code, pass)).trip
+    } catch (err) {
+      fail(err)
+    }
+  }
+
+  /**
+   * Stops the device reporting, without touching what the server holds. This is what the page
+   * being hidden calls: closing the tab is not the same as withdrawing consent, and the
+   * position we already sent ages out by itself within a few minutes.
+   */
+  function stopWatching(): void {
+    stopFix?.()
+    stopFix = null
+    latest = null
+    sharing.value = false
+    awaitingFix.value = false
+    clearDeadline()
+    if (pingTimer !== null) {
+      deps.clearInterval(pingTimer)
+      pingTimer = null
+    }
+  }
+
+  // ---- seeing everyone else -----------------------------------------------------
+
+  function startRefreshing(): void {
+    stopRefreshing()
+    refreshTimer = deps.setInterval(() => void refresh(), REFRESH_INTERVAL_MS)
+  }
+
+  function stopRefreshing(): void {
+    if (refreshTimer !== null) {
+      deps.clearInterval(refreshTimer)
+      refreshTimer = null
+    }
+  }
+
+  async function refresh(): Promise<void> {
+    const code = trip.value?.code
+    if (!code || !pass) return
+    try {
+      trip.value = (await deps.api.trip(code, pass)).trip
+    } catch (err) {
+      // A trip that has expired or been ended underneath us simply closes.
+      fail(err)
+      deps.passes.write(code, null)
+      close()
+    }
+  }
+
+  return {
+    account, trip, myTrips, sharing, awaitingFix, busy, error, joining,
+    isSignedIn, members, pins, you,
+    signIn, restore, signOut, deleteAccount,
+    create, open, join, leave, end, close,
+    startSharing, stopSharing, stopWatching, refresh,
+  }
+}
+
+export type GroupTrip = ReturnType<typeof createGroupTrip>
