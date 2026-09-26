@@ -19,8 +19,17 @@ php artisan route:cache >/dev/null
 
 # Bring the schema up to date before serving. Group trips need a database; without this a fresh
 # machine would answer every trip request with a missing-table error.
+#
+# A failure here must not stop the app starting. `set -e` is on, so an unreachable database —
+# one being moved between regions, say, or briefly down — would otherwise take the whole API
+# with it, including the searching and planning that never touch a database at all. Better to
+# serve those and have group trips fail loudly than to serve nothing.
 if [ -n "$DATABASE_URL" ] || [ -n "$DB_HOST" ]; then
-    php artisan migrate --force --no-interaction
+    if php artisan migrate --force --no-interaction; then
+        echo "odyssey: schema is up to date" >&2
+    else
+        echo "odyssey: MIGRATIONS FAILED — starting anyway; group trips and accounts will not work" >&2
+    fi
 fi
 
 php-fpm --daemonize
