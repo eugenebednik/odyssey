@@ -216,3 +216,23 @@ struct ModelsTests {
         #expect(bare.error.details == nil)
     }
 }
+
+@Suite("Sign-in providers in the session")
+struct SessionProvidersTests {
+    @Test func aSessionCarriesTheProvidersTheDeploymentCanUse() throws {
+        let json = #"{"token":"t","tokenType":"Bearer","expiresAt":"2026-09-20T15:20:00Z","signInProviders":["google"]}"#
+        let session = try APIClient.decode(Session.self, from: Data(json.utf8))
+
+        #expect(session.signInProviders == ["google"])
+    }
+
+    // An installed app can meet an API deployed before this field existed. That is "we were not
+    // told", not a broken response — and it must not stop the app getting a session at all.
+    @Test func anOlderResponseWithoutTheFieldStillDecodes() throws {
+        let json = #"{"token":"t","tokenType":"Bearer","expiresAt":"2026-09-20T15:20:00Z"}"#
+        let session = try APIClient.decode(Session.self, from: Data(json.utf8))
+
+        #expect(session.signInProviders.isEmpty)
+        #expect(session.token == "t")
+    }
+}
