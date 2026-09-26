@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { Account, Trip, TripMember } from '~/types/api'
 
 const props = defineProps<{
@@ -42,16 +42,26 @@ const tripName = ref('')
 const joinName = ref('')
 const copied = ref(false)
 
+/**
+ * Ending a trip deletes it for everyone, every member and every last position, and cannot be
+ * undone. Leaving removes you. Neither should happen by brushing a button, so both ask once —
+ * inline, because a modal thrown over a map is worse than a second tap.
+ */
+const confirming = ref<'end' | 'leave' | null>(null)
+watch(() => props.trip?.code, () => (confirming.value = null))
+
 const expiresIn = computed(() => {
   if (!props.trip) return ''
   const days = Math.max(0, Math.ceil((Date.parse(props.trip.expiresAt) - Date.now()) / 86_400_000))
-  return days === 1 ? 'Expires tomorrow' : `Expires in ${days} days`
+  return days <= 1 ? 'Ends tomorrow' : `Ends in ${days} days`
 })
 
-/** Everyone in the list, with the people on the map first — that is what the host is reading for. */
+/** People on the map first: that is what the list is read for. */
 const ordered = computed<TripMember[]>(() =>
   [...(props.trip?.members ?? [])].sort((a, b) => Number(b.position !== null) - Number(a.position !== null)),
 )
+
+const onMap = computed(() => ordered.value.filter((m) => m.position !== null).length)
 
 function statusOf(member: TripMember): string {
   if (member.position !== null) return 'On the map'
@@ -64,9 +74,9 @@ async function copyLink(): Promise<void> {
   try {
     await navigator.clipboard.writeText(props.trip.shareUrl)
     copied.value = true
-    setTimeout(() => (copied.value = false), 1800)
+    setTimeout(() => (copied.value = false), 2000)
   } catch {
-    // No clipboard permission: the link is on screen and selectable anyway.
+    // No clipboard permission: hand it up, so the link is still gettable.
     emit('share', props.trip)
   }
 }
@@ -81,64 +91,90 @@ function submitJoin(): void {
   const name = joinName.value.trim()
   if (name && props.joining) emit('join', props.joining, name)
 }
+
+function confirmDestructive(action: 'end' | 'leave'): void {
+  if (confirming.value !== action) {
+    confirming.value = action
+    return
+  }
+  confirming.value = null
+  // Narrowed explicitly: the emit overloads do not accept a union of event names.
+  if (action === 'end') emit('end')
+  else emit('leave')
+}
 </script>
 
 <template>
   <section class="ody-trip" data-test="group-trip">
     <div class="ody-trip-head">
       <span class="ody-mono">Group trip</span>
-      <button v-if="trip" type="button" class="ody-about-link" data-test="trip-close" @click="emit('close')">Close</button>
+      <!-- Closing the panel is not leaving the trip, and the old "Close" did not say which. -->
+      <button
+        v-if="trip" type="button" class="ody-about-link" data-test="trip-close"
+        title="Hide this panel. The trip keeps running." @click="emit('close')"
+      >
+        Hide
+      </button>
     </div>
 
     <p v-if="error || signInProblem" class="ody-trip-error" data-test="trip-error">{{ error ?? signInProblem }}</p>
 
-    <!-- 1. Someone opened a share link and we do not know what to call them yet. -->
+    <!-- 1. A share link was opened and we do not know what to call this person yet. -->
     <form v-if="joining && !trip" class="ody-trip-body" data-test="trip-join" @submit.prevent="submitJoin">
-      <p class="ody-trip-copy">You have been invited to a trip. What should the others call you?</p>
+      <p class="ody-trip-copy">You have been invited to a trip.</p>
       <div class="ody-trip-row">
         <input
-          v-model="joinName" class="ody-in-sm" maxlength="40" placeholder="Your name"
-          aria-label="Your name" data-test="join-name"
+          v-model="joinName" class="ody-in-sm" maxlength="40" placeholder="What should we call you?"
+          aria-label="What should we call you?" data-test="join-name"
         >
         <button type="submit" class="ody-glowbtn" :disabled="busy || !joinName.trim()" data-test="join-submit">Join</button>
       </div>
-      <p class="ody-trip-note">Joining does not share where you are. That is a separate switch.</p>
+      <p class="ody-trip-note">Joining shares nothing. Putting yourself on the map is a separate switch.</p>
     </form>
 
-    <!-- 2. In a trip: the link, who is here, and the one switch that matters. -->
+    <!-- 2. In a trip. Three things, in the order they are needed: invite people, put yourself
+         on the map, see where everyone is. -->
     <div v-else-if="trip" class="ody-trip-body" data-test="trip-live">
       <div class="ody-trip-title">
         <strong>{{ trip.name }}</strong>
         <span class="ody-mono ody-trip-expiry">{{ expiresIn }}</span>
       </div>
 
-      <div class="ody-trip-row">
-        <code class="ody-trip-link" data-test="trip-link">{{ trip.shareUrl }}</code>
-        <button type="button" class="ody-chip2" data-test="trip-copy" @click="copyLink()">
-          {{ copied ? 'Copied' : 'Copy' }}
+      <!-- The code is what gets read down a phone; the link is what gets sent. The raw URL was
+           neither — long, unreadable, and the thing beside it was the actual action. -->
+      <div class="ody-trip-invite">
+        <div class="ody-trip-invite-code">
+          <div class="ody-mono ody-trip-invite-label">Invite code</div>
+          <div class="ody-trip-code" data-test="trip-code">{{ trip.code }}</div>
+        </div>
+        <button type="button" class="ody-chip2 ody-trip-copybtn" data-test="trip-copy" @click="copyLink()">
+          {{ copied ? 'Link copied' : 'Copy invite link' }}
         </button>
       </div>
-      <p class="ody-trip-note">Anyone with this link can join and see the map. It stops working when the trip expires.</p>
+      <p class="ody-trip-note" data-test="trip-link" :title="trip.shareUrl">
+        Anyone with the link can join and see the map, until the trip ends.
+      </p>
 
-      <!-- The label follows what has actually reached the server, not what was asked for:
-           permission can be granted and still yield no position, and a switch that says you
-           are on the map when you are not is worse than one that says nothing. -->
+      <!-- The label follows what has actually reached the server: a switch claiming you are on
+           the map when you are not is worse than one that admits it failed. -->
       <button
         type="button" class="ody-trip-share" :class="{ 'is-on': sharing, 'is-waiting': awaitingFix }" :disabled="busy"
         :aria-pressed="sharing && !awaitingFix" data-test="trip-share-toggle"
         @click="sharing ? emit('stop-sharing') : emit('start-sharing')"
       >
         <span class="ody-trip-dot" />
-        {{ !sharing ? 'Share where you are' : awaitingFix ? 'Finding your position…' : 'Sharing where you are' }}
+        <span>{{ !sharing ? 'Put me on the map' : awaitingFix ? 'Finding your position…' : 'You are on the map' }}</span>
       </button>
       <p class="ody-trip-note">
-        {{ !sharing
-          ? 'Your position updates as you move, and only while this page is open.'
-          : awaitingFix
-            ? 'Waiting for your device. Nothing has been shared yet.'
-            : 'Only while Odyssey is open. Switching this off erases your position.' }}
+        {{ awaitingFix
+          ? 'Waiting for your device. Nothing has been shared yet.'
+          : 'Only while this page is open. Switch it off and your position is erased.' }}
       </p>
 
+      <div class="ody-trip-section">
+        <span class="ody-mono">Who's here</span>
+        <span class="ody-mono ody-trip-count" data-test="trip-count">{{ onMap }} of {{ ordered.length }} on the map</span>
+      </div>
       <ul class="ody-trip-members" data-test="trip-members">
         <li v-for="member in ordered" :key="member.id" :class="{ 'is-live': member.position !== null }">
           <span class="ody-trip-name">
@@ -150,36 +186,57 @@ function submitJoin(): void {
         </li>
       </ul>
 
-      <div class="ody-trip-row">
-        <button v-if="trip.youAreHost" type="button" class="ody-about-link" data-test="trip-end" @click="emit('end')">End trip for everyone</button>
-        <button v-else type="button" class="ody-about-link" data-test="trip-leave" @click="emit('leave')">Leave trip</button>
+      <!-- The only irreversible thing in the panel, kept apart from everything else. -->
+      <div class="ody-trip-danger">
+        <button
+          v-if="trip.youAreHost" type="button" class="ody-trip-destructive"
+          :class="{ 'is-armed': confirming === 'end' }" data-test="trip-end" @click="confirmDestructive('end')"
+        >
+          {{ confirming === 'end' ? 'Tap again to end it for everyone' : 'End trip' }}
+        </button>
+        <button
+          v-else type="button" class="ody-trip-destructive"
+          :class="{ 'is-armed': confirming === 'leave' }" data-test="trip-leave" @click="confirmDestructive('leave')"
+        >
+          {{ confirming === 'leave' ? 'Tap again to leave' : 'Leave trip' }}
+        </button>
+        <p v-if="confirming === 'end'" class="ody-trip-note" data-test="danger-note">
+          Deletes the trip, everyone in it and their positions. This cannot be undone.
+        </p>
+        <p v-else-if="confirming === 'leave'" class="ody-trip-note" data-test="danger-note">
+          Removes you and your last position from this trip.
+        </p>
       </div>
     </div>
 
-    <!-- 3. Signed in, not in a trip: start one, or reopen one. -->
-    <form v-else-if="account" class="ody-trip-body" data-test="trip-create" @submit.prevent="submitCreate">
-      <div class="ody-trip-row">
+    <!-- 3. Signed in, not in a trip. -->
+    <div v-else-if="account" class="ody-trip-body" data-test="trip-create">
+      <form class="ody-trip-row" @submit.prevent="submitCreate">
         <input
-          v-model="tripName" class="ody-in-sm" maxlength="60" placeholder="Name this trip"
-          aria-label="Name this trip" data-test="trip-name"
+          v-model="tripName" class="ody-in-sm" maxlength="60" placeholder="Name a new trip"
+          aria-label="Name a new trip" data-test="trip-name"
         >
         <button type="submit" class="ody-glowbtn" :disabled="busy || !tripName.trim()" data-test="trip-create-submit">Start</button>
-      </div>
-      <p class="ody-trip-note">You will get a link to share. It works for 30 days, then deletes itself.</p>
+      </form>
+      <p class="ody-trip-note">You get a link to share. It works for 30 days, then deletes itself.</p>
 
-      <ul v-if="myTrips.length" class="ody-trip-members" data-test="my-trips">
-        <li v-for="t in myTrips" :key="t.code">
-          <button type="button" class="ody-trip-name ody-trip-reopen" @click="emit('open', t.code)">{{ t.name }}</button>
-          <span class="ody-mono ody-trip-status">{{ t.code }}</span>
-        </li>
-      </ul>
-    </form>
+      <!-- Unlabelled, this list read as debris: a name and eight characters, meaning nothing. -->
+      <template v-if="myTrips.length">
+        <div class="ody-trip-section">
+          <span class="ody-mono">Your trips</span>
+        </div>
+        <ul class="ody-trip-members" data-test="my-trips">
+          <li v-for="t in myTrips" :key="t.code">
+            <button type="button" class="ody-trip-name ody-trip-reopen" @click="emit('open', t.code)">{{ t.name }}</button>
+            <span class="ody-mono ody-trip-status">{{ t.code }}</span>
+          </li>
+        </ul>
+      </template>
+    </div>
 
     <!-- 4. Signed out. Everything else in Odyssey works without this. -->
     <div v-else class="ody-trip-body" data-test="trip-signed-out">
       <p class="ody-trip-copy">Planning works without an account. Sign in to start a group trip and see where everyone is.</p>
-      <!-- Only the providers this deployment can actually use. Sign in with Apple needs a paid
-           Apple developer enrolment, so a button that can only fail is not offered at all. -->
       <div v-if="available.length" class="ody-trip-row">
         <button
           v-if="available.includes('apple')" type="button" class="ody-chip2 ody-trip-provider"

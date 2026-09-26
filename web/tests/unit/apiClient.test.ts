@@ -184,3 +184,35 @@ describe('describeError', () => {
     expect(describeError(new Error('boom')).label).toBe('Something went wrong')
   })
 })
+
+describe('what an error actually tells the person', () => {
+  const describe_ = (code: string, message: string) =>
+    describeError(new ApiError({ code, status: 409, message }))
+
+  // Every group-trip code used to land in the default branch, so an expired link and a full
+  // trip both read "Please try again." — which says nothing and suggests a retry that cannot work.
+  it('names the group-trip failures', () => {
+    expect(describe_('trip_not_found', 'x').message).toContain('not valid any more')
+    expect(describe_('not_a_member', 'x').message).toContain('invite link')
+    expect(describe_('not_the_host', 'x').message).toContain('started this trip')
+    expect(describe_('trip_full', 'x').message).toContain('as many people')
+  })
+
+  // An unrecognised code still beats a shrug: the API writes its messages for people.
+  it('passes through the API\'s own message rather than shrugging', () => {
+    expect(describe_('some_new_code', 'You have saved as many plans as an account can hold.').message)
+      .toBe('You have saved as many plans as an account can hold.')
+  })
+
+  it('falls back only when there is genuinely nothing to say', () => {
+    expect(describe_('some_new_code', '   ').message).toBe('Please try again.')
+  })
+
+  // A 5xx can carry a driver error or a stack frame. Whatever the server said, it is not shown.
+  it('never repeats a server-side failure back to the person', () => {
+    const out = describeError(new ApiError({ code: 'unknown_5xx', status: 503, message: 'SQLSTATE[HY000] connection refused' }))
+
+    expect(out.message).toBe('Please try again.')
+    expect(out.message).not.toContain('SQLSTATE')
+  })
+})
