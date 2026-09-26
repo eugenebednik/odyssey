@@ -67,6 +67,7 @@ venues per intent around wherever you are.
 Copy `.env.example` to `.env` in the repo root, fill in keys, and `docker compose up -d`.
 Each service switches from mock to live as soon as its key is present. **Click-by-click
 instructions, including the optional service account: [`docs/google-setup.md`](docs/google-setup.md).**
+- [`docs/sign-in-setup.md`](docs/sign-in-setup.md) — Sign in with Apple and Google (only needed for group trips and saved plans)
 
 1. **Google Cloud project** — create one at console.cloud.google.com and attach billing.
 2. **Enable APIs** (APIs & Services → Library): *Places API (New)*, *Geocoding API*,

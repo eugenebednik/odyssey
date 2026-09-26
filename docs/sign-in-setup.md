@@ -1,0 +1,116 @@
+# Signing in: Apple and Google
+
+Odyssey has no passwords. People sign in through Apple or Google, the client gets an identity
+token, and the API verifies that token against the provider's published signing keys before
+believing a word of it. Nothing else is stored about the account beyond the provider's id for
+the person, their name, and their email address where the provider gives us one.
+
+**None of this is needed to develop.** With no client ids configured the API uses a mock
+verifier that accepts `mock:<subject>:<email>:<name>`, so the whole flow works locally. The mock
+is refused in production, because a verifier that believes whatever it is told is an open door
+to every account.
+
+Signing in is only needed to **host a group trip** or **save a plan**. Searching, planning and
+exporting a PDF work signed out and store nothing.
+
+## What you need to create
+
+| Provider | What | Goes in |
+|---|---|---|
+| Apple | App ID (the iPhone app's bundle id) | `APPLE_CLIENT_IDS` |
+| Apple | Services ID (for the web app) | `APPLE_CLIENT_IDS` (comma-separated) |
+| Google | OAuth client — iOS | `GOOGLE_OAUTH_CLIENT_IDS` |
+| Google | OAuth client — Web | `GOOGLE_OAUTH_CLIENT_IDS` (comma-separated) |
+
+These are **audiences**, not secrets: they say which apps' tokens we accept. A genuine Apple
+token minted for somebody else's app is still not ours to trust, which is what checking them
+prevents. There is no client secret anywhere in Odyssey, because we never exchange an
+authorization code — the client hands us an identity token and we verify its signature.
+
+## 1. Apple
+
+Sign in with Apple is **required on iOS** once you offer any other third-party sign-in, so
+including it keeps App Store review clean.
+
+1. <https://developer.apple.com/account/resources/identifiers/list>
+2. Your App ID (`com.eugenebednik.odyssey`) → enable **Sign in with Apple** → Save.
+3. **+** → **Services IDs** → describe it, e.g. `com.eugenebednik.odyssey.web`.
+   - Enable **Sign in with Apple** → **Configure**:
+     - Primary App ID: the App ID above.
+     - Domains: `odyssey-web.fly.dev`
+     - Return URLs: `https://odyssey-web.fly.dev/` (Apple rejects bare domains here.)
+4. In Xcode, add the **Sign in with Apple** capability to the Odyssey target.
+
+```
+APPLE_CLIENT_IDS=com.eugenebednik.odyssey,com.eugenebednik.odyssey.web
+```
+
+The iPhone app sends the bundle id as its audience; the web app sends the Services ID. Both must
+be listed or one of the two platforms will be rejected.
+
+**Apple sends a name once.** On the very first authorisation, and never again. The client passes
+it along as `name` and we use it only when the token itself carries none. If you wipe the
+account and sign in again, Apple will not resend it — revoke the app under Settings → Apple ID →
+Sign in with Apple to get a first authorisation back while testing.
+
+**Apple may hide the email.** People can choose a private relay address, or withhold it. That is
+fine: accounts are keyed on Apple's id for the person, not on email.
+
+## 2. Google
+
+Same Cloud project as the Maps keys.
+
+1. <https://console.cloud.google.com/apis/credentials>
+2. **Create credentials → OAuth client ID → Web application**
+   - Authorised JavaScript origins: `https://odyssey-web.fly.dev` and `http://localhost:3000`
+3. **Create credentials → OAuth client ID → iOS**
+   - Bundle ID: `com.eugenebednik.odyssey`
+4. Configure the OAuth consent screen if prompted. Scopes: `openid`, `email`, `profile` — no
+   more. Odyssey does not read your Google contacts, calendar or anything else.
+
+```
+GOOGLE_OAUTH_CLIENT_IDS=<web client id>,<ios client id>
+```
+
+## 3. Tell the API
+
+Locally, in the root `.env`:
+
+```
+APPLE_CLIENT_IDS=...
+GOOGLE_OAUTH_CLIENT_IDS=...
+ODYSSEY_WEB_URL=http://localhost:3000
+```
+
+On Fly:
+
+```sh
+flyctl secrets set -a odyssey-planner-api \
+  APPLE_CLIENT_IDS='com.eugenebednik.odyssey,com.eugenebednik.odyssey.web' \
+  GOOGLE_OAUTH_CLIENT_IDS='<web>,<ios>' \
+  ODYSSEY_WEB_URL='https://odyssey-web.fly.dev'
+```
+
+`ODYSSEY_WEB_URL` is what a trip's share link points at, so it must be the web app's public
+origin — a wrong value produces links that go nowhere.
+
+## Checking it works
+
+A provider with no client ids is simply off, and the API says so rather than failing obscurely:
+
+```sh
+curl -sS -X POST https://odyssey-planner-api.fly.dev/v1/auth/sign-in \
+  -H 'Content-Type: application/json' -H "Authorization: Bearer $SESSION" \
+  -d '{"provider":"apple","idToken":"anything"}'
+# not configured →  503 sign_in_unavailable
+# configured, bad token →  401 identity_rejected
+```
+
+Signing keys are cached for a day, so the first sign-in after a deploy pays one round trip to
+Apple or Google and the rest do not.
+
+## Deleting an account
+
+`DELETE /v1/me` erases the account, every trip it hosts, everyone's position inside those trips,
+and its saved plans. It is exposed in both apps and it is not reversible. Odyssey does not
+"deactivate" accounts — there is nothing left afterwards to reactivate.
