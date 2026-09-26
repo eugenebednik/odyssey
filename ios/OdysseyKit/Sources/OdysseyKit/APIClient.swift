@@ -96,18 +96,124 @@ public actor APIClient: OdysseyAPI {
     private let transport: HTTPTransport
     private let now: @Sendable () -> Date
 
-    // The token lives in memory only — never in UserDefaults or the keychain.
+    // The anonymous session token lives in memory only — never on disk.
     private var session: Session?
     private var sessionTask: Task<Session, Error>?
+
+    /// Set while signed in, and kept in the keychain so an account survives a relaunch.
+    private var accountToken: String?
+    private let accountStore: AccountTokenStoring
+
+    /// Which sign-in providers this deployment can use, learned from the session response.
+    /// Empty until the first session — the honest answer, and better than offering a button
+    /// that can only fail.
+    private var providers: [String] = []
 
     public init(
         baseURL: URL = APIClient.defaultBaseURL,
         transport: HTTPTransport = URLSessionTransport(),
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        accountStore: AccountTokenStoring = KeychainAccountTokenStore()
     ) {
         self.baseURL = baseURL
         self.transport = transport
         self.now = now
+        self.accountStore = accountStore
+        self.accountToken = accountStore.read()
+    }
+
+    public var isSignedIn: Bool { accountToken != nil }
+
+    public var signInProviders: [String] { providers }
+
+    // MARK: Accounts
+
+    /// Exchanges an identity token from Apple or Google for an Odyssey session that carries the
+    /// account. The API verifies the token's signature against the provider's published keys
+    /// before believing any of it.
+    public func signIn(provider: String, idToken: String, name: String?) async throws -> Account {
+        var body: [String: String] = ["provider": provider, "idToken": idToken]
+        if let name, !name.isEmpty { body["name"] = name }
+
+        let payload = try JSONEncoder().encode(body)
+        let (data, response) = try await perform(makeRequest("v1/auth/sign-in", payload: payload, token: try await validToken()))
+        guard (200..<300).contains(response.statusCode) else { throw Self.error(from: data, response: response) }
+
+        let result = try Self.decode(SignInResult.self, from: data)
+        accountToken = result.token
+        accountStore.write(result.token)
+        return result.account
+    }
+
+    public func signOut() {
+        accountToken = nil
+        accountStore.write(nil)
+    }
+
+    public func me() async throws -> Account {
+        struct Wrapper: Decodable { let account: Account }
+        let (data, _) = try await send("v1/me", payload: nil, method: "GET")
+        return try Self.decode(Wrapper.self, from: data).account
+    }
+
+    /// Erasure: the account, its trips, everyone's position inside them, and its saved plans.
+    public func deleteAccount() async throws {
+        _ = try await send("v1/me", payload: nil, method: "DELETE")
+        signOut()
+    }
+
+    // MARK: Group trips
+
+    public func createTrip(name: String) async throws -> TripResponse {
+        let payload = try JSONEncoder().encode(["name": name])
+        let (data, _) = try await send("v1/trips", payload: payload)
+        return try Self.decode(TripResponse.self, from: data)
+    }
+
+    public func myTrips() async throws -> [Trip] {
+        struct Wrapper: Decodable { let trips: [Trip] }
+        let (data, _) = try await send("v1/trips", payload: nil, method: "GET")
+        return try Self.decode(Wrapper.self, from: data).trips
+    }
+
+    public func joinTrip(code: String, displayName: String) async throws -> TripResponse {
+        let payload = try JSONEncoder().encode(["displayName": displayName])
+        let (data, _) = try await send("v1/trips/\(code)/join", payload: payload)
+        return try Self.decode(TripResponse.self, from: data)
+    }
+
+    public func trip(code: String, pass: String) async throws -> Trip {
+        struct Wrapper: Decodable { let trip: Trip }
+        let (data, _) = try await send("v1/trips/\(code)", payload: nil, method: "GET", headers: Self.pass(pass))
+        return try Self.decode(Wrapper.self, from: data).trip
+    }
+
+    /// Overwrites the one position held for you. There is no second row to write.
+    public func putPosition(code: String, pass: String, lat: Double, lng: Double, accuracyM: Int?) async throws -> Trip {
+        struct Body: Encodable { let lat: Double; let lng: Double; let accuracyM: Int? }
+        struct Wrapper: Decodable { let trip: Trip }
+        let payload = try JSONEncoder().encode(Body(lat: lat, lng: lng, accuracyM: accuracyM))
+        let (data, _) = try await send("v1/trips/\(code)/me/position", payload: payload, method: "PUT", headers: Self.pass(pass))
+        return try Self.decode(Wrapper.self, from: data).trip
+    }
+
+    /// Withdrawing: the coordinates are erased on the server, not merely no longer sent.
+    public func stopSharing(code: String, pass: String) async throws -> Trip {
+        struct Wrapper: Decodable { let trip: Trip }
+        let (data, _) = try await send("v1/trips/\(code)/me/position", payload: nil, method: "DELETE", headers: Self.pass(pass))
+        return try Self.decode(Wrapper.self, from: data).trip
+    }
+
+    public func leaveTrip(code: String, pass: String) async throws {
+        _ = try await send("v1/trips/\(code)/me", payload: nil, method: "DELETE", headers: Self.pass(pass))
+    }
+
+    public func endTrip(code: String, pass: String) async throws {
+        _ = try await send("v1/trips/\(code)", payload: nil, method: "DELETE", headers: Self.pass(pass))
+    }
+
+    private static func pass(_ token: String) -> [String: String] {
+        ["X-Trip-Token": token]
     }
 
     // MARK: Endpoints
@@ -190,15 +296,24 @@ public actor APIClient: OdysseyAPI {
 
     /// The one authenticated request path — JSON and raw-data endpoints share the Bearer token,
     /// the single 401 refresh-and-retry and the error mapping.
-    private func send(_ path: String, payload: Data, accept: String = "application/json") async throws -> (Data, HTTPURLResponse) {
+    private func send(
+        _ path: String,
+        payload: Data?,
+        accept: String = "application/json",
+        method: String = "POST",
+        headers: [String: String] = [:]
+    ) async throws -> (Data, HTTPURLResponse) {
         var token = try await validToken()
-        var (data, response) = try await perform(makeRequest(path, payload: payload, token: token, accept: accept))
+        var (data, response) = try await perform(makeRequest(path, payload: payload, token: token, accept: accept, method: method, headers: headers))
 
         // A rejected token is replaced once; a second 401 is surfaced to the caller.
         if response.statusCode == 401 {
+            // A dead account token cannot be refreshed — the person has to sign in again — so
+            // it is dropped and the retry goes out on a fresh anonymous session.
+            if accountToken != nil { signOut() }
             session = nil
             token = try await validToken()
-            (data, response) = try await perform(makeRequest(path, payload: payload, token: token, accept: accept))
+            (data, response) = try await perform(makeRequest(path, payload: payload, token: token, accept: accept, method: method, headers: headers))
         }
 
         guard (200..<300).contains(response.statusCode) else {
@@ -208,6 +323,8 @@ public actor APIClient: OdysseyAPI {
     }
 
     private func validToken() async throws -> String {
+        // Signed in: that token stands in for the session and lasts far longer.
+        if let accountToken { return accountToken }
         if let session, session.expiresAt.timeIntervalSince(now()) > Self.expiryLeeway {
             return session.token
         }
@@ -220,6 +337,7 @@ public actor APIClient: OdysseyAPI {
         defer { sessionTask = nil }
         let fresh = try await task.value
         session = fresh
+        providers = fresh.signInProviders
         return fresh.token
     }
 
@@ -232,15 +350,25 @@ public actor APIClient: OdysseyAPI {
         return try Self.decode(Session.self, from: data)
     }
 
-    private func makeRequest(_ path: String, payload: Data, token: String?, accept: String = "application/json") -> URLRequest {
+    private func makeRequest(
+        _ path: String,
+        payload: Data?,
+        token: String?,
+        accept: String = "application/json",
+        method: String = "POST",
+        headers: [String: String] = [:]
+    ) -> URLRequest {
         var request = URLRequest(url: baseURL.appendingPathComponent(path))
-        request.httpMethod = "POST"
+        request.httpMethod = method
         request.httpBody = payload
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(accept, forHTTPHeaderField: "Accept")
         if let token {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        for (name, value) in headers {
+            request.setValue(value, forHTTPHeaderField: name)
         }
         return request
     }

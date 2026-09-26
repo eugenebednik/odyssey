@@ -30,11 +30,30 @@ public struct Session: Codable, Sendable, Equatable {
     public var token: String
     public var tokenType: String
     public var expiresAt: Date
+    /// Which sign-in providers this deployment can use. Describes the deployment, not the
+    /// caller — Sign in with Apple needs a paid developer enrolment, so it may legitimately
+    /// be absent, and a button that can only fail should not be offered.
+    public var signInProviders: [String]
 
-    public init(token: String, tokenType: String = "Bearer", expiresAt: Date) {
+    public init(token: String, tokenType: String = "Bearer", expiresAt: Date, signInProviders: [String] = []) {
         self.token = token
         self.tokenType = tokenType
         self.expiresAt = expiresAt
+        self.signInProviders = signInProviders
+    }
+
+    /// An installed app can meet an older API that predates this field, so its absence means
+    /// "we were not told", not a broken response.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        token = try container.decode(String.self, forKey: .token)
+        tokenType = try container.decodeIfPresent(String.self, forKey: .tokenType) ?? "Bearer"
+        expiresAt = try container.decode(Date.self, forKey: .expiresAt)
+        signInProviders = try container.decodeIfPresent([String].self, forKey: .signInProviders) ?? []
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case token, tokenType, expiresAt, signInProviders
     }
 }
 
