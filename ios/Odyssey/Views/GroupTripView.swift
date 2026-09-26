@@ -1,0 +1,355 @@
+import OdysseyKit
+import SwiftUI
+
+/// Group trips on the phone.
+///
+/// Same shape as the web panel and in the same order, because it is the same job: invite
+/// people, put yourself on the map, see where everyone is — and, kept apart at the bottom, the
+/// one thing that cannot be undone.
+struct GroupTripView: View {
+    @Bindable var trips: TripModel
+    var onSignIn: () -> Void
+
+    @State private var tripName = ""
+    @State private var joinName = ""
+    @State private var confirming: Destructive?
+    @State private var copied = false
+
+    enum Destructive { case end, leave }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            header
+
+            if let error = trips.error {
+                Text(error)
+                    .odyFont(12)
+                    .foregroundStyle(Theme.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 6)
+                    .padding(.horizontal, 10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(Theme.warning.opacity(0.35), lineWidth: 1)
+                    )
+            }
+
+            if let code = trips.joiningCode, trips.trip == nil {
+                joining(code: code)
+            } else if let trip = trips.trip {
+                live(trip)
+            } else if trips.account != nil {
+                creating
+            } else {
+                signedOut
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+    }
+
+    // MARK: Header
+
+    private var header: some View {
+        HStack {
+            Text("Group trip").odyMono(Theme.mutedDeep)
+            Spacer()
+            // Hiding the panel is not leaving the trip, so it does not say "Close".
+            if trips.trip != nil {
+                Button("Hide") { trips.close() }
+                    .odyMono(Theme.textTertiary)
+                    .buttonStyle(.plain)
+            }
+        }
+    }
+
+    // MARK: A link was opened
+
+    private func joining(code: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("You have been invited to a trip.")
+                .odyFont(12.5)
+                .foregroundStyle(Theme.textSecondary)
+
+            HStack(spacing: 8) {
+                TextField("What should we call you?", text: $joinName)
+                    .textFieldStyle(.plain)
+                    .odyFont(13)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 9)
+                    .background(RoundedRectangle(cornerRadius: 9).stroke(Theme.hairline(), lineWidth: 1))
+                    .submitLabel(.join)
+                    .onSubmit { join(code: code) }
+
+                Button("Join") { join(code: code) }
+                    .buttonStyle(GlowButtonStyle())
+                    .disabled(trips.busy || joinName.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+
+            note("Joining shares nothing. Putting yourself on the map is a separate switch.")
+        }
+    }
+
+    // MARK: In a trip
+
+    private func live(_ trip: Trip) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(trip.name).odyFont(14, .medium)
+                Spacer()
+                Text(expiry(trip)).odyMono(Theme.mutedDeep)
+            }
+
+            // The code is what gets read aloud; the link is what gets sent.
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Invite code").odyMono(Theme.mutedDeep)
+                    Text(trip.code)
+                        .font(.system(size: 15, design: .monospaced))
+                        .tracking(2.6)
+                        .foregroundStyle(Theme.accentText)
+                }
+                Spacer()
+                if let url = trip.shareURL {
+                    ShareLink(item: url) {
+                        Text("Share invite").odyMono(Theme.textSecondary)
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .background(RoundedRectangle(cornerRadius: 9).stroke(Theme.hairline(), lineWidth: 1))
+                    }
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: 10).stroke(Theme.hairline(), lineWidth: 1))
+
+            note("Anyone with the link can join and see the map, until the trip ends.")
+
+            shareToggle
+
+            HStack {
+                Text("Who's here").odyMono(Theme.mutedDeep)
+                Spacer()
+                Text("\(trips.pins.count) of \(trips.members.count) on the map").odyMono(Theme.mutedDeep)
+            }
+            .padding(.top, 2)
+
+            ForEach(ordered(trip)) { member in
+                HStack {
+                    Text(member.displayName)
+                        .odyFont(12.5)
+                        .foregroundStyle(member.position != nil ? Theme.text : Theme.textTertiary)
+                    if member.isYou {
+                        Text("you").odyMono(Theme.mutedDeep)
+                    } else if member.isHost {
+                        Text("host").odyMono(Theme.mutedDeep)
+                    }
+                    Spacer()
+                    Text(member.status)
+                        .odyMono(member.position != nil ? Theme.accent : Theme.mutedDeep)
+                }
+                .padding(.vertical, 5)
+                .overlay(alignment: .top) { Rectangle().fill(Theme.hairline()).frame(height: 1) }
+            }
+
+            destructive(trip)
+        }
+    }
+
+    /// The label follows what has actually reached the server. Permission can be granted and
+    /// still produce no position, and a switch claiming you are on the map when you are not is
+    /// worse than one that admits it failed.
+    private var shareToggle: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                if trips.sharing {
+                    Task { await trips.stopSharing() }
+                } else {
+                    trips.startSharing()
+                }
+            } label: {
+                HStack(spacing: 9) {
+                    Circle()
+                        .fill(dotColour)
+                        .frame(width: 7, height: 7)
+                    Text(shareLabel).odyFont(12.5)
+                    Spacer()
+                }
+                .padding(.horizontal, 12).padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(trips.sharing && !trips.awaitingFix ? Theme.accent(0.10) : .clear)
+                )
+                .background(
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(trips.sharing ? Theme.accent(0.75) : Theme.hairline(), lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(trips.busy)
+
+            note(trips.awaitingFix
+                ? "Waiting for your device. Nothing has been shared yet."
+                : "Only while Odyssey is open. Switch it off and your position is erased.")
+        }
+    }
+
+    private var shareLabel: String {
+        if !trips.sharing { return "Put me on the map" }
+        return trips.awaitingFix ? "Finding your position…" : "You are on the map"
+    }
+
+    private var dotColour: Color {
+        if trips.awaitingFix { return Theme.warning }
+        return trips.sharing ? Theme.accent : Theme.mutedDeep
+    }
+
+    /// Ending deletes the trip for everyone and cannot be undone, so it asks again and says
+    /// what is about to happen while it asks.
+    private func destructive(_ trip: Trip) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Rectangle().fill(Theme.hairline()).frame(height: 1).padding(.top, 4)
+
+            Button(destructiveLabel(trip)) {
+                let action: Destructive = trip.youAreHost ? .end : .leave
+                if confirming != action {
+                    confirming = action
+                    return
+                }
+                confirming = nil
+                Task { trip.youAreHost ? await trips.end() : await trips.leave() }
+            }
+            .odyFont(12)
+            .foregroundStyle(confirming == nil ? Theme.mutedDeep : Theme.warning)
+            .buttonStyle(.plain)
+
+            if confirming == .end {
+                note("Deletes the trip, everyone in it and their positions. This cannot be undone.")
+            } else if confirming == .leave {
+                note("Removes you and your last position from this trip.")
+            }
+        }
+        .onChange(of: trip.code) { confirming = nil }
+    }
+
+    private func destructiveLabel(_ trip: Trip) -> String {
+        if trip.youAreHost {
+            return confirming == .end ? "Tap again to end it for everyone" : "End trip"
+        }
+        return confirming == .leave ? "Tap again to leave" : "Leave trip"
+    }
+
+    // MARK: Signed in, no trip
+
+    private var creating: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                TextField("Name a new trip", text: $tripName)
+                    .textFieldStyle(.plain)
+                    .odyFont(13)
+                    .padding(.horizontal, 10).padding(.vertical, 9)
+                    .background(RoundedRectangle(cornerRadius: 9).stroke(Theme.hairline(), lineWidth: 1))
+                    .onSubmit(create)
+
+                Button("Start", action: create)
+                    .buttonStyle(GlowButtonStyle())
+                    .disabled(trips.busy || tripName.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+
+            note("You get a link to share. It works for 30 days, then deletes itself.")
+
+            if !trips.myTrips.isEmpty {
+                Text("Your trips").odyMono(Theme.mutedDeep).padding(.top, 2)
+                ForEach(trips.myTrips) { trip in
+                    Button {
+                        Task { await trips.open(code: trip.code) }
+                    } label: {
+                        HStack {
+                            Text(trip.name).odyFont(12.5).foregroundStyle(Theme.textSecondary)
+                            Spacer()
+                            Text(trip.code).odyMono(Theme.mutedDeep)
+                        }
+                        .padding(.vertical, 5)
+                    }
+                    .buttonStyle(.plain)
+                    .overlay(alignment: .top) { Rectangle().fill(Theme.hairline()).frame(height: 1) }
+                }
+            }
+        }
+    }
+
+    // MARK: Signed out
+
+    private var signedOut: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Planning works without an account. Sign in to start a group trip and see where everyone is.")
+                .odyFont(12.5)
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            // Only what this build can actually use. Sign in with Apple needs a paid developer
+            // enrolment, so a button that can only fail is not offered at all.
+            if trips.providers.contains("google") {
+                Button(action: onSignIn) {
+                    HStack(spacing: 9) {
+                        GoogleMark()
+                        Text("Sign in with Google").odyFont(12.5)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Color(red: 0.07, green: 0.07, blue: 0.08)))
+                    .background(RoundedRectangle(cornerRadius: 10).stroke(Color(white: 0.4), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(trips.busy)
+
+                note("No password. We keep your name, and your email if the provider gives us one.")
+            } else {
+                note("Signing in is not set up in this build yet, so group trips are unavailable. Everything else works as usual.")
+            }
+        }
+    }
+
+    // MARK: Helpers
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .odyFont(11)
+            .foregroundStyle(Theme.mutedDeep)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func ordered(_ trip: Trip) -> [TripMember] {
+        trip.members.sorted { ($0.position != nil ? 1 : 0) > ($1.position != nil ? 1 : 0) }
+    }
+
+    private func expiry(_ trip: Trip) -> String {
+        guard let ends = ISO8601DateFormatter().date(from: trip.expiresAt) else { return "" }
+        let days = max(0, Int(ceil(ends.timeIntervalSinceNow / 86_400)))
+        return days <= 1 ? "Ends tomorrow" : "Ends in \(days) days"
+    }
+
+    private func create() {
+        let name = tripName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        tripName = ""
+        Task { await trips.create(name: name) }
+    }
+
+    private func join(code: String) {
+        let name = joinName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        Task { await trips.join(code: code, displayName: name) }
+    }
+}
+
+/// Google's mark, unaltered, as their branding requires — shipped as their own vector rather
+/// than approximated with shapes, because an inexact logo is a branding violation and a letter
+/// "G" is not their mark at all.
+private struct GoogleMark: View {
+    var body: some View {
+        Image("GoogleMark")
+            .resizable()
+            .renderingMode(.original)
+            .frame(width: 16, height: 16)
+            .accessibilityHidden(true)
+    }
+}
