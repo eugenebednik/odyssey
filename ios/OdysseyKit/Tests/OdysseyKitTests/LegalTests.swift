@@ -99,8 +99,14 @@ struct LegalContentTests {
     // the cookies table too — not just the prose. Decoding of that nested shape is covered by
     // nestedPoliciesDecode above; this guards the bundled copy going stale against it.
     @Test func theBundledCopyCarriesTheCookiesTable() {
-        #expect(LegalContent.bundled.cookies.detail.count == 3)
-        #expect(LegalContent.bundled.cookies.detail.map(\.name).contains("odyssey.prefs"))
+        let names = LegalContent.bundled.cookies.detail.map(\.name)
+
+        // Every durable thing Odyssey puts on a device, including the two that arrived with
+        // accounts and group trips. Named rather than counted, so adding one is a deliberate act.
+        #expect(names.contains("odyssey.prefs"))
+        #expect(names.contains("odyssey.legal"))
+        #expect(names.contains("Sign-in token"))
+        #expect(names.contains("Trip pass"))
     }
 
     @Test func missingListsDecodeAsEmpty() throws {

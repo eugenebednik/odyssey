@@ -12,7 +12,7 @@ import {
   DEFAULT_RADIUS, RADIUS_LIMITS, clampRadius, defaultTemperatureUnit, directionsUrl, formatDistance, formatTravel, padIndex, radiusToMeters,
   type TemperatureUnit,
 } from '~/utils/format'
-import { convertRadiusTo, defaultUnits, isMoved, metersPerUnit, snapRadius, stepFor, unitFor, unitsFor, type Units } from './radar'
+import { convertRadiusTo, defaultUnits, distanceMeters, isMoved, metersPerUnit, snapRadius, stepFor, unitFor, unitsFor, type Units } from './radar'
 import { datePart, defaultTimeFormat, formatClock, isLocalTime, minutesOfDay, timePart, toLocalTime, type LocalTime, type TimeFormat } from '~/utils/time'
 
 export type LocationSource = 'device' | 'manual'
@@ -22,6 +22,11 @@ export interface PlannerDeps {
   api: Pick<ApiClient, 'searchLocations' | 'reverseLocation' | 'context' | 'searchVenues' | 'travelTimes' | 'planDay' | 'planPdf'>
   /** Resolves with a device fix, rejects when denied / unavailable. */
   getPosition: () => Promise<Coordinates>
+  /**
+   * Continuous fixes, so the "You" pin follows the person as they walk. Optional: without it
+   * the app behaves exactly as it did, with a single fix at startup.
+   */
+  watchPosition?: (onFix: (fix: Coordinates) => void, onError: (err: unknown) => void) => () => void
   now: () => Date
   prefs: { load: () => Partial<Prefs> | null; save: (prefs: Prefs) => void }
   /** About / Legal text: cached copy first, revalidated in the background. */
@@ -301,6 +306,46 @@ export function createPlanner(deps: PlannerDeps) {
     resultDate = ''
   }
 
+  /**
+   * How far the device has to move before the pin does. GPS jitters by a few metres while
+   * standing still, and a pin twitching on the spot reads as a fault.
+   */
+  const MIN_MOVE_METRES = 15
+
+  let stopFollowing: (() => void) | null = null
+  const following = ref(false)
+
+  /**
+   * Moves the "You" pin as the person walks, and nothing else.
+   *
+   * Deliberately not `setLocation`: that is for a decision the person made, and it clears the
+   * results and re-runs the search. Walking down the street is not a new request, and every
+   * re-search is a paid Places call, so results stay put until they ask.
+   *
+   * A location the person typed in is never overridden — if they said they are in Porto, the
+   * device disagreeing does not get a vote.
+   */
+  function nudgeLocation(next: Coordinates): void {
+    if (locSource.value !== 'device' || !loc.value) return
+    if (distanceMeters({ lat: loc.value.lat, lng: loc.value.lng }, next) < MIN_MOVE_METRES) return
+
+    loc.value = { ...loc.value, lat: next.lat, lng: next.lng }
+  }
+
+  /** Starts following. Safe to call repeatedly; only ever one watch. */
+  function startFollowing(): void {
+    if (stopFollowing || !deps.watchPosition) return
+    following.value = true
+    stopFollowing = deps.watchPosition(nudgeLocation, () => stopFollowingNow())
+  }
+
+  /** Stops following — called when the page is hidden, and when a location is typed in. */
+  function stopFollowingNow(): void {
+    stopFollowing?.()
+    stopFollowing = null
+    following.value = false
+  }
+
   function setLocation(next: NamedLocation, source: LocationSource) {
     clearResults()
     locDialog.value = false
@@ -308,6 +353,8 @@ export function createPlanner(deps: PlannerDeps) {
     loc.value = next
     locSource.value = source
     locText.value = ''
+    if (source === 'device') startFollowing()
+    else stopFollowingNow()
     void refreshContext()
   }
 
@@ -705,6 +752,7 @@ export function createPlanner(deps: PlannerDeps) {
   return {
     // state
     loc, locSource, locating, locBusy, locText, prompt, thinking, result, selectedId, sheet, radius, context, notice,
+    following, startFollowing, stopFollowing: stopFollowingNow, nudgeLocation,
     timeOverride, searchCenter, locTyped, travelMode, travelTimes, pickedIds, plan, planning, exporting, locDialog, timeFormat, temperatureUnit, legal, aboutSection,
     // derived
     locNamed, placeName, units, center, areaMoved, localTime, timeOverridden, clock, nowMinutes, nowX, hasLoc, needsLoc, idle, hasResults, radiusMeters, venues,
