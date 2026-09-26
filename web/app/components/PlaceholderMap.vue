@@ -6,12 +6,15 @@ import type { Coordinates } from '~/types/api'
 import { moveByPixels, nudgeMeters, offsetCoordinates, radiusFromDrag, radiusToPixels, stepRadius } from '~/lib/radar'
 import type { Radius } from '~/types/api'
 import { formatRadius } from '~/utils/format'
+import MemberPin from '~/components/MemberPin.vue'
 import { DESKTOP_ANCHOR, MOBILE_ANCHOR, pixelsPerMeter, projectToCanvas } from '~/utils/geo'
 
 // The mockup's CSS map, used when no Google Maps key is configured so the whole flow still runs
 // locally. Everything is projected from real coordinates relative to the user, and the layer
 // drags / zooms like the live map so behaviour stays consistent between the two.
 const props = defineProps<{
+  /** Group-trip members currently on the map. */
+  members?: { id: string, displayName: string, isHost: boolean, position: { lat: number, lng: number } | null }[]
   user: Coordinates | null
   /** Centre of the search area — the user unless the radar was dragged away. */
   center: Coordinates | null
@@ -66,6 +69,19 @@ const pins = computed(() =>
 )
 // The single selected-venue route hides while a plan's loop is on screen.
 const route = computed(() => (props.planPath?.length ? null : (pins.value.find((p) => p.view.selected)?.at ?? null)))
+/**
+ * The people in a group trip, projected like everything else. Without this the panel says
+ * someone is "on the map" and the map shows nothing — which is what anyone running Odyssey
+ * without a Google Maps key would see.
+ */
+const memberPoints = computed(() =>
+  props.user
+    ? (props.members ?? [])
+        .filter((m) => m.position !== null)
+        .map((m) => ({ id: m.id, name: m.displayName, host: m.isHost, at: project(m.position as Coordinates) }))
+    : [],
+)
+
 const planPoints = computed(() => (props.user && props.planPath?.length ? props.planPath.map((point) => project(point)).map((at) => `${at.x},${at.y}`).join(' ') : ''))
 
 const layerStyle = computed(() => ({ transform: `translate(${camera.offset.value.x}px, ${camera.offset.value.y}px)` }))
@@ -249,6 +265,11 @@ defineExpose({
         <span v-if="!mobile && pin.view.venue.knownFor" class="ody-glass ody-pin-tip" data-test="pin-tip">{{ pin.view.venue.name }} · {{ pin.view.venue.knownFor }}</span>
         <span class="ody-pin-stem" />
       </button>
+
+      <MemberPin
+        v-for="member in memberPoints" :key="member.id" :name="member.name" :host="member.host"
+        :style="{ position: 'absolute', left: `${member.at.x}%`, top: `${member.at.y}%`, zIndex: 1 }"
+      />
 
       <UserPin v-if="user" :mobile="mobile" :style="{ left: `${anchor.x}%`, top: `${anchor.y}%`, zIndex: 2 }" />
     </div>
