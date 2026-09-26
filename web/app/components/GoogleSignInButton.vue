@@ -1,69 +1,114 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 
 /**
- * Google's own Sign in with Google button.
+ * Sign in with Google, in Odyssey's own clothes.
  *
- * Rendered by Google rather than styled by us: their branding guidelines require it, and the
- * ID-token flow only hands back a credential through a button they rendered or One Tap. What
- * comes back is an identity token, which the API verifies against Google's published keys —
- * the browser is never trusted to say who someone is.
+ * Google's `renderButton` was tried first and cannot be used here: it overlays a cross-origin
+ * iframe whose document paints an opaque white rectangle, which we have no way to style, and a
+ * white box dropped into the glass panel looks broken rather than official.
+ *
+ * So the button is ours and the flow is the standard OpenID Connect one: a popup to Google's
+ * authorization endpoint asking for an `id_token`, which comes back in the fragment of our own
+ * callback page and is posted here. Google's branding requirements are still met — their mark,
+ * unaltered, and their wording — within a dark treatment they publish for exactly this.
+ *
+ * The token is not trusted by anything here. The API verifies its signature against Google's
+ * published keys and checks the audience before believing a word of it; the browser never gets
+ * to say who somebody is.
  */
 const props = defineProps<{ clientId: string, disabled?: boolean }>()
-const emit = defineEmits<{ credential: [idToken: string] }>()
+const emit = defineEmits<{ credential: [idToken: string], failed: [message: string] }>()
 
-const host = ref<HTMLElement | null>(null)
-const failed = ref(false)
+const busy = ref(false)
+let popup: Window | null = null
+let onMessage: ((event: MessageEvent) => void) | null = null
+let nonce = ''
 
-const SCRIPT = 'https://accounts.google.com/gsi/client'
+const AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth'
 
-function loadScript(): Promise<void> {
-  if (document.querySelector(`script[src="${SCRIPT}"]`)) return Promise.resolve()
-  return new Promise((resolve, reject) => {
-    const tag = document.createElement('script')
-    tag.src = SCRIPT
-    tag.async = true
-    tag.defer = true
-    tag.onload = () => resolve()
-    tag.onerror = () => reject(new Error('Could not load Google sign-in'))
-    document.head.append(tag)
-  })
+function randomNonce(): string {
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-onMounted(async () => {
-  if (!props.clientId) return
-  try {
-    await loadScript()
-    // The script defines window.google asynchronously after load in some browsers.
-    const google = (window as unknown as { google?: any }).google
-    if (!google?.accounts?.id || !host.value) throw new Error('Google sign-in unavailable')
+function cleanUp(): void {
+  if (onMessage) window.removeEventListener('message', onMessage)
+  onMessage = null
+  popup = null
+  busy.value = false
+}
 
-    google.accounts.id.initialize({
-      client_id: props.clientId,
-      callback: (response: { credential?: string }) => {
-        if (response.credential) emit('credential', response.credential)
-      },
-      // The button is the only entry point; One Tap appearing unbidden over a map is worse.
-      auto_select: false,
-      cancel_on_tap_outside: true,
-    })
+function signIn(): void {
+  if (props.disabled || busy.value || !props.clientId) return
 
-    google.accounts.id.renderButton(host.value, {
-      theme: 'filled_black',
-      size: 'medium',
-      shape: 'pill',
-      text: 'signin_with',
-      width: 210,
-    })
-  } catch {
-    failed.value = true
+  nonce = randomNonce()
+  const redirectUri = `${window.location.origin}/auth/google`
+  const url = new URL(AUTH_ENDPOINT)
+  url.search = new URLSearchParams({
+    client_id: props.clientId,
+    response_type: 'id_token',
+    scope: 'openid email profile',
+    redirect_uri: redirectUri,
+    nonce,
+    // Always ask which account, rather than silently reusing one — several people share a
+    // laptop and a trip is not something to join as the wrong person.
+    prompt: 'select_account',
+  }).toString()
+
+  // Opened synchronously inside the click, or the browser treats it as a pop-up.
+  popup = window.open(url.toString(), 'odyssey-google-sign-in', 'width=480,height=640,menubar=no,toolbar=no')
+  if (!popup) {
+    emit('failed', 'Your browser blocked the Google sign-in window. Allow pop-ups for this site and try again.')
+    return
   }
-})
+
+  busy.value = true
+
+  onMessage = (event: MessageEvent) => {
+    // Only our own callback page may speak, and only about this attempt.
+    if (event.origin !== window.location.origin) return
+    const data = event.data as { source?: string, idToken?: string, nonce?: string, error?: string } | null
+    if (!data || data.source !== 'odyssey-google-auth') return
+
+    popup?.close()
+
+    if (data.error) {
+      emit('failed', 'Google sign-in was cancelled.')
+      cleanUp()
+      return
+    }
+
+    // A token for a different attempt is a replay; drop it.
+    if (!data.idToken || data.nonce !== nonce) {
+      emit('failed', 'That sign-in could not be matched to this window. Try again.')
+      cleanUp()
+      return
+    }
+
+    emit('credential', data.idToken)
+    cleanUp()
+  }
+
+  window.addEventListener('message', onMessage)
+}
+
+onBeforeUnmount(cleanUp)
 </script>
 
 <template>
-  <div v-if="!failed" ref="host" class="ody-gsi" :class="{ 'is-disabled': disabled }" data-test="google-signin" />
-  <p v-else class="ody-trip-note" data-test="google-signin-failed">
-    Google sign-in could not load. Check your connection, or an extension blocking it.
-  </p>
+  <button
+    type="button" class="ody-gbtn" :disabled="disabled || busy || !clientId"
+    data-test="sign-in-google" @click="signIn()"
+  >
+    <!-- Google's mark, unaltered, as their branding requires. -->
+    <svg class="ody-gbtn-mark" viewBox="0 0 18 18" aria-hidden="true" focusable="false">
+      <path fill="#4285F4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62z" />
+      <path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.32-1.58-5.03-3.7H.96v2.33A9 9 0 0 0 9 18z" />
+      <path fill="#FBBC05" d="M3.97 10.72a5.4 5.4 0 0 1 0-3.44V4.95H.96a9 9 0 0 0 0 8.1l3.01-2.33z" />
+      <path fill="#EA4335" d="M9 3.58c1.32 0 2.5.45 3.44 1.35l2.58-2.58C13.46.89 11.43 0 9 0A9 9 0 0 0 .96 4.95l3.01 2.33C4.68 5.16 6.66 3.58 9 3.58z" />
+    </svg>
+    <span>{{ busy ? 'Waiting for Google…' : 'Sign in with Google' }}</span>
+  </button>
 </template>
