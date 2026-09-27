@@ -56,7 +56,7 @@ ENTRYPOINT ["odyssey-entrypoint"]
 CMD ["php-fpm"]
 
 # ---- Nginx ---------------------------------------------------------------------------------
-FROM nginxinc/nginx-unprivileged:1.29-alpine AS nginx
+FROM nginxinc/nginx-unprivileged:1.31-alpine AS nginx
 COPY docker/nginx/default.conf.template /etc/nginx/templates/default.conf.template
 # Where php-fpm lives: "api:9000" in compose, "127.0.0.1:9000" in a shared task/pod.
 ENV PHP_FPM_UPSTREAM=api:9000
