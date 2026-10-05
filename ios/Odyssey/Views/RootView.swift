@@ -29,7 +29,7 @@ struct RootView: View {
                     scene: MapScene(
                         model: model, safeArea: safe, trip: trips.trip,
                         // Landscape only: the sidebar covers this much of the map.
-                        leadingInset: proxy.size.width > proxy.size.height ? sidebarWidth(safe: safe, size: proxy.size) : 0
+                        leadingInset: Self.prefersSidebar(proxy.size) ? sidebarWidth(safe: safe, size: proxy.size) : 0
                     ),
                     camera: model.camera
                 ) { id in
@@ -113,22 +113,34 @@ struct RootView: View {
         }
     }
 
-    /// Held sideways, a bottom sheet would eat most of a short screen and leave a letterbox of
-    /// map. The same content becomes a left sidebar instead — the shape the desktop web console
-    /// already uses, for the same reason: the map is the thing, and it wants the width.
+    /// Wide enough for a sidebar beside the map, rather than a sheet over it.
+    ///
+    /// The question is the width actually given, not the orientation: an iPad in Split View is
+    /// landscape while holding a slice narrower than a phone, and an iPad in portrait is wider
+    /// than a phone held sideways. Asking about orientation gets both of those wrong.
+    static func prefersSidebar(_ size: CGSize) -> Bool {
+        size.width >= 700
+    }
+
+    /// A bottom sheet over a short or narrow screen eats most of it and leaves a letterbox of
+    /// map. Given the width, the same content becomes a left sidebar instead — the shape the
+    /// desktop web console already uses, for the same reason: the map is the thing, and it
+    /// wants the width.
     private func mainLayers(safe: EdgeInsets, size: CGSize, topInset: CGFloat) -> some View {
-        size.width > size.height
-            ? AnyView(landscapeLayers(safe: safe, size: size))
+        Self.prefersSidebar(size)
+            ? AnyView(sidebarLayers(safe: safe, size: size))
             : AnyView(portraitLayers(safe: safe, size: size, topInset: topInset))
     }
 
     /// The row of controls is built for a portrait phone's width. Anything narrower and the
     /// units truncate, "Change" wraps and the radius chip stacks into "1.2 m i".
     private func sidebarWidth(safe: EdgeInsets, size: CGSize) -> CGFloat {
-        min(500, max(400, size.width * 0.52)) + safe.leading
+        // Never less than a portrait phone's width, or the controls row squeezes; never so much
+        // of an iPad that the map becomes the smaller half.
+        min(460, max(400, size.width * 0.38)) + safe.leading
     }
 
-    private func landscapeLayers(safe: EdgeInsets, size: CGSize) -> some View {
+    private func sidebarLayers(safe: EdgeInsets, size: CGSize) -> some View {
         HStack(spacing: 0) {
             // Wide enough for the planner's rows, narrow enough to leave the map usable; the
             // notch side gets its inset so the panel never sits under the sensor housing.
@@ -152,10 +164,12 @@ struct RootView: View {
                         }
                     )
                 }
-                // The sensor housing eats the leading edge in landscape; the panel runs under
-                // it so no strip of map shows, and the content is inset instead.
+                // The panel runs under the sensor housing and the status bar so no strip of map
+                // shows along either edge; the content is inset instead. On an iPad in portrait
+                // the status bar is real estate the first row was sitting underneath.
                 .padding(.leading, safe.leading)
-                .padding(.top, 10)
+                .padding(.top, safe.top + 10)
+                .padding(.bottom, safe.bottom)
             }
             // The row of controls is built for a portrait phone's width. Anything narrower and
             // the units truncate, "Change" wraps and the radius chip stacks into "1.2 m i", so
