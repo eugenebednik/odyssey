@@ -1,10 +1,47 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted } from 'vue'
 import { usePlannerStore } from '~/stores/planner'
-import { formatTemperature } from '~/utils/format'
+import { useTripStore } from '~/stores/trip'
+import type { SavedPlanPayload } from '~/types/api'
+import { formatPlanDate, formatTemperature } from '~/utils/format'
 
 // 2b — pills + prompt over the map, glass sheet at the bottom.
 const planner = usePlannerStore()
+/**
+ * Group trips on a phone browser, which had none at all: the sheet showed the planner and
+ * nothing else, so an invite link opened on a phone — which is where links are opened — reached
+ * a page that could not join the trip it named.
+ */
+const trips = useTripStore()
+const config = useRuntimeConfig()
+
+onMounted(() => void trips.restore())
+
+/** Apple's flow needs a paid enrolment we do not have; this reaches the local mock verifier. */
+function signIn(provider: 'apple' | 'google'): void {
+  void trips.signIn(provider, `mock:${provider}-local:local@example.com:Traveller`)
+}
+
+function signInWithGoogle(idToken: string): void {
+  void trips.signIn('google', idToken)
+}
+
+const sharedWithTrip = computed(() => {
+  const shared = trips.trip?.sharedPlan?.plan.stops
+  const here = planner.plan?.stops
+  if (!shared || !here || shared.length !== here.length) return false
+  return here.every((stop, i) => shared[i]?.name === stop.name)
+})
+
+function shareWithTrip(): void {
+  const plan = planner.plan
+  if (!plan) return
+  const intent = planner.result?.intent.label
+  const day = formatPlanDate(plan.date)
+  const title = intent ? `${intent} · ${day}` : day
+  const payload = plan as unknown as SavedPlanPayload
+  void (trips.trip ? trips.sharePlan(title, payload) : trips.createAround(title, payload))
+}
 
 const weatherText = computed(() => {
   const weather = planner.context?.weather
@@ -81,6 +118,16 @@ const QUICK: { label: string; prompt: string }[] = [
         Tell me what you feel like doing and I’ll show what’s open around you today. Not where you actually are (VPN)? Tap Change.
       </p>
       <!-- Idle only: in the results and plan states the sheet belongs to the list. -->
+      <div class="ody-hair" style="opacity: 0.35; margin-top: 12px" />
+      <GroupTripPanel
+        :account="trips.account" :trip="trips.trip" :my-trips="trips.myTrips" :sharing="trips.sharing" :awaiting-fix="trips.awaitingFix"
+        :busy="trips.busy" :error="trips.error" :notice="trips.notice" :joining="trips.joining" :panel-hidden="trips.panelHidden" :providers="trips.providers"
+        :google-client-id="config.public.googleClientId" style="padding-left: 0; padding-right: 0"
+        @sign-in="signIn" @google-credential="signInWithGoogle" @sign-out="trips.signOut" @show="trips.showPanel" @create="trips.create" @join="trips.join" @open="trips.open"
+        @start-sharing="trips.startSharing" @stop-sharing="trips.stopSharing"
+        @leave="trips.leave" @end="trips.end" @close="trips.hidePanel" @dismiss-notice="trips.dismissNotice"
+        @unshare-plan="trips.unsharePlan"
+      />
       <AboutRow :copyright="planner.legal.copyright" style="margin-top: 12px" @open="planner.openAbout" />
     </div>
 
@@ -93,8 +140,10 @@ const QUICK: { label: string; prompt: string }[] = [
     </div>
     <PlanView
       v-if="planner.showingPlan && planner.plan" :plan="planner.plan" :unit="planner.radius.unit" :time-format="planner.timeFormat" :stale="planner.planStale"
-      :exporting="planner.exporting" :focused-id="planner.selectedId" @export="planner.exportPlan()" @back="planner.closePlan()"
-      @reset="planner.reset()" @replan="planner.planDay()" @focus="planner.focusVenue"
+      :exporting="planner.exporting" :focused-id="planner.selectedId"
+      :trip-name="trips.trip?.name ?? null" :can-start-trip="trips.isSignedIn" :shared-with-trip="sharedWithTrip" :sharing="trips.busy"
+      @export="planner.exportPlan()" @back="planner.closePlan()"
+      @reset="planner.reset()" @replan="planner.planDay()" @focus="planner.focusVenue" @share="shareWithTrip"
     />
 
     <template v-else-if="planner.hasResults && planner.result && !planner.planning">

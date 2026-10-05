@@ -363,6 +363,30 @@ struct SharedPlanTests {
         #expect(model.trip == nil)
     }
 
+    // What most people do: plan the day, then decide who is coming. One tap, not "start a trip,
+    // find it, come back for the plan".
+    @Test func startingATripAroundThePlan() async {
+        let transport = FakeTransport()
+        let model = TripModel(
+            api: APIClient(baseURL: base, transport: transport, accountStore: InMemoryAccountTokenStore()),
+            watcher: FakeWatcher(),
+            passes: MemoryPasses()
+        )
+        transport.enqueueSession()
+        transport.enqueue(201, #"{"trip":{"code":"K7M2PQ4T","name":"Museums · Mon 5 Oct","shareUrl":"https://x/t/K7M2PQ4T","expiresAt":"2099-01-01T00:00:00Z","youAreHost":true,"sharedPlan":null,"members":[]},"tripToken":"pass-1"}"#)
+        transport.enqueue(200, tripBody(sharedPlan: plan))
+
+        await model.createAround(title: "Museums · Mon 5 Oct", stops: [
+            SharedPlanStop(name: "Montreal Museum of Fine Arts", lat: 45.4986, lng: -73.5795),
+        ])
+
+        // The trip is named after the plan, and already carries it: no second step.
+        #expect(model.trip?.sharedPlan?.title == "Museums · Mon 5 Oct")
+        // Created, then given the plan — in that order, before the trip list is refreshed.
+        #expect(transport.paths.prefix(3) == ["/v1/session", "/v1/trips", "/v1/trips/K7M2PQ4T/plan"])
+        #expect(model.error == nil)
+    }
+
     // Older responses have no sharedPlan at all; decoding must not fall over on them.
     @Test func aTripWithoutTheFieldStillDecodes() throws {
         let json = #"{"code":"K7M2PQ4T","name":"Lisbon","shareUrl":"https://x","expiresAt":"2099-01-01T00:00:00Z","youAreHost":true,"members":[]}"#

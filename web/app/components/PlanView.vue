@@ -12,6 +12,8 @@ const props = withDefaults(
     focusedId?: string | null
     /** The group trip this can be handed to, if one is open. */
     tripName?: string | null
+    /** True when a trip could be started from here — signed in, but not in one yet. */
+    canStartTrip?: boolean
     /** True once this very plan is the one the trip is sharing. */
     sharedWithTrip?: boolean
     sharing?: boolean
@@ -106,13 +108,21 @@ const n2 = (n: number) => String(n).padStart(2, '0')
         <span v-if="exporting" class="ody-spinner" aria-hidden="true" />{{ exporting ? 'Preparing PDF…' : 'Export PDF' }}
       </button>
       <!-- A plan is worth more to a group than to one person, so handing it over sits beside
-           the PDF rather than behind it. Only shown when there is a trip to hand it to. -->
+           the PDF rather than behind it.
+           Shown without a trip too: most people plan the day first and think about who is coming
+           second, and a button that is simply absent until you happen to have started a trip
+           teaches nobody that this exists. -->
       <button
-        v-if="tripName" type="button" class="btn btn-secondary" data-test="plan-share-trip"
+        v-if="tripName || canStartTrip" type="button" class="btn btn-secondary" data-test="plan-share-trip"
         style="min-height: 40px; white-space: nowrap" :disabled="sharing || sharedWithTrip"
-        :title="`Everyone in ${tripName} sees this plan`" @click="$emit('share')"
+        :title="tripName ? `Everyone in ${tripName} sees this plan` : 'Start a group trip around this plan'"
+        @click="$emit('share')"
       >
-        {{ sharedWithTrip ? `Shared with ${tripName}` : sharing ? 'Sharing…' : 'Add to group trip' }}
+        {{ sharedWithTrip
+          ? `Shared with ${tripName}`
+          : sharing
+            ? 'Sharing…'
+            : tripName ? 'Add to group trip' : 'Start a group trip' }}
       </button>
       <button type="button" class="btn btn-secondary" data-test="back" style="min-height: 40px; white-space: nowrap" @click="$emit('back')">Back to results</button>
       <button type="button" class="btn btn-ghost" data-test="plan-reset" style="font-size: 12px; white-space: nowrap" @click="$emit('reset')">New request</button>

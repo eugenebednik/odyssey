@@ -166,6 +166,22 @@ public final class TripModel {
         }
     }
 
+    /// Starts a trip around a day plan: the thing most people actually want after planning one.
+    ///
+    /// Creating and attaching in one step rather than making someone start a trip, find it, and
+    /// then go back for the plan. The trip takes the plan's name, because "Museums · Mon 5 Oct"
+    /// is what the group is being invited to.
+    public func createAround(title: String, stops: [SharedPlanStop]) async {
+        await guarded {
+            let created = try await self.api.createTrip(name: title)
+            self.adopt(created.trip, pass: created.tripToken)
+            self.trip = try await self.api.sharePlan(
+                code: created.trip.code, pass: created.tripToken, title: title, stops: stops,
+            )
+            await self.loadMyTrips()
+        }
+    }
+
     /// Opening a share link, or reopening one of your own trips.
     ///
     /// A pass held on this device rejoins silently. Without one, someone signed in is rejoined

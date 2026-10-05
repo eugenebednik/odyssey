@@ -33,7 +33,10 @@ function shareWithTrip(): void {
   if (!plan) return
   const intent = planner.result?.intent.label
   const day = formatPlanDate(plan.date)
-  void trips.sharePlan(intent ? `${intent} · ${day}` : day, plan as unknown as SavedPlanPayload)
+  const title = intent ? `${intent} · ${day}` : day
+  const payload = plan as unknown as SavedPlanPayload
+  // In a trip, hand it over; otherwise start one around it.
+  void (trips.trip ? trips.sharePlan(title, payload) : trips.createAround(title, payload))
 }
 
 const QUICK = ['I want to bike today', 'Show me museums', "I'm here and hungry", 'Just exploring']
@@ -86,7 +89,7 @@ const QUICK = ['I want to bike today', 'Show me museums', "I'm here and hungry",
     <PlanView
       v-else-if="planner.showingPlan && planner.plan" :plan="planner.plan" :unit="planner.radius.unit" :time-format="planner.timeFormat" :stale="planner.planStale"
       :exporting="planner.exporting" :focused-id="planner.selectedId"
-      :trip-name="trips.trip?.name ?? null" :shared-with-trip="sharedWithTrip" :sharing="trips.busy"
+      :trip-name="trips.trip?.name ?? null" :can-start-trip="trips.isSignedIn" :shared-with-trip="sharedWithTrip" :sharing="trips.busy"
       @export="planner.exportPlan()" @back="planner.closePlan()"
       @reset="planner.reset()" @replan="planner.planDay()" @focus="planner.focusVenue" @share="shareWithTrip"
     />
