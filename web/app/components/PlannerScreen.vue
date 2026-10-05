@@ -72,6 +72,7 @@ onBeforeUnmount(() => clearInterval(clock))
       <MobileChrome v-if="isMobile" />
       <template v-else>
         <DesktopConsole />
+        <GroupTripDock />
         <LocationPill
           :label="planner.loc.label" :coords="planner.locNamed ? null : planner.loc" :source="planner.locSource" class="ody-fx"
           style="position: absolute; left: 50%; top: 20px; translate: -50% 0; z-index: 3; max-width: min(420px, calc(100% - 40px))"

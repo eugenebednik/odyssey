@@ -1,30 +1,13 @@
 <script setup lang="ts">
 import { usePlannerStore } from '~/stores/planner'
-import { useTripStore } from '~/stores/trip'
 
 // 2a — floating glass console, left of a full-bleed map.
+//
+// The planner only. Group trips are their own panel (GroupTripDock) rather than a section at
+// the bottom of this one: they are a second thing of unbounded height, and sharing one column
+// with them meant a roster of fifteen pushed "End trip" past the fold and drew the plan header
+// over the trip name.
 const planner = usePlannerStore()
-// Group trips sit below the planner rather than replacing it: you can still search and plan
-// while a trip is open, which is the point of having the map underneath.
-const trips = useTripStore()
-
-onMounted(() => void trips.restore())
-
-const config = useRuntimeConfig()
-
-/**
- * Apple's flow is not wired yet — it needs a paid developer enrolment we do not have — so this
- * is only reached when a provider is configured without a real client flow, which today means
- * the local mock verifier.
- */
-function signIn(provider: 'apple' | 'google'): void {
-  void trips.signIn(provider, `mock:${provider}-local:local@example.com:Traveller`)
-}
-
-/** A real identity token from Google's button; the API verifies it before believing it. */
-function signInWithGoogle(idToken: string): void {
-  void trips.signIn('google', idToken)
-}
 
 const QUICK = ['I want to bike today', 'Show me museums', "I'm here and hungry", 'Just exploring']
 </script>
@@ -99,15 +82,6 @@ const QUICK = ['I want to bike today', 'Show me museums', "I'm here and hungry",
     </template>
 
     <div class="ody-hair" style="opacity: 0.35; margin-top: auto" />
-    <GroupTripPanel
-      :account="trips.account" :trip="trips.trip" :my-trips="trips.myTrips" :sharing="trips.sharing" :awaiting-fix="trips.awaitingFix"
-      :busy="trips.busy" :error="trips.error" :notice="trips.notice" :joining="trips.joining" :panel-hidden="trips.panelHidden" :providers="trips.providers"
-      :google-client-id="config.public.googleClientId"
-      @sign-in="signIn" @google-credential="signInWithGoogle" @sign-out="trips.signOut" @show="trips.showPanel" @create="trips.create" @join="trips.join" @open="trips.open"
-      @start-sharing="trips.startSharing" @stop-sharing="trips.stopSharing"
-      @leave="trips.leave" @end="trips.end" @close="trips.hidePanel" @dismiss-notice="trips.dismissNotice"
-    />
-    <div class="ody-hair" style="opacity: 0.35" />
     <AboutRow :copyright="planner.legal.copyright" style="padding: 8px 22px 10px" @open="planner.openAbout" />
   </aside>
 </template>
