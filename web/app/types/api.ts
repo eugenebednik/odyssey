@@ -262,12 +262,21 @@ export interface TripMember {
   position: TripPosition | null
 }
 
+/** The one day plan a trip is sharing, and who put it there. */
+export interface SharedPlan {
+  title: string
+  setBy: string
+  setAt: string
+  plan: SavedPlanPayload
+}
+
 export interface Trip {
   code: string
   name: string
   shareUrl: string
   expiresAt: string
   youAreHost: boolean
+  sharedPlan: SharedPlan | null
   members: TripMember[]
 }
 

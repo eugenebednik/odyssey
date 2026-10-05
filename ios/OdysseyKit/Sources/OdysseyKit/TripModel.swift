@@ -229,6 +229,21 @@ public final class TripModel {
         await loadMyTrips()
     }
 
+    /// Hands the day plan to the group. One plan per trip, so this replaces whatever was there.
+    public func sharePlan(title: String, stops: [SharedPlanStop]) async {
+        guard let code = trip?.code, let pass else { return }
+        await guarded {
+            self.trip = try await self.api.sharePlan(code: code, pass: pass, title: title, stops: stops)
+        }
+    }
+
+    public func unsharePlan() async {
+        guard let code = trip?.code, let pass else { return }
+        await guarded {
+            self.trip = try await self.api.unsharePlan(code: code, pass: pass)
+        }
+    }
+
     /// Collapses the panel. The trip stays open and the pins keep moving.
     public func hidePanel() {
         panelHidden = true
@@ -413,6 +428,9 @@ public final class TripModel {
         error = nil
         do {
             try await run()
+        } catch let api as APIError where Self.hasEnded(api) {
+            // Wherever it surfaces, an ended trip is news rather than a failed request.
+            if let code = trip?.code { noteEnded(code) }
         } catch {
             self.error = Self.describe(error)
         }

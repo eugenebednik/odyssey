@@ -10,6 +10,7 @@ function tripWith(overrides: Partial<Trip> = {}): Trip {
     shareUrl: 'https://odyssey-web.fly.dev/t/K7M2PQ4T',
     expiresAt: '2026-10-25T15:20:00Z',
     youAreHost: true,
+    sharedPlan: null,
     members: [
       { id: 'm1', displayName: 'Roman', isHost: true, isYou: true, sharing: false, position: null },
       { id: 'm2', displayName: 'Eugene', isHost: false, isYou: false, sharing: false, position: null },
@@ -42,6 +43,11 @@ function harness(apiOverrides: Partial<TripDeps['api']> = {}) {
     stopSharing: vi.fn(async () => ({ trip: tripWith() })),
     leaveTrip: vi.fn(async () => ({ left: true })),
     endTrip: vi.fn(async () => ({ ended: true })),
+    sharePlan: vi.fn(async () => ({ trip: tripWith({ sharedPlan: {
+      title: 'Museums · Mon 5 Oct', setBy: 'Roman', setAt: '2026-10-05T09:20:00Z',
+      plan: { stops: [{ name: 'Montreal Museum of Fine Arts', lat: 45.4986, lng: -73.5795 }] },
+    } }) })),
+    unsharePlan: vi.fn(async () => ({ trip: tripWith({ sharedPlan: null }) })),
     ...apiOverrides,
   }
 
@@ -469,5 +475,50 @@ describe('the account', () => {
     expect(h.trip.account.value).toBeNull()
     expect(h.trip.trip.value).toBeNull()
     expect(h.trip.myTrips.value).toEqual([])
+  })
+})
+
+describe('handing a plan to the group', () => {
+  const stops = [{ name: 'Montreal Museum of Fine Arts', lat: 45.4986, lng: -73.5795 }]
+
+  it('puts the plan on the trip everyone is looking at', async () => {
+    const h = harness()
+    await h.trip.create('Lisbon weekend')
+
+    await h.trip.sharePlan('Museums · Mon 5 Oct', { stops })
+
+    expect(h.api.sharePlan).toHaveBeenCalledWith('K7M2PQ4T', 'pass-1', 'Museums · Mon 5 Oct', { stops })
+    expect(h.trip.trip.value?.sharedPlan?.title).toBe('Museums · Mon 5 Oct')
+    expect(h.trip.trip.value?.sharedPlan?.setBy).toBe('Roman')
+  })
+
+  it('does nothing without a trip to hand it to', async () => {
+    const h = harness()
+
+    await h.trip.sharePlan('Museums', { stops })
+
+    expect(h.api.sharePlan).not.toHaveBeenCalled()
+  })
+
+  it('takes it back off again', async () => {
+    const h = harness()
+    await h.trip.create('Lisbon weekend')
+    await h.trip.sharePlan('Museums · Mon 5 Oct', { stops })
+
+    await h.trip.unsharePlan()
+
+    expect(h.trip.trip.value?.sharedPlan).toBeNull()
+  })
+
+  // The trip-ended path runs through guard(), so it has to survive this route too.
+  it('says the trip has ended if it went while the plan was being shared', async () => {
+    const ended = new ApiError({ code: 'trip_ended', status: 410, message: 'This trip has ended.' })
+    const h = harness({ sharePlan: vi.fn(async () => { throw ended }) })
+    await h.trip.create('Lisbon weekend')
+
+    await h.trip.sharePlan('Museums', { stops })
+
+    expect(h.trip.notice.value).toContain('ended')
+    expect(h.trip.trip.value).toBeNull()
   })
 })

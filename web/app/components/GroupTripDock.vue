@@ -44,6 +44,7 @@ function signInWithGoogle(idToken: string): void {
       @sign-in="signIn" @google-credential="signInWithGoogle" @sign-out="trips.signOut" @show="trips.showPanel" @create="trips.create" @join="trips.join" @open="trips.open"
       @start-sharing="trips.startSharing" @stop-sharing="trips.stopSharing"
       @leave="trips.leave" @end="trips.end" @close="trips.hidePanel" @dismiss-notice="trips.dismissNotice"
+      @unshare-plan="trips.unsharePlan"
     />
   </aside>
 </template>

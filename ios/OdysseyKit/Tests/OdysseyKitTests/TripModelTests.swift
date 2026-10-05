@@ -68,7 +68,7 @@ struct TripMemberTests {
     @Test func onlyThePeopleWorthDrawingBecomePins() {
         let trip = Trip(
             code: "K7M2PQ4T", name: "Lisbon", shareUrl: "https://x/t/K7M2PQ4T",
-            expiresAt: "2026-10-25T15:20:00Z", youAreHost: true,
+            expiresAt: "2026-10-25T15:20:00Z", youAreHost: true, sharedPlan: nil,
             members: [
                 member("Roman", you: true, host: true, sharing: true, at: somewhere),
                 member("Eugene"),
@@ -253,7 +253,7 @@ struct EndedTripTests {
 struct TripMapTests {
     private func trip(_ members: [TripMember]) -> Trip {
         Trip(code: "K7M2PQ4T", name: "Lisbon", shareUrl: "https://x/t/K7M2PQ4T",
-             expiresAt: "2026-10-25T15:20:00Z", youAreHost: true, members: members)
+             expiresAt: "2026-10-25T15:20:00Z", youAreHost: true, sharedPlan: nil, members: members)
     }
 
     // The map draws a pin for someone sharing *and* recently heard from. Not sharing, or gone
@@ -272,5 +272,102 @@ struct TripMapTests {
 
     @Test func noTripMeansNoPins() {
         #expect(trip([]).pins.isEmpty)
+    }
+}
+
+@Suite("Handing a plan to the group")
+@MainActor
+struct SharedPlanTests {
+    private let base = URL(string: "https://api.test")!
+
+    private func tripBody(sharedPlan: String = "null") -> String {
+        """
+        {"trip":{"code":"K7M2PQ4T","name":"Lisbon weekend","shareUrl":"https://x/t/K7M2PQ4T",
+          "expiresAt":"2099-01-01T00:00:00Z","youAreHost":true,"sharedPlan":\(sharedPlan),
+          "members":[{"id":"m1","displayName":"Roman","isHost":true,"isYou":true,"sharing":false,"position":null}]}}
+        """
+    }
+
+    private let plan = """
+    {"title":"Museums · Mon 5 Oct","setBy":"Ana","setAt":"2026-10-05T09:20:00Z",
+     "plan":{"stops":[{"name":"Montreal Museum of Fine Arts","lat":45.4986,"lng":-73.5795},
+                      {"name":"Mount Royal","lat":45.5048,"lng":-73.5878}]}}
+    """
+
+    private func opened(_ transport: FakeTransport) async -> TripModel {
+        let model = TripModel(
+            api: APIClient(baseURL: base, transport: transport, accountStore: InMemoryAccountTokenStore()),
+            watcher: FakeWatcher(),
+            passes: MemoryPasses(["K7M2PQ4T": "pass-1"])
+        )
+        transport.enqueueSession()
+        transport.enqueue(200, tripBody())
+        await model.open(code: "K7M2PQ4T")
+        return model
+    }
+
+    @Test func aPlanTheWholeTripCanSee() async {
+        let transport = FakeTransport()
+        let model = await opened(transport)
+        #expect(model.trip?.sharedPlan == nil)
+
+        transport.enqueue(200, tripBody(sharedPlan: plan))
+        await model.sharePlan(title: "Museums · Mon 5 Oct", stops: [
+            SharedPlanStop(name: "Montreal Museum of Fine Arts", lat: 45.4986, lng: -73.5795),
+            SharedPlanStop(name: "Mount Royal", lat: 45.5048, lng: -73.5878),
+        ])
+
+        #expect(model.trip?.sharedPlan?.title == "Museums · Mon 5 Oct")
+        #expect(model.trip?.sharedPlan?.plan.stops.count == 2)
+        // Naming who changed the group's day is what makes a surprise change answerable.
+        #expect(model.trip?.sharedPlan?.setBy == "Ana")
+        #expect(transport.paths.last == "/v1/trips/K7M2PQ4T/plan")
+        #expect(model.error == nil)
+    }
+
+    @Test func takingItBackOff() async {
+        let transport = FakeTransport()
+        let model = await opened(transport)
+        transport.enqueue(200, tripBody(sharedPlan: plan))
+        await model.sharePlan(title: "Museums", stops: [SharedPlanStop(name: "A", lat: 1, lng: 2)])
+
+        transport.enqueue(200, tripBody())
+        await model.unsharePlan()
+
+        #expect(model.trip?.sharedPlan == nil)
+        #expect(model.trip != nil)
+    }
+
+    @Test func nothingHappensWithoutATrip() async {
+        let transport = FakeTransport()
+        let model = TripModel(
+            api: APIClient(baseURL: base, transport: transport, accountStore: InMemoryAccountTokenStore()),
+            watcher: FakeWatcher(),
+            passes: MemoryPasses()
+        )
+
+        await model.sharePlan(title: "Museums", stops: [SharedPlanStop(name: "A", lat: 1, lng: 2)])
+
+        #expect(transport.paths.isEmpty)
+    }
+
+    // A trip ended while someone was handing it a plan is still news, not a failed request.
+    @Test func anEndedTripIsSaidSoHereToo() async {
+        let transport = FakeTransport()
+        let model = await opened(transport)
+
+        transport.enqueue(410, #"{"error":{"code":"trip_ended","message":"This trip has ended."}}"#)
+        await model.sharePlan(title: "Museums", stops: [SharedPlanStop(name: "A", lat: 1, lng: 2)])
+
+        #expect(model.notice?.contains("ended") == true)
+        #expect(model.trip == nil)
+    }
+
+    // Older responses have no sharedPlan at all; decoding must not fall over on them.
+    @Test func aTripWithoutTheFieldStillDecodes() throws {
+        let json = #"{"code":"K7M2PQ4T","name":"Lisbon","shareUrl":"https://x","expiresAt":"2099-01-01T00:00:00Z","youAreHost":true,"members":[]}"#
+        let trip = try JSONDecoder().decode(Trip.self, from: Data(json.utf8))
+
+        #expect(trip.sharedPlan == nil)
     }
 }

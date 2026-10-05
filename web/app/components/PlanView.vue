@@ -7,10 +7,18 @@ import { addMinutes, formatClock, type TimeFormat } from '~/utils/time'
 // The day, as a loop: headline, four summary tiles, then a timeline of legs and numbered stops that
 // ends back where the traveller started. Replaces the results list (desktop console / mobile sheet).
 const props = withDefaults(
-  defineProps<{ plan: PlanResponse; unit: DistanceUnit; timeFormat?: TimeFormat; stale?: boolean; exporting?: boolean; focusedId?: string | null }>(),
+  defineProps<{
+    plan: PlanResponse; unit: DistanceUnit; timeFormat?: TimeFormat; stale?: boolean; exporting?: boolean
+    focusedId?: string | null
+    /** The group trip this can be handed to, if one is open. */
+    tripName?: string | null
+    /** True once this very plan is the one the trip is sharing. */
+    sharedWithTrip?: boolean
+    sharing?: boolean
+  }>(),
   { timeFormat: '24h' },
 )
-defineEmits<{ export: []; back: []; reset: []; replan: []; focus: [id: string] }>()
+defineEmits<{ export: []; back: []; reset: []; replan: []; focus: [id: string]; share: [] }>()
 
 const verb = computed(() => (props.plan.mode === 'drive' ? 'Drive' : 'Walk'))
 const leg = (minutes: number, meters: number) => `${verb.value} ${formatWalk(minutes)} · ${formatDistance(meters, props.unit)}`
@@ -96,6 +104,15 @@ const n2 = (n: number) => String(n).padStart(2, '0')
     <div style="padding: 10px 22px 14px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
       <button type="button" class="ody-glowbtn" data-test="export" style="flex: 1; min-height: 40px; white-space: nowrap" :disabled="exporting" :aria-busy="exporting" @click="$emit('export')">
         <span v-if="exporting" class="ody-spinner" aria-hidden="true" />{{ exporting ? 'Preparing PDF…' : 'Export PDF' }}
+      </button>
+      <!-- A plan is worth more to a group than to one person, so handing it over sits beside
+           the PDF rather than behind it. Only shown when there is a trip to hand it to. -->
+      <button
+        v-if="tripName" type="button" class="btn btn-secondary" data-test="plan-share-trip"
+        style="min-height: 40px; white-space: nowrap" :disabled="sharing || sharedWithTrip"
+        :title="`Everyone in ${tripName} sees this plan`" @click="$emit('share')"
+      >
+        {{ sharedWithTrip ? `Shared with ${tripName}` : sharing ? 'Sharing…' : 'Add to group trip' }}
       </button>
       <button type="button" class="btn btn-secondary" data-test="back" style="min-height: 40px; white-space: nowrap" @click="$emit('back')">Back to results</button>
       <button type="button" class="btn btn-ghost" data-test="plan-reset" style="font-size: 12px; white-space: nowrap" @click="$emit('reset')">New request</button>

@@ -9,6 +9,7 @@ const trip = (overrides: Partial<Trip> = {}): Trip => ({
   shareUrl: 'https://odyssey-web.fly.dev/t/K7M2PQ4T',
   expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
   youAreHost: true,
+  sharedPlan: null,
   members: [
     { id: 'm1', displayName: 'Roman', isHost: true, isYou: true, sharing: true, position: { lat: 1, lng: 2, accuracyM: 8, at: 'now' } },
     { id: 'm2', displayName: 'Eugene', isHost: false, isYou: false, sharing: false, position: null },
@@ -113,5 +114,41 @@ describe('what the panel tells you', () => {
     const toggle = w.get('[data-test=trip-share-toggle]')
     expect(toggle.text()).toContain('Finding your position')
     expect(toggle.attributes('aria-pressed')).toBe('false')
+  })
+})
+
+describe('the plan the group agreed on', () => {
+  const shared = {
+    title: 'Museums · Mon 5 Oct',
+    setBy: 'Ana',
+    setAt: '2026-10-05T09:20:00Z',
+    plan: { stops: [
+      { name: 'Montreal Museum of Fine Arts', lat: 45.4986, lng: -73.5795 },
+      { name: 'Mount Royal', lat: 45.5048, lng: -73.5878 },
+    ] },
+  }
+
+  it('shows the stops and who added them', () => {
+    const w = inTrip({ sharedPlan: shared })
+
+    const panel = w.get('[data-test=trip-plan]')
+    expect(panel.text()).toContain('Museums · Mon 5 Oct')
+    expect(panel.text()).toContain('Montreal Museum of Fine Arts')
+    expect(panel.text()).toContain('Mount Royal')
+    expect(panel.text()).toContain('2 stops')
+    // Naming who changed the group's day is what makes a surprise change answerable.
+    expect(panel.text()).toContain('Added by Ana')
+  })
+
+  it('is absent entirely when nobody has shared one', () => {
+    expect(inTrip().find('[data-test=trip-plan]').exists()).toBe(false)
+  })
+
+  it('can be taken back off', async () => {
+    const w = inTrip({ sharedPlan: shared })
+
+    await w.get('[data-test=trip-plan-remove]').trigger('click')
+
+    expect(w.emitted('unshare-plan')).toHaveLength(1)
   })
 })

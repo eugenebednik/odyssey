@@ -211,6 +211,28 @@ public struct Radius: Codable, Sendable, Equatable {
 public enum Format {
     static let walkingMetersPerMinute: Double = 80
 
+    /// `2026-10-05` → `Mon 5 Oct`. Locale-independent like the rest of the mono labels, and the
+    /// same wording the web plan header uses, so a plan shared from one reads the same on the
+    /// other.
+    public static func planDate(_ date: String) -> String {
+        let parts = date.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3, let year = parts.first, let month = parts.dropFirst().first,
+              let day = parts.last, (1...12).contains(month) else { return date }
+
+        var components = DateComponents()
+        components.year = year
+        components.month = month
+        components.day = day
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        guard let moment = calendar.date(from: components) else { return date }
+
+        let names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+        let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        let weekday = calendar.component(.weekday, from: moment)
+        return "\(names[weekday - 1]) \(day) \(months[month - 1])"
+    }
+
     /// One decimal, without a trailing `.0`. Locale-independent on purpose (mono UI labels).
     static func trimmed(_ value: Double) -> String {
         let rounded = (value * 10).rounded() / 10

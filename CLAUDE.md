@@ -9,7 +9,8 @@ package). `docs/api-contract.md` is the source of truth — change it before any
   no database: cache keys stay hashes of normalised requests — never IPs, tokens or raw prompts.
   An arch test keeps `App\Models` out of the search and plan path.
 - **What the database may hold** (group trips, added 2026-09-25): accounts, trips, the *latest*
-  position of each trip member, and plans someone asked us to keep. Nothing else. The position
+  position of each trip member, plans someone asked us to keep, and the one day plan a trip is
+  sharing. Nothing else. The position
   columns are overwritten, never appended to — there is no movement history anywhere, and the
   privacy policy promises exactly that, so adding one is a product decision, not a migration.
   `tests/Arch/ArchitectureTest.php` names every class allowed to reach the database.

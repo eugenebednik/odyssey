@@ -337,6 +337,13 @@ The trip as you should see it. Each member carries `position: null` unless they 
 minutes) is dropped, because a pin left where someone used to be sends the group to the wrong
 place.
 
+`sharedPlan` is the day plan the group has agreed on, or `null`:
+
+```json
+"sharedPlan": { "title": "Saturday in Montréal", "setBy": "Roman",
+                "setAt": "2026-10-05T09:20:00Z", "plan": { "stops": [ … ] } }
+```
+
 ### `PUT /v1/trips/{code}/me/position` — needs `X-Trip-Token`
 Request: `{ "lat": 38.7118, "lng": -9.13, "accuracyM": 12 }`
 
@@ -348,6 +355,21 @@ Withdraw. The coordinates are erased rather than hidden; you stay in the trip by
 
 ### `DELETE /v1/trips/{code}/me` — needs `X-Trip-Token`
 Leave the trip entirely. Your row and your last position go.
+
+### `PUT /v1/trips/{code}/plan` — needs `X-Trip-Token`
+Attach the day plan you are looking at to the trip, so everyone in it sees the same one.
+
+Request: `{ "title": "Saturday in Montréal", "plan": { …the /v1/plans response… } }` → the trip,
+with `sharedPlan` filled in. Replaces whatever was there: a trip holds one plan, because a group
+goes to one place at a time.
+
+Any member may set it, not only the host. The trip is already a trust boundary — anyone with the
+link is in it — and a plan that only the host can change is a plan nobody else can fix. Who set
+it is recorded and shown, so a surprise change has a name on it.
+
+### `DELETE /v1/trips/{code}/plan` — needs `X-Trip-Token`
+Takes the plan off the trip and returns it. The plan itself is not deleted anywhere else; this
+only unshares it.
 
 ### `DELETE /v1/trips/{code}` — host only
 Ends the trip early, deleting every member and position with it. `200 { "ended": true }`.

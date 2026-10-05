@@ -135,3 +135,29 @@ describe('PlanView', () => {
     expect(mountPlan({ plan }).find('img').exists()).toBe(false)
   })
 })
+
+describe('handing the plan to a group trip', () => {
+  const mountPlan = (props: Record<string, unknown> = {}) => mount(PlanView, { props: { plan: makePlan(), unit: 'km', ...props } })
+
+  // Nothing to hand it to: the button would be a dead end rather than a hint.
+  it('offers nothing when no trip is open', () => {
+    expect(mountPlan().find('[data-test=plan-share-trip]').exists()).toBe(false)
+  })
+
+  it('offers it by name once a trip is open', async () => {
+    const w = mountPlan({ tripName: 'Montreal run 3' })
+
+    expect(w.get('[data-test=plan-share-trip]').text()).toBe('Add to group trip')
+    await w.get('[data-test=plan-share-trip]').trigger('click')
+    expect(w.emitted('share')).toHaveLength(1)
+  })
+
+  // Pressing it twice would simply replace the plan with itself, so it says what it did instead.
+  it('says so, and stops asking, once this plan is the one being shared', () => {
+    const w = mountPlan({ tripName: 'Montreal run 3', sharedWithTrip: true })
+
+    const button = w.get('[data-test=plan-share-trip]')
+    expect(button.text()).toBe('Shared with Montreal run 3')
+    expect(button.attributes('disabled')).toBeDefined()
+  })
+})

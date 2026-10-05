@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Exceptions\ApiException;
 use App\Http\Requests\CreateTripRequest;
+use App\Http\Requests\SharePlanRequest;
 use App\Models\Trip;
 use App\Models\TripMember;
 use App\Models\User;
@@ -45,6 +46,32 @@ class TripController extends Controller
     public function show(Request $request): JsonResponse
     {
         return response()->json(['trip' => $this->trips->present($this->trip($request), $this->member($request))]);
+    }
+
+    /**
+     * Attach the day plan the group is working from.
+     *
+     * Any member may do this, not only the host: the trip is already a trust boundary — anyone
+     * with the link is in it — and a plan only the host can change is a plan nobody else can
+     * fix. Who set it is recorded, so a surprise change has a name on it.
+     */
+    public function sharePlan(SharePlanRequest $request): JsonResponse
+    {
+        $trip = $this->trips->sharePlan(
+            $this->trip($request),
+            $this->member($request),
+            (string) $request->input('title'),
+            (array) $request->input('plan'),
+        );
+
+        return response()->json(['trip' => $this->trips->present($trip, $this->member($request))]);
+    }
+
+    public function unsharePlan(Request $request): JsonResponse
+    {
+        $trip = $this->trips->unsharePlan($this->trip($request));
+
+        return response()->json(['trip' => $this->trips->present($trip, $this->member($request))]);
     }
 
     public function destroy(Request $request): JsonResponse

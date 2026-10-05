@@ -272,6 +272,15 @@ export class ApiClient {
     return this.withPass(`/v1/trips/${encodeURIComponent(code)}`, undefined, pass, 'DELETE')
   }
 
+  /** Puts the day plan on the trip, where everyone in it sees the same one. */
+  sharePlan(code: string, pass: string, title: string, plan: SavedPlanPayload): Promise<{ trip: Trip }> {
+    return this.withPass(`/v1/trips/${encodeURIComponent(code)}/plan`, { title, plan }, pass, 'PUT')
+  }
+
+  unsharePlan(code: string, pass: string): Promise<{ trip: Trip }> {
+    return this.withPass(`/v1/trips/${encodeURIComponent(code)}/plan`, undefined, pass, 'DELETE')
+  }
+
   // ---- saved plans -------------------------------------------------------------
 
   savePlan(title: string, plan: SavedPlanPayload): Promise<{ plan: SavedPlan }> {

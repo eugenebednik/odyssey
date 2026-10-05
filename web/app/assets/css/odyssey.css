@@ -643,6 +643,24 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
 .ody-trip-notice p { font-size: 12px; color: #d2cefd; line-height: 1.45; margin: 0; }
 .ody-trip-notice button { flex: none; }
 
+/* The plan the group agreed on. A line and a glow, like everything else that matters here —
+   it is information, not a control. */
+.ody-trip-plan {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 9px 11px; border-radius: 10px;
+  box-shadow: inset 0 0 0 1px rgba(145, 132, 217, 0.28);
+}
+.ody-trip-plan-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.ody-trip-plan-head strong { font-size: 12.5px; font-weight: 500; color: #d2cefd; }
+.ody-trip-plan-head .ody-mono { color: #75798c; flex: none; }
+.ody-trip-plan-stops { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.ody-trip-plan-stops > li {
+  display: flex; gap: 8px; font-size: 12px; color: #b2b6ca; line-height: 1.35;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ody-trip-plan-stops .ody-mono { color: #5f6377; flex: none; }
+.ody-trip-plan-foot { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+
 .ody-trip-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .ody-trip-title strong { font-size: 14px; font-weight: 500; color: #e9e9ed; }
 .ody-trip-expiry { color: #75798c; flex: none; }

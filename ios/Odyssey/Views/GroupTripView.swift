@@ -174,6 +174,36 @@ struct GroupTripView: View {
 
             shareToggle
 
+            // What the group agreed to do, if anyone has said. Above the roster because the plan
+            // is the reason to open the panel; the roster is who is coming.
+            if let shared = trip.sharedPlan {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(shared.title).odyFont(12.5).foregroundStyle(Theme.accentText)
+                        Spacer(minLength: 8)
+                        Text("\(shared.plan.stops.count) \(shared.plan.stops.count == 1 ? "stop" : "stops")")
+                            .odyMono(Theme.mutedDeep)
+                    }
+                    ForEach(Array(shared.plan.stops.enumerated()), id: \.offset) { index, stop in
+                        HStack(spacing: 8) {
+                            Text(String(format: "%02d", index + 1)).odyMono(Theme.mutedDeep)
+                            Text(stop.name).odyFont(12).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    HStack {
+                        Text("Added by \(shared.setBy)").odyFont(11).foregroundStyle(Theme.textTertiary)
+                        Spacer()
+                        Button("Remove") { Task { await trips.unsharePlan() } }
+                            .odyFont(11)
+                            .foregroundStyle(Theme.textTertiary)
+                            .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 11).padding(.vertical, 9)
+                .background(RoundedRectangle(cornerRadius: 10).stroke(Theme.accent.opacity(0.28), lineWidth: 1))
+            }
+
             HStack {
                 Text("Who's here").odyMono(Theme.mutedDeep)
                 Spacer()

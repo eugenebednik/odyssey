@@ -55,6 +55,8 @@ Route::prefix('v1')->middleware('throttle:global')->group(function (): void {
             ->withoutMiddleware('throttle:global')
             ->group(function (): void {
                 Route::get('/trips/{code}', [TripController::class, 'show']);
+                Route::put('/trips/{code}/plan', [TripController::class, 'sharePlan']);
+                Route::delete('/trips/{code}/plan', [TripController::class, 'unsharePlan']);
                 Route::delete('/trips/{code}', [TripController::class, 'destroy']);
                 Route::put('/trips/{code}/me/position', [TripMemberController::class, 'position']);
                 Route::delete('/trips/{code}/me/position', [TripMemberController::class, 'stopSharing']);
