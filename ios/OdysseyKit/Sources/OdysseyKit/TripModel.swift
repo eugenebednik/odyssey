@@ -94,10 +94,21 @@ public final class TripModel {
     @ObservationIgnored private var deadlineTask: Task<Void, Never>?
     @ObservationIgnored private var latest: (Coordinate, Int?)?
 
-    public init(api: APIClient, watcher: LocationWatching, passes: TripPassStoring = UserDefaultsTripPasses()) {
+    /// How long between asking where everyone is. Injectable only so a test can prove what the
+    /// loop does: whether an ended trip reaches the panel depends on the loop, not just on
+    /// `refresh()`, and five real seconds per assertion is not a test anybody runs.
+    @ObservationIgnored private let refreshInterval: Duration
+
+    public init(
+        api: APIClient,
+        watcher: LocationWatching,
+        passes: TripPassStoring = UserDefaultsTripPasses(),
+        refreshInterval: Duration = TripTiming.refresh,
+    ) {
         self.api = api
         self.watcher = watcher
         self.passes = passes
+        self.refreshInterval = refreshInterval
     }
 
     public var isSignedIn: Bool { account != nil }
@@ -372,9 +383,10 @@ public final class TripModel {
 
     private func startRefreshing() {
         refreshTask?.cancel()
+        let interval = refreshInterval
         refreshTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: TripTiming.refresh)
+                try? await Task.sleep(for: interval)
                 guard let self, !Task.isCancelled else { return }
                 await self.refresh()
             }
