@@ -384,6 +384,12 @@ a pass that still verifies while its trip is missing can only mean the trip was 
 Anyone without such a pass still gets the same `404` as for a code that never existed, so this
 tells a stranger nothing.
 
+One consequence worth knowing, because it looks like a bug and is not: a pass minted **before
+`cod` existed** cannot be matched to the code being asked about, so its holder gets the generic
+`404` rather than the notice. It corrects itself — every pass issued since carries `cod`, and the
+old ones expire with the trips they were minted for — so this is a wrinkle with a deadline rather
+than something to build machinery for.
+
 ## Saved plans
 
 ### `POST /v1/plans/saved` — needs an account

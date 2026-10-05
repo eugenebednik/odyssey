@@ -387,6 +387,41 @@ struct SharedPlanTests {
         #expect(model.error == nil)
     }
 
+    // The one that matters, and the one that was in doubt: the trip ends while you are sitting
+    // in it, and the panel has to say so without anybody tapping anything. Driven through the
+    // refresh *loop* rather than by calling refresh() directly, because the loop is the part the
+    // app actually runs.
+    @Test func aTripEndingUnderYouIsAnnouncedByTheRefreshLoop() async throws {
+        let transport = FakeTransport()
+        let passes = MemoryPasses(["K7M2PQ4T": "pass-1"])
+        let model = TripModel(
+            api: APIClient(baseURL: base, transport: transport, accountStore: InMemoryAccountTokenStore()),
+            watcher: FakeWatcher(),
+            passes: passes,
+            refreshInterval: .milliseconds(20)
+        )
+        transport.enqueueSession()
+        transport.enqueue(200, tripBody())
+        await model.open(code: "K7M2PQ4T")
+        #expect(model.trip != nil)
+
+        // The host ends it. Nothing else happens — no tap, no reopen.
+        transport.enqueue(410, #"{"error":{"code":"trip_ended","message":"This trip has ended."}}"#)
+
+        var waited = 0
+        while model.notice == nil, waited < 100 {
+            try await Task.sleep(for: .milliseconds(20))
+            waited += 1
+        }
+
+        #expect(model.notice?.contains("Lisbon weekend") == true)
+        #expect(model.notice?.contains("ended") == true)
+        #expect(model.trip == nil)
+        #expect(model.error == nil)
+        // The pass goes with the trip: there is nothing left to hold a place in.
+        #expect(passes.pass(for: "K7M2PQ4T") == nil)
+    }
+
     // Older responses have no sharedPlan at all; decoding must not fall over on them.
     @Test func aTripWithoutTheFieldStillDecodes() throws {
         let json = #"{"code":"K7M2PQ4T","name":"Lisbon","shareUrl":"https://x","expiresAt":"2099-01-01T00:00:00Z","youAreHost":true,"members":[]}"#
