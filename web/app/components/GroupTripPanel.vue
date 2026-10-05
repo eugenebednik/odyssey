@@ -167,7 +167,7 @@ function confirmDestructive(action: 'end' | 'leave'): void {
       <p class="ody-trip-note">Still running. The pins keep moving while this is collapsed.</p>
     </div>
 
-    <div v-else-if="trip" class="ody-trip-body" data-test="trip-live">
+    <div v-else-if="trip" class="ody-trip-body is-live-trip" data-test="trip-live">
       <div class="ody-trip-title">
         <strong>{{ trip.name }}</strong>
         <span class="ody-mono ody-trip-expiry">{{ expiresIn }}</span>
@@ -208,7 +208,7 @@ function confirmDestructive(action: 'end' | 'leave'): void {
         <span class="ody-mono">Who's here</span>
         <span class="ody-mono ody-trip-count" data-test="trip-count">{{ onMap }} of {{ ordered.length }} on the map</span>
       </div>
-      <ul class="ody-trip-members" data-test="trip-members">
+      <ul class="ody-trip-members ody-scroll" data-test="trip-members">
         <li v-for="member in ordered" :key="member.id" :class="{ 'is-live': member.position !== null }">
           <span class="ody-trip-name">
             {{ member.displayName }}

@@ -603,11 +603,27 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
 .ody-about-mail { color: #9184d9; text-decoration: none; border-bottom: 1px solid rgba(145, 132, 217, 0.4); }
 .ody-about-mail:hover { color: #b5abfc; }
 
+/* The group's own panel, right of the map. Bounded by the viewport rather than by its contents,
+   so a long roster scrolls inside it instead of pushing the bottom of the panel off screen. It
+   is content-height when the trip is small, which keeps the map clear. */
+.ody-trip-dock {
+  position: absolute; right: 20px; top: 20px; width: 340px;
+  max-height: calc(100% - 40px);
+  display: flex; flex-direction: column; overflow: hidden;
+  border-radius: 18px; z-index: 2;
+}
+
 /* — group trip —
    Nocturne: the accent is a line and a glow, never a large fill. The one filled element is the
    sharing switch when it is on, because "am I broadcasting my position right now" is the single
    thing in this panel that must be unmistakable at a glance. */
-.ody-trip { padding: 10px 22px 12px; display: flex; flex-direction: column; gap: 8px; }
+.ody-trip { padding: 10px 22px 12px; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+/* Inside the dock the panel is the thing with a height to give away, and within it only the
+   roster is unbounded — so that is what shrinks and scrolls. Everything the panel is *for*
+   (the invite code, the sharing switch, ending the trip) stays where it is. */
+.ody-trip-dock .ody-trip { flex: 1; min-height: 0; }
+.ody-trip-body.is-live-trip { flex: 1; min-height: 0; }
+.ody-trip-body.is-live-trip .ody-trip-members { flex: 1; min-height: 64px; }
 .ody-trip-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .ody-trip-body { display: flex; flex-direction: column; gap: 8px; }
 .ody-trip-row { display: flex; align-items: center; gap: 8px; }
