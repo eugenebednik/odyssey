@@ -48,17 +48,28 @@ class TripService
      */
     public function byCode(string $code): Trip
     {
+        $trip = $this->findByCode($code);
+
+        if ($trip === null) {
+            throw new ApiException(404, 'trip_not_found', 'That trip link is not valid any more.');
+        }
+
+        return $trip;
+    }
+
+    /**
+     * The live trip for a code, or null. An expired trip counts as gone: it answers exactly like
+     * a code that never existed, so a stranger cannot learn that one was ever real.
+     */
+    public function findByCode(string $code): ?Trip
+    {
         $normalised = TripCode::normalise($code);
 
         $trip = TripCode::looksValid($normalised)
             ? Trip::where('code', $normalised)->first()
             : null;
 
-        if ($trip === null || $trip->hasExpired()) {
-            throw new ApiException(404, 'trip_not_found', 'That trip link is not valid any more.');
-        }
-
-        return $trip;
+        return $trip === null || $trip->hasExpired() ? null : $trip;
     }
 
     /**

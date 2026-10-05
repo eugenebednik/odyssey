@@ -331,6 +331,61 @@ describe('the map', () => {
     expect(h.store.get('K7M2PQ4T')).toBeUndefined()
   })
 
+  it('tells you by name when the host ends the trip under you', async () => {
+    const ended = new ApiError({ code: 'trip_ended', status: 410, message: 'This trip has ended.' })
+    const h = harness({ trip: vi.fn(async () => { throw ended }) })
+    await h.trip.create('Lisbon weekend')
+
+    await h.trip.refresh()
+
+    expect(h.trip.notice.value).toContain('Lisbon weekend')
+    expect(h.trip.notice.value).toContain('ended')
+    // Not an error: nothing failed, and dressing it as one sends people looking for a problem.
+    expect(h.trip.error.value).toBeNull()
+    expect(h.trip.trip.value).toBeNull()
+    expect(h.store.get('K7M2PQ4T')).toBeUndefined()
+    expect(h.timerCount()).toBe(0)
+  })
+
+  // The notice is the one thing that has to outlive the trip it describes — it is read after
+  // the map has emptied, not before.
+  it('keeps the notice up until it is dismissed', async () => {
+    const ended = new ApiError({ code: 'trip_ended', status: 410, message: 'This trip has ended.' })
+    const h = harness({ trip: vi.fn(async () => { throw ended }) })
+    await h.trip.create('Lisbon weekend')
+    await h.trip.refresh()
+
+    expect(h.trip.notice.value).not.toBeNull()
+    h.trip.dismissNotice()
+    expect(h.trip.notice.value).toBeNull()
+  })
+
+  it('says so rather than asking you to rejoin when you reopen an ended trip', async () => {
+    const ended = new ApiError({ code: 'trip_ended', status: 410, message: 'This trip has ended.' })
+    const h = harness({ trip: vi.fn(async () => { throw ended }) })
+    h.store.set('K7M2PQ4T', 'pass-2')
+
+    await h.trip.open('K7M2PQ4T')
+
+    expect(h.trip.notice.value).toContain('ended')
+    expect(h.trip.joining.value).toBeNull()
+    expect(h.api.joinTrip).not.toHaveBeenCalled()
+    expect(h.store.get('K7M2PQ4T')).toBeUndefined()
+  })
+
+  it('tells you when a position lands in a trip that has gone', async () => {
+    const ended = new ApiError({ code: 'trip_ended', status: 410, message: 'This trip has ended.' })
+    const h = harness({ putPosition: vi.fn(async () => { throw ended }) })
+    await h.trip.create('Lisbon weekend')
+    await h.trip.startSharing()
+    h.fix({ lat: 38.71, lng: -9.13 })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(h.trip.notice.value).toContain('ended')
+    expect(h.trip.trip.value).toBeNull()
+  })
+
   // A blip used to throw someone out of a live trip and delete the pass that would have let
   // them back in without rejoining — for one failed request out of a refresh every 5 seconds.
   it('rides out a transient failure without closing the trip or dropping the pass', async () => {

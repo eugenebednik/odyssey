@@ -101,11 +101,11 @@ const QUICK = ['I want to bike today', 'Show me museums', "I'm here and hungry",
     <div class="ody-hair" style="opacity: 0.35; margin-top: auto" />
     <GroupTripPanel
       :account="trips.account" :trip="trips.trip" :my-trips="trips.myTrips" :sharing="trips.sharing" :awaiting-fix="trips.awaitingFix"
-      :busy="trips.busy" :error="trips.error" :joining="trips.joining" :panel-hidden="trips.panelHidden" :providers="trips.providers"
+      :busy="trips.busy" :error="trips.error" :notice="trips.notice" :joining="trips.joining" :panel-hidden="trips.panelHidden" :providers="trips.providers"
       :google-client-id="config.public.googleClientId"
       @sign-in="signIn" @google-credential="signInWithGoogle" @sign-out="trips.signOut" @show="trips.showPanel" @create="trips.create" @join="trips.join" @open="trips.open"
       @start-sharing="trips.startSharing" @stop-sharing="trips.stopSharing"
-      @leave="trips.leave" @end="trips.end" @close="trips.hidePanel"
+      @leave="trips.leave" @end="trips.end" @close="trips.hidePanel" @dismiss-notice="trips.dismissNotice"
     />
     <div class="ody-hair" style="opacity: 0.35" />
     <AboutRow :copyright="planner.legal.copyright" style="padding: 8px 22px 10px" @open="planner.openAbout" />

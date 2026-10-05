@@ -73,14 +73,22 @@ class TokenService
      * Proof of being one member of one trip. It dies with the trip, so a link that has expired
      * cannot be revived by a token someone kept.
      */
-    public function issueTripToken(string $memberId, string $tripId, CarbonImmutable $expiresAt): string
-    {
+    public function issueTripToken(
+        string $memberId,
+        string $tripId,
+        string $code,
+        CarbonImmutable $expiresAt,
+    ): string {
         $now = CarbonImmutable::now();
 
         return $this->encode([
             'typ' => self::TYPE_TRIP,
             'sub' => $memberId,
             'tid' => $tripId,
+            // The code as well as the id: when the trip has been deleted there is no row left to
+            // match an id against, and this is what lets a member be told their trip was ended
+            // rather than being shown the same answer as a stranger guessing codes.
+            'cod' => $code,
         ], $now, $expiresAt);
     }
 
