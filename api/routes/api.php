@@ -48,12 +48,17 @@ Route::prefix('v1')->middleware('throttle:global')->group(function (): void {
         // membership on the routes below.
         Route::post('/trips/{code}/join', [TripMemberController::class, 'join']);
 
-        Route::middleware(ResolveTripMember::class)->group(function (): void {
-            Route::get('/trips/{code}', [TripController::class, 'show']);
-            Route::delete('/trips/{code}', [TripController::class, 'destroy']);
-            Route::put('/trips/{code}/me/position', [TripMemberController::class, 'position'])->middleware('throttle:ping');
-            Route::delete('/trips/{code}/me/position', [TripMemberController::class, 'stopSharing']);
-            Route::delete('/trips/{code}/me', [TripMemberController::class, 'leave']);
-        });
+        // Reading the map and sending a position are limited per member, not per IP, so that a
+        // group on one hotel wifi is not throttled for travelling together. Joining stays under
+        // the IP limit: minting passes is the part worth rationing by address.
+        Route::middleware([ResolveTripMember::class, 'throttle:trip'])
+            ->withoutMiddleware('throttle:global')
+            ->group(function (): void {
+                Route::get('/trips/{code}', [TripController::class, 'show']);
+                Route::delete('/trips/{code}', [TripController::class, 'destroy']);
+                Route::put('/trips/{code}/me/position', [TripMemberController::class, 'position']);
+                Route::delete('/trips/{code}/me/position', [TripMemberController::class, 'stopSharing']);
+                Route::delete('/trips/{code}/me', [TripMemberController::class, 'leave']);
+            });
     });
 });

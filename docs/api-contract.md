@@ -40,7 +40,7 @@ SwiftUI iPhone app (`ios/`). Change this file first, then the three implementati
 | 404 | `not_found` | unknown route, or location search with no match (`location_not_found`) |
 | 413 | `payload_too_large` | body over 16 KB |
 | 422 | `validation_failed` | `details` maps field → messages |
-| 429 | `rate_limited` | `Retry-After` header is set |
+| 429 | `rate_limited` | `Retry-After` header is set. Trip routes are counted per member, everything else per client IP: a group travelling together shares an address, and limiting them by it would throttle the feature's whole purpose |
 | 502 | `upstream_failed` | Google or the LLM provider unavailable |
 | 500 | `server_error` | anything else (no internals leaked) |
 
