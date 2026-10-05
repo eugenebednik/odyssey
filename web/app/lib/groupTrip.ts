@@ -1,5 +1,5 @@
 import { computed, ref } from 'vue'
-import type { Account, SavedPlanPayload, Trip, TripMember } from '~/types/api'
+import type { Account, PlanResponse, SavedPlanPayload, Trip, TripMember } from '~/types/api'
 import type { ApiClient } from './apiClient'
 import { ApiError, describeError } from './apiClient'
 
@@ -42,6 +42,25 @@ export const REFRESH_INTERVAL_MS = 5_000
  * neither succeeding nor erroring, and the switch would sit there claiming to share.
  */
 export const FIRST_FIX_DEADLINE_MS = 20_000
+
+/**
+ * The stops as a trip stores them: order, names and where they are, which is all a group needs
+ * from someone else's plan.
+ *
+ * Spelled out rather than handing over the plan as it arrives. The planner's stops carry their
+ * coordinates under `location`, and the shape a trip keeps has them at the top level — a cast
+ * between the two typechecks and then fails at the API with "the plan.stops.0.lat field is
+ * required", which is exactly what it did.
+ */
+export function sharedStopsFrom(plan: PlanResponse): SavedPlanPayload {
+  return {
+    stops: plan.stops.map((stop) => ({
+      name: stop.name,
+      lat: stop.location.lat,
+      lng: stop.location.lng,
+    })),
+  }
+}
 
 export function createGroupTrip(deps: TripDeps) {
   const account = ref<Account | null>(null)

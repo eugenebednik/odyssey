@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { usePlannerStore } from '~/stores/planner'
+import { sharedStopsFrom } from '~/lib/groupTrip'
 import { useTripStore } from '~/stores/trip'
-import type { SavedPlanPayload } from '~/types/api'
 
 // 2a — floating glass console, left of a full-bleed map.
 //
@@ -34,7 +34,7 @@ function shareWithTrip(): void {
   const intent = planner.result?.intent.label
   const day = formatPlanDate(plan.date)
   const title = intent ? `${intent} · ${day}` : day
-  const payload = plan as unknown as SavedPlanPayload
+  const payload = sharedStopsFrom(plan)
   // In a trip, hand it over; otherwise start one around it.
   void (trips.trip ? trips.sharePlan(title, payload) : trips.createAround(title, payload))
 }
