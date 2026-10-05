@@ -617,6 +617,16 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
   font-size: 12px; color: #e4c78a; line-height: 1.4; margin: 0;
   padding: 6px 10px; border-radius: 8px; box-shadow: inset 0 0 0 1px rgba(228, 199, 138, 0.35);
 }
+/* An ended trip is news, not a warning: the accent, as a line and a faint glow, rather than the
+   amber an error wears. */
+.ody-trip-notice {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+  padding: 8px 10px; border-radius: 8px;
+  box-shadow: inset 0 0 0 1px rgba(145, 132, 217, 0.40), 0 0 18px rgba(145, 132, 217, 0.08);
+}
+.ody-trip-notice p { font-size: 12px; color: #d2cefd; line-height: 1.45; margin: 0; }
+.ody-trip-notice button { flex: none; }
+
 .ody-trip-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .ody-trip-title strong { font-size: 14px; font-weight: 500; color: #e9e9ed; }
 .ody-trip-expiry { color: #75798c; flex: none; }

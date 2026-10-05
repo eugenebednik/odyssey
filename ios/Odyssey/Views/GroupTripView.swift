@@ -21,6 +21,29 @@ struct GroupTripView: View {
         VStack(alignment: .leading, spacing: 10) {
             header
 
+            // An ended trip is news, not a warning: the accent as a line, never the amber an
+            // error wears, and it stays until it is dismissed because it is read after the map
+            // has emptied rather than before.
+            if let notice = trips.notice {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(notice)
+                        .odyFont(12)
+                        .foregroundStyle(Theme.accentText)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button("Dismiss") { trips.dismissNotice() }
+                        .odyFont(11)
+                        .foregroundStyle(Theme.textTertiary)
+                        .buttonStyle(.plain)
+                }
+                .padding(.vertical, 8)
+                .padding(.horizontal, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(Theme.accent.opacity(0.40), lineWidth: 1)
+                )
+            }
+
             if let error = trips.error {
                 Text(error)
                     .odyFont(12)
@@ -248,7 +271,7 @@ struct GroupTripView: View {
             .buttonStyle(.plain)
 
             if confirming == .end {
-                note("Deletes the trip, everyone in it and their positions. This cannot be undone.")
+                note("Deletes the trip, everyone in it and their positions, and tells them it has ended. This cannot be undone.")
             } else if confirming == .leave {
                 note("Removes you and your last position from this trip.")
             }

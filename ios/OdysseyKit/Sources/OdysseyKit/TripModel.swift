@@ -68,6 +68,12 @@ public final class TripModel {
     public private(set) var awaitingFix = false
     public private(set) var busy = false
     public private(set) var error: String?
+    /// What became of a trip that is no longer here, for the people who were in it.
+    ///
+    /// Kept apart from `error` because nothing failed: the request worked and the answer was
+    /// that the trip is over. It also has to outlive `close()`, since it is read after the map
+    /// has emptied rather than before.
+    public private(set) var notice: String?
     /// Set when a share link was opened and we do not yet know what to call the person.
     public private(set) var joiningCode: String?
     /// Which sign-in buttons are worth showing at all.
@@ -167,12 +173,20 @@ public final class TripModel {
     /// back — so a host is never asked to join their own trip and a second device does not add
     /// a second pin. Only a guest with no account has to say what to call them.
     public func open(code: String) async {
+        notice = nil
+
         if let existing = passes.pass(for: code) {
-            if let opened = try? await api.trip(code: code, pass: existing) {
-                adopt(opened, pass: existing)
+            do {
+                adopt(try await api.trip(code: code, pass: existing), pass: existing)
                 return
+            } catch let api as APIError where Self.hasEnded(api) {
+                // Ended means ended: there is nothing to rejoin, and trying would replace a clear
+                // explanation with "that trip link is not valid any more".
+                noteEnded(code)
+                return
+            } catch {
+                passes.setPass(nil, for: code)
             }
-            passes.setPass(nil, for: code)
         }
 
         if let name = account?.displayName {
@@ -192,6 +206,7 @@ public final class TripModel {
     }
 
     private func adopt(_ next: Trip, pass token: String) {
+        notice = nil
         trip = next
         pass = token
         passes.setPass(token, for: next.code)
@@ -282,9 +297,16 @@ public final class TripModel {
             awaitingFix = false
             deadlineTask?.cancel()
             deadlineTask = nil
+        } catch let api as APIError where Self.hasEnded(api) {
+            noteEnded(code)
         } catch {
             self.error = Self.describe(error)
         }
+    }
+
+    private static func hasEnded(_ error: APIError) -> Bool {
+        if case .tripEnded = error { return true }
+        return false
     }
 
     /// Withdrawing consent. The coordinates are erased on the server, not merely no longer sent.
@@ -332,12 +354,56 @@ public final class TripModel {
         guard let code = trip?.code, let pass else { return }
         do {
             trip = try await api.trip(code: code, pass: pass)
-        } catch {
-            // A trip that expired or was ended underneath us simply closes.
-            self.error = Self.describe(error)
+            // A refresh that works clears a complaint from one that did not.
+            error = nil
+        } catch let api as APIError {
+            if case .tripEnded = api {
+                noteEnded(code)
+                return
+            }
+
+            // Only a trip that is genuinely gone closes the view. A blip, a cold start, a 503 is
+            // transient, and the next tick five seconds from now sorts it out — closing on any
+            // failure threw someone out of a live trip and deleted the pass that would have let
+            // them back in without rejoining. The web client learned this first.
+            guard Self.isGone(api) else { return }
+
+            error = api.userMessage
             passes.setPass(nil, for: code)
             close()
+        } catch {
+            // Not an API answer at all — no signal about the trip, so nothing is closed.
         }
+    }
+
+    /// Whether an error means this trip no longer exists for us, as opposed to a bad moment.
+    private static func isGone(_ error: APIError) -> Bool {
+        switch error {
+        case .notFound(let code, _):
+            return code == "trip_not_found"
+        case .unauthenticated:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// The trip was ended while we were in it. Named, because "this trip has ended" on its own is
+    /// thin when someone is holding a phone that was showing a map a second ago.
+    private func noteEnded(_ code: String) {
+        if let name = trip?.name {
+            notice = "“\(name)” has ended. The host closed it, and everyone’s pins are gone."
+        } else {
+            notice = "That trip has ended. The host closed it, and everyone’s pins are gone."
+        }
+        error = nil
+        passes.setPass(nil, for: code)
+        close()
+        Task { await loadMyTrips() }
+    }
+
+    public func dismissNotice() {
+        notice = nil
     }
 
     // MARK: Helpers

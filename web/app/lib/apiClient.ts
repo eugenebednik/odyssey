@@ -70,6 +70,8 @@ export function describeError(err: unknown): { label: string; message: string } 
 
     // Group trips and accounts. The API writes these for people to read and they never leak
     // internals, so the useful ones are worth saying rather than flattening.
+    case 'trip_ended':
+      return { label: 'Trip ended', message: 'This trip has ended. The host closed it.' }
     case 'trip_not_found':
       return { label: 'Trip not found', message: 'That trip link is not valid any more. It may have expired or been ended.' }
     case 'not_a_member':

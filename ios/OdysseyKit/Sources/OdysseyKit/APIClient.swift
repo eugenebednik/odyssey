@@ -7,6 +7,8 @@ public enum APIError: Error, Equatable, Sendable {
     case tokenExpired(message: String)
     case validation(message: String, details: [String: [String]])
     case notFound(code: String, message: String)
+    /// The trip is gone and you were in it: the host ended it early.
+    case tripEnded(message: String)
     case rateLimited(retryAfter: TimeInterval?, message: String)
     case upstream(message: String)
     case server(status: Int, code: String, message: String)
@@ -22,6 +24,8 @@ public enum APIError: Error, Equatable, Sendable {
             return details.values.first?.first ?? message
         case .notFound(let code, let message):
             return code == "location_not_found" ? "I couldn’t find that place. Try a city or neighbourhood." : message
+        case .tripEnded(let message):
+            return message
         case .rateLimited(let retryAfter, _):
             if let retryAfter, retryAfter > 0 { return "Too many requests — try again in \(Int(retryAfter.rounded(.up)))s." }
             return "Too many requests — try again in a moment."
@@ -426,6 +430,8 @@ public actor APIClient: OdysseyAPI {
             return code == "token_expired" ? .tokenExpired(message: message) : .unauthenticated(message: message)
         case 404:
             return .notFound(code: code.isEmpty ? "not_found" : code, message: message)
+        case 410:
+            return .tripEnded(message: message)
         case 422:
             return .validation(message: message, details: envelope?.error.details ?? [:])
         case 429:

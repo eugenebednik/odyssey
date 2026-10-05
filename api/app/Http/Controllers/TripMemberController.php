@@ -32,7 +32,7 @@ class TripMemberController extends Controller
 
         return response()->json([
             'trip' => $this->trips->present($trip, $member),
-            'tripToken' => $this->tokens->issueTripToken($member->id, $trip->id, $trip->expires_at),
+            'tripToken' => $this->tokens->issueTripToken($member->id, $trip->id, $trip->code, $trip->expires_at),
         ], 201);
     }
 

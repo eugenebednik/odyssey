@@ -292,6 +292,81 @@ describe('when sign-in is not configured', function () {
     });
 });
 
+describe('ending a trip', function () {
+    it('tells the people who were in it, rather than letting the map empty', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+        $guest = bearer();
+        $guestPass = test()->postJson("/v1/trips/{$trip['code']}/join", ['displayName' => 'Ana'], $guest)
+            ->assertCreated()->json('tripToken');
+
+        test()->deleteJson("/v1/trips/{$trip['code']}", [], pass($host, $hostPass))
+            ->assertOk()->assertJsonPath('ended', true);
+
+        test()->getJson("/v1/trips/{$trip['code']}", pass($guest, $guestPass))
+            ->assertStatus(410)
+            ->assertJsonPath('error.code', 'trip_ended')
+            ->assertJsonPath('error.message', 'This trip has ended.');
+    });
+
+    it('says nothing to anyone who was not in it', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+        test()->deleteJson("/v1/trips/{$trip['code']}", [], pass($host, $hostPass))->assertOk();
+
+        // No pass at all: the same answer as a code that was never real.
+        test()->getJson("/v1/trips/{$trip['code']}", bearer())
+            ->assertStatus(404)
+            ->assertJsonPath('error.code', 'trip_not_found');
+
+        // A pass for a different trip is not evidence about this code either, or holding any
+        // pass would become a way to test which codes once existed.
+        [, , $otherPass] = hostedTrip('Porto');
+        test()->getJson("/v1/trips/{$trip['code']}", pass(bearer(), $otherPass))
+            ->assertStatus(404)
+            ->assertJsonPath('error.code', 'trip_not_found');
+    });
+
+    it('does not turn expiry into an announcement', function () {
+        // A trip that simply ran its thirty days is not news, and this is why: the pass was
+        // minted to expire with the trip, so by the time the trip is gone the pass is too, and
+        // there is nothing left to tell a former member apart from a stranger.
+        [, $trip, $hostPass] = hostedTrip();
+
+        test()->travel(31)->days();
+
+        // A fresh session, because thirty-one days outlives that too; the trip pass is the old
+        // one, which is the thing under test.
+        test()->getJson("/v1/trips/{$trip['code']}", pass(signedIn(), $hostPass))
+            ->assertStatus(404)
+            ->assertJsonPath('error.code', 'trip_not_found');
+
+        test()->travelBack();
+    });
+
+    it('leaves nothing behind to make the telling possible', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+        test()->postJson("/v1/trips/{$trip['code']}/join", ['displayName' => 'Ana'], bearer())->assertCreated();
+
+        test()->deleteJson("/v1/trips/{$trip['code']}", [], pass($host, $hostPass))->assertOk();
+
+        // The rows are gone, not flagged: the message is read from the caller's own pass.
+        expect(Trip::count())->toBe(0)
+            ->and(TripMember::count())->toBe(0);
+    });
+
+    it('is still the host\'s alone to do', function () {
+        [, $trip] = hostedTrip();
+        $guest = bearer();
+        $guestPass = test()->postJson("/v1/trips/{$trip['code']}/join", ['displayName' => 'Ana'], $guest)
+            ->assertCreated()->json('tripToken');
+
+        test()->deleteJson("/v1/trips/{$trip['code']}", [], pass($guest, $guestPass))
+            ->assertStatus(403)
+            ->assertJsonPath('error.code', 'not_the_host');
+
+        test()->getJson("/v1/trips/{$trip['code']}", pass($guest, $guestPass))->assertOk();
+    });
+});
+
 describe('rate limits', function () {
     it('counts trip traffic per member, so a group on one wifi is not throttled', function () {
         // The whole point. Everyone here shares an IP, as a group in one hotel does.

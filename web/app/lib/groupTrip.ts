@@ -61,6 +61,14 @@ export function createGroupTrip(deps: TripDeps) {
    * button says it does.
    */
   const panelHidden = ref(false)
+  /**
+   * What became of a trip that is no longer here, for the people who were in it.
+   *
+   * Separate from `error` because this is not a failure and must not read like one: the request
+   * worked, and the answer was that the trip is over. It also has to outlive `close()`, since
+   * the whole point is that it is still on screen after the panel has let go of the trip.
+   */
+  const notice = ref<string | null>(null)
 
   let pass: string | null = null
   let stopFix: (() => void) | null = null
@@ -81,17 +89,31 @@ export function createGroupTrip(deps: TripDeps) {
     error.value = describeError(err).message
   }
 
+  /** Which code the call in flight is about: a 410 does not carry one. */
+  let endedCode: string | null = null
+
   async function guard<T>(run: () => Promise<T>): Promise<T | null> {
     busy.value = true
     error.value = null
     try {
       return await run()
     } catch (err) {
+      // An ended trip is news, not a failed request, wherever it surfaces — reopening it from
+      // the trip list, sending a position, or the five-second refresh.
+      if (ended(err)) {
+        noteEnded(endedCode ?? trip.value?.code ?? null)
+        return null
+      }
       fail(err)
       return null
     } finally {
       busy.value = false
+      endedCode = null
     }
+  }
+
+  function ended(err: unknown): boolean {
+    return err instanceof ApiError && err.code === 'trip_ended'
   }
 
   // ---- account ------------------------------------------------------------------
@@ -167,15 +189,20 @@ export function createGroupTrip(deps: TripDeps) {
    * account and no pass has to say what to call them.
    */
   async function open(code: string): Promise<void> {
+    notice.value = null
     const existing = deps.passes.read(code)
 
     if (existing !== null) {
+      endedCode = code
       const opened = await guard(() => deps.api.trip(code, existing))
       if (opened !== null) {
         adopt(opened.trip, existing)
         return
       }
-      // The pass is dead or the trip is gone; fall through and start again.
+      // Ended means ended: there is nothing to rejoin, and trying would only replace a clear
+      // explanation with "that trip link is not valid any more".
+      if (notice.value !== null) return
+      // Otherwise the pass is dead; fall through and start again.
       deps.passes.write(code, null)
     }
 
@@ -243,6 +270,27 @@ export function createGroupTrip(deps: TripDeps) {
     pass = null
     sharing.value = false
     panelHidden.value = false
+    // `notice` is deliberately left alone: ending a trip is the one case where something has to
+    // survive the close and tell the person what happened to the map they were just watching.
+  }
+
+  function dismissNotice(): void {
+    notice.value = null
+  }
+
+  /**
+   * The trip was ended while we were in it. Says so by name, because "this trip has ended" on
+   * its own is thin when someone is holding a phone that was showing a map a second ago.
+   */
+  function noteEnded(code: string | null): void {
+    const name = trip.value?.name
+    notice.value = name
+      ? `“${name}” has ended. The host closed it, and everyone’s pins are gone.`
+      : 'That trip has ended. The host closed it, and everyone’s pins are gone.'
+    error.value = null
+    if (code !== null) deps.passes.write(code, null)
+    close()
+    void loadMyTrips()
   }
 
   // ---- sharing where you are ----------------------------------------------------
@@ -287,6 +335,10 @@ export function createGroupTrip(deps: TripDeps) {
       awaitingFix.value = false
       clearDeadline()
     } catch (err) {
+      if (ended(err)) {
+        noteEnded(code)
+        return
+      }
       fail(err)
     }
   }
@@ -356,6 +408,11 @@ export function createGroupTrip(deps: TripDeps) {
       // start, a 500 — is transient, and the next tick in five seconds will sort it out.
       // Closing on any failure meant one bad request threw someone out of a live trip and
       // deleted the pass that would have let them back in without rejoining.
+      if (ended(err)) {
+        noteEnded(code)
+        return
+      }
+
       const gone = err instanceof ApiError && (err.code === 'trip_not_found' || err.code === 'not_a_member')
       if (!gone) return
 
@@ -366,10 +423,10 @@ export function createGroupTrip(deps: TripDeps) {
   }
 
   return {
-    account, trip, myTrips, sharing, awaitingFix, busy, error, joining, providers, panelHidden,
+    account, trip, myTrips, sharing, awaitingFix, busy, error, notice, joining, providers, panelHidden,
     isSignedIn, members, pins, you,
     signIn, restore, signOut, deleteAccount,
-    create, open, join, leave, end, close, hidePanel, showPanel,
+    create, open, join, leave, end, close, hidePanel, showPanel, dismissNotice,
     startSharing, stopSharing, stopWatching, refresh,
   }
 }

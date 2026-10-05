@@ -11,6 +11,8 @@ const props = defineProps<{
   awaitingFix?: boolean
   busy: boolean
   error: string | null
+  /** What became of a trip that is no longer here — an event, not a failure. */
+  notice?: string | null
   /** Set when a share link was opened but no name has been given yet. */
   joining: string | null
   /** Which sign-in buttons can actually work on this deployment. */
@@ -36,6 +38,7 @@ const emit = defineEmits<{
   'close': []
   'show': []
   'sign-out': []
+  'dismiss-notice': []
 }>()
 
 const available = computed(() => props.providers ?? [])
@@ -127,6 +130,15 @@ function confirmDestructive(action: 'end' | 'leave'): void {
         :title="`Signed in as ${account.displayName}`" @click="emit('sign-out')"
       >
         Sign out
+      </button>
+    </div>
+
+    <!-- Set apart from the error line on purpose: nothing went wrong, the trip is simply over,
+         and this has to stay on screen after the panel has let go of it. -->
+    <div v-if="notice" class="ody-trip-notice" data-test="trip-notice" role="status">
+      <p>{{ notice }}</p>
+      <button type="button" class="ody-about-link" data-test="trip-notice-dismiss" @click="emit('dismiss-notice')">
+        Dismiss
       </button>
     </div>
 
@@ -222,7 +234,8 @@ function confirmDestructive(action: 'end' | 'leave'): void {
           {{ confirming === 'leave' ? 'Tap again to leave' : 'Leave trip' }}
         </button>
         <p v-if="confirming === 'end'" class="ody-trip-note" data-test="danger-note">
-          Deletes the trip, everyone in it and their positions. This cannot be undone.
+          Deletes the trip, everyone in it and their positions, and tells them it has ended.
+          This cannot be undone.
         </p>
         <p v-else-if="confirming === 'leave'" class="ody-trip-note" data-test="danger-note">
           Removes you and your last position from this trip.

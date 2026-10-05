@@ -154,6 +154,101 @@ struct SharingTruthTests {
     }
 }
 
+@Suite("When the host ends the trip")
+@MainActor
+struct EndedTripTests {
+    private let base = URL(string: "https://api.test")!
+
+    private func tripBody(_ name: String = "Lisbon weekend") -> String {
+        """
+        {"trip":{"code":"K7M2PQ4T","name":"\(name)","shareUrl":"https://x/t/K7M2PQ4T",
+          "expiresAt":"2099-01-01T00:00:00Z","youAreHost":false,
+          "members":[{"id":"m1","displayName":"Ana","isHost":false,"isYou":true,"sharing":false,"position":null}]}}
+        """
+    }
+
+    private let endedBody = #"{"error":{"code":"trip_ended","message":"This trip has ended."}}"#
+
+    private func opened(_ transport: FakeTransport) async -> TripModel {
+        let model = TripModel(
+            api: APIClient(baseURL: base, transport: transport, accountStore: InMemoryAccountTokenStore()),
+            watcher: FakeWatcher(),
+            passes: MemoryPasses(["K7M2PQ4T": "pass-1"])
+        )
+        transport.enqueueSession()
+        transport.enqueue(200, tripBody())
+        await model.open(code: "K7M2PQ4T")
+        return model
+    }
+
+    @Test func aMemberIsToldByName() async {
+        let transport = FakeTransport()
+        let model = await opened(transport)
+        #expect(model.trip != nil)
+
+        transport.enqueue(410, endedBody)
+        await model.refresh()
+
+        #expect(model.notice?.contains("Lisbon weekend") == true)
+        #expect(model.notice?.contains("ended") == true)
+        // Not an error: nothing failed, and dressing it as one sends people hunting a problem.
+        #expect(model.error == nil)
+        #expect(model.trip == nil)
+    }
+
+    @Test func theNoticeOutlivesTheTripUntilDismissed() async {
+        let transport = FakeTransport()
+        let model = await opened(transport)
+        transport.enqueue(410, endedBody)
+        await model.refresh()
+
+        #expect(model.notice != nil)
+        model.dismissNotice()
+        #expect(model.notice == nil)
+    }
+
+    @Test func reopeningAnEndedTripExplainsRatherThanAsksToRejoin() async {
+        let transport = FakeTransport()
+        let model = TripModel(
+            api: APIClient(baseURL: base, transport: transport, accountStore: InMemoryAccountTokenStore()),
+            watcher: FakeWatcher(),
+            passes: MemoryPasses(["K7M2PQ4T": "pass-1"])
+        )
+        transport.enqueueSession()
+        transport.enqueue(410, endedBody)
+
+        await model.open(code: "K7M2PQ4T")
+
+        #expect(model.notice?.contains("ended") == true)
+        #expect(model.joiningCode == nil)
+        #expect(transport.paths == ["/v1/session", "/v1/trips/K7M2PQ4T"])
+    }
+
+    // The bug the web client had first: closing on any failure threw someone out of a live trip
+    // for one bad request out of a refresh every five seconds.
+    @Test func aBlipDoesNotCloseALiveTrip() async {
+        let transport = FakeTransport()
+        let model = await opened(transport)
+
+        transport.enqueue(503, #"{"error":{"code":"upstream_failed","message":"hiccup"}}"#)
+        await model.refresh()
+
+        #expect(model.trip != nil)
+        #expect(model.notice == nil)
+    }
+
+    @Test func aTripThatIsGenuinelyGoneStillCloses() async {
+        let transport = FakeTransport()
+        let model = await opened(transport)
+
+        transport.enqueue(404, #"{"error":{"code":"trip_not_found","message":"That trip link is not valid any more."}}"#)
+        await model.refresh()
+
+        #expect(model.trip == nil)
+        #expect(model.notice == nil)
+    }
+}
+
 @Suite("What the map is given")
 struct TripMapTests {
     private func trip(_ members: [TripMember]) -> Trip {

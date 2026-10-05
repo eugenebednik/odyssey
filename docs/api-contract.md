@@ -35,6 +35,7 @@ SwiftUI iPhone app (`ios/`). Change this file first, then the three implementati
 | 401 | `identity_rejected` | the Apple/Google identity token did not verify |
 | 401 | `not_a_member` | missing, expired or wrong-trip `X-Trip-Token` |
 | 403 | `not_the_host` | only the trip's host may do that |
+| 410 | `trip_ended` | the trip is gone and you were in it — see `DELETE /v1/trips/{code}` |
 | 404 | `trip_not_found` | unknown **or expired** trip code (deliberately the same answer) |
 | 409 | `trip_full` | the trip is at its member limit |
 | 404 | `not_found` | unknown route, or location search with no match (`location_not_found`) |
@@ -349,7 +350,17 @@ Withdraw. The coordinates are erased rather than hidden; you stay in the trip by
 Leave the trip entirely. Your row and your last position go.
 
 ### `DELETE /v1/trips/{code}` — host only
-Ends the trip early, deleting every member and position with it.
+Ends the trip early, deleting every member and position with it. `200 { "ended": true }`.
+
+Everyone else finds out on their next request: once the trip is gone, a member holding a valid
+pass for **that** code gets `410 trip_ended` instead of the usual `404`, and the clients turn
+that into "the host ended this trip" rather than letting the map quietly empty.
+
+Nothing is stored to make that possible, which is the point — the rows really are deleted. The
+pass itself is the evidence: it names the trip it was minted for (`cod`) and expires with it, so
+a pass that still verifies while its trip is missing can only mean the trip was ended early.
+Anyone without such a pass still gets the same `404` as for a code that never existed, so this
+tells a stranger nothing.
 
 ## Saved plans
 
