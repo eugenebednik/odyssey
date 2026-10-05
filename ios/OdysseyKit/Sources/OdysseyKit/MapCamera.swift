@@ -74,10 +74,14 @@ public struct GeoBounds: Equatable, Sendable {
 public struct MapPadding: Equatable, Sendable {
     public var top: Double
     public var bottom: Double
+    /// Covered along the leading edge — the landscape sidebar. Zero in portrait, where the
+    /// panel sits along the bottom instead.
+    public var leading: Double
 
-    public init(top: Double = 0, bottom: Double = 0) {
+    public init(top: Double = 0, bottom: Double = 0, leading: Double = 0) {
         self.top = top
         self.bottom = bottom
+        self.leading = leading
     }
 }
 
@@ -263,10 +267,15 @@ public struct FlatMapCamera: Equatable, Sendable {
     }
 
     /// The point `center` maps to: the middle of the unobscured part of the viewport.
+    ///
+    /// Horizontal matters in landscape, where the sidebar covers the leading edge: without it
+    /// the user pin and the radar sit behind the panel, which is where they were before this
+    /// existed.
     public static func focus(in size: CGSize, padding: MapPadding) -> CGPoint {
         let top = min(padding.top, Double(size.height))
         let bottom = max(top, Double(size.height) - padding.bottom)
-        return CGPoint(x: size.width / 2, y: (top + bottom) / 2)
+        let leading = min(padding.leading, Double(size.width))
+        return CGPoint(x: (leading + Double(size.width)) / 2, y: (top + bottom) / 2)
     }
 
     public func point(for coordinate: Coordinate, in size: CGSize, padding: MapPadding) -> CGPoint {
@@ -313,7 +322,7 @@ public struct FlatMapCamera: Equatable, Sendable {
 
     /// Camera that shows all of `bounds` inside the padded viewport with `margin` points to spare.
     public static func fitting(_ bounds: GeoBounds, in size: CGSize, padding: MapPadding, margin: Double = 36) -> FlatMapCamera {
-        let width = max(40, Double(size.width) - margin * 2)
+        let width = max(40, Double(size.width) - padding.leading - margin * 2)
         let height = max(40, Double(size.height) - padding.top - padding.bottom - margin * 2)
         let spanX = max(minFitSpanMeters, bounds.widthMeters)
         let spanY = max(minFitSpanMeters, bounds.heightMeters)
@@ -324,7 +333,7 @@ public struct FlatMapCamera: Equatable, Sendable {
     public func visibleBounds(in size: CGSize, padding: MapPadding) -> GeoBounds {
         let top = min(padding.top, Double(size.height))
         let bottom = max(top, Double(size.height) - padding.bottom)
-        let northWest = coordinate(at: CGPoint(x: 0, y: top), in: size, padding: padding)
+        let northWest = coordinate(at: CGPoint(x: padding.leading, y: top), in: size, padding: padding)
         let southEast = coordinate(at: CGPoint(x: Double(size.width), y: bottom), in: size, padding: padding)
         return GeoBounds(south: southEast.lat, west: northWest.lng, north: northWest.lat, east: southEast.lng)
     }

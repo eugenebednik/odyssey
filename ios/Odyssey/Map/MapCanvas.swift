@@ -52,7 +52,7 @@ struct MapScene: Equatable {
     }
 
     @MainActor
-    init(model: PlannerModel, safeArea: EdgeInsets, trip: Trip? = nil) {
+    init(model: PlannerModel, safeArea: EdgeInsets, trip: Trip? = nil, leadingInset: CGFloat = 0) {
         members = (trip?.pins ?? []).compactMap { member in
             guard let position = member.position else { return nil }
             return Member(id: member.id, name: member.displayName, isHost: member.isHost, coordinate: position.coordinate)
@@ -69,9 +69,16 @@ struct MapScene: Equatable {
         planRoute = model.planRoute
         // The map is full-bleed, so the home-indicator area counts as covered too.
         let base = model.mapPadding
-        padding = model.hasLocation
-            ? MapPadding(top: base.top, bottom: base.bottom + safeArea.bottom)
-            : MapPadding(top: safeArea.top, bottom: safeArea.bottom)
+        if leadingInset > 0 {
+            // Landscape: the panel is beside the map, not over it, so the only vertical
+            // obstructions are the system's own. Keeping the sheet's height here left the
+            // radar riding high in the visible area with empty map beneath it.
+            padding = MapPadding(top: safeArea.top, bottom: safeArea.bottom, leading: leadingInset)
+        } else {
+            padding = model.hasLocation
+                ? MapPadding(top: base.top, bottom: base.bottom + safeArea.bottom)
+                : MapPadding(top: safeArea.top, bottom: safeArea.bottom)
+        }
         command = model.camera.command
         commandID = model.camera.commandID
     }

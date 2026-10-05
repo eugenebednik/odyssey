@@ -510,3 +510,28 @@ struct FlatMapCameraTests {
         #expect(abs(visible.center.lat - lisbon.lat) < 1e-9)
     }
 }
+
+@Suite("A panel beside the map, not over it")
+struct LandscapePaddingTests {
+    // In landscape the sidebar covers the leading edge. Without accounting for it the user pin
+    // and the radar sit behind the panel, which is where they were before this existed.
+    @Test func focusMovesIntoTheUncoveredPart() {
+        let size = CGSize(width: 874, height: 402)
+
+        let portrait = FlatMapCamera.focus(in: size, padding: MapPadding(top: 80, bottom: 150))
+        let landscape = FlatMapCamera.focus(in: size, padding: MapPadding(top: 0, bottom: 0, leading: 400))
+
+        #expect(portrait.x == 437)
+        #expect(landscape.x == 637) // halfway between the sidebar's edge and the right edge
+    }
+
+    @Test func noSidebarLeavesTheFocusWhereItWas() {
+        let size = CGSize(width: 402, height: 874)
+
+        let focus = FlatMapCamera.focus(in: size, padding: MapPadding(top: 80, bottom: 150))
+
+        #expect(focus.x == 201)
+        // Midway between the top controls and the sheet: (80 + 724) / 2.
+        #expect(focus.y == 402.0)
+    }
+}
