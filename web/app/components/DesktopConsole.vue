@@ -103,7 +103,7 @@ const QUICK = ['I want to bike today', 'Show me museums', "I'm here and hungry",
       :account="trips.account" :trip="trips.trip" :my-trips="trips.myTrips" :sharing="trips.sharing" :awaiting-fix="trips.awaitingFix"
       :busy="trips.busy" :error="trips.error" :joining="trips.joining" :providers="trips.providers"
       :google-client-id="config.public.googleClientId"
-      @sign-in="signIn" @google-credential="signInWithGoogle" @create="trips.create" @join="trips.join" @open="trips.open"
+      @sign-in="signIn" @google-credential="signInWithGoogle" @sign-out="trips.signOut" @create="trips.create" @join="trips.join" @open="trips.open"
       @start-sharing="trips.startSharing" @stop-sharing="trips.stopSharing"
       @leave="trips.leave" @end="trips.end" @close="trips.close"
     />

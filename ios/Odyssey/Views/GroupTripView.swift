@@ -59,6 +59,16 @@ struct GroupTripView: View {
                 Button("Hide") { trips.close() }
                     .odyMono(Theme.textTertiary)
                     .buttonStyle(.plain)
+            } else if let account = trips.account {
+                // Signing out is deliberately far from "End trip": one forgets this phone, the
+                // other deletes a trip for everyone.
+                Menu {
+                    Text(account.displayName)
+                    Button("Sign out", role: .destructive) { Task { await trips.signOut() } }
+                } label: {
+                    Text("Signed in").odyMono(Theme.textTertiary)
+                }
+                .menuStyle(.borderlessButton)
             }
         }
     }

@@ -32,6 +32,7 @@ const emit = defineEmits<{
   'leave': []
   'end': []
   'close': []
+  'sign-out': []
 }>()
 
 const available = computed(() => props.providers ?? [])
@@ -114,6 +115,14 @@ function confirmDestructive(action: 'end' | 'leave'): void {
         title="Hide this panel. The trip keeps running." @click="emit('close')"
       >
         Hide
+      </button>
+      <!-- Signing out lives here, by the account it belongs to, and deliberately nowhere near
+           "End trip": one forgets this browser, the other deletes a trip for everyone. -->
+      <button
+        v-else-if="account" type="button" class="ody-about-link" data-test="sign-out"
+        :title="`Signed in as ${account.displayName}`" @click="emit('sign-out')"
+      >
+        Sign out
       </button>
     </div>
 

@@ -14,3 +14,11 @@ GMS_API_KEY =
 // Xcode → Settings → Accounts, then read the ID from the account's team list (or from
 // `security find-identity -v -p codesigning`, shown in brackets). Leave empty for the simulator.
 DEVELOPMENT_TEAM =
+
+// Sign in with Google. Needed only to host a group trip or save a plan; everything else in
+// Odyssey works signed out. Both values come from the same OAuth client — see
+// docs/sign-in-setup.md — and GOOGLE_REVERSED_CLIENT_ID is the client id with its parts
+// swapped, which is the URL scheme Google redirects back to. xcconfig cannot derive one from
+// the other, so they are written twice and checked against each other at launch.
+GOOGLE_CLIENT_ID =
+GOOGLE_REVERSED_CLIENT_ID =

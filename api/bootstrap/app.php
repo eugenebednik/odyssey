@@ -3,6 +3,7 @@
 use App\Exceptions\ApiExceptionRenderer;
 use App\Http\Middleware\ForceJson;
 use App\Http\Middleware\LimitPayloadSize;
+use App\Http\Middleware\PruneExpiredTrips;
 use App\Http\Middleware\SecurityHeaders;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -22,6 +23,8 @@ return Application::configure(basePath: dirname(__DIR__))
             LimitPayloadSize::class,
         ], append: [
             SecurityHeaders::class,
+            // Terminable: deletes expired trips after the response, at most once an hour.
+            PruneExpiredTrips::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

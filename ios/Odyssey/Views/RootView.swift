@@ -6,6 +6,9 @@ import SwiftUI
 struct RootView: View {
     @Bindable var model: PlannerModel
     let legal: LegalModel
+    let trips: TripModel
+    /// Runs the Google sheet and hands the resulting identity token to the trip model.
+    let onSignIn: () -> Void
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -127,6 +130,8 @@ struct RootView: View {
                     showsUnits: !unitsInTopRow,
                     onChangeRadius: { showRadius = true },
                     legal: legal,
+                    trips: trips,
+                    onSignIn: onSignIn,
                     onOpenLegal: { legalSection = $0 },
                     onExportPlan: {
                         Task {

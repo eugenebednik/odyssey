@@ -12,6 +12,8 @@ struct BottomSheet: View {
     let showsUnits: Bool
     let onChangeRadius: () -> Void
     let legal: LegalModel
+    let trips: TripModel
+    let onSignIn: () -> Void
     let onOpenLegal: (LegalPanelSection) -> Void
     let onExportPlan: () -> Void
 
@@ -31,7 +33,7 @@ struct BottomSheet: View {
             Group {
                 switch model.phase {
                 case .idle:
-                    IdleSheetContent(model: model, showsUnits: showsUnits, onChangeRadius: onChangeRadius, legal: legal, onOpenLegal: onOpenLegal)
+                    IdleSheetContent(model: model, showsUnits: showsUnits, onChangeRadius: onChangeRadius, legal: legal, trips: trips, onSignIn: onSignIn, onOpenLegal: onOpenLegal)
                 case .thinking, .planning:
                     ThinkingSheetContent(steps: model.steps)
                 case .results:
@@ -90,6 +92,8 @@ private struct IdleSheetContent: View {
     let showsUnits: Bool
     let onChangeRadius: () -> Void
     let legal: LegalModel
+    let trips: TripModel
+    let onSignIn: () -> Void
     let onOpenLegal: (LegalPanelSection) -> Void
 
     var body: some View {
@@ -141,6 +145,10 @@ private struct IdleSheetContent: View {
             }
 
             Spacer(minLength: 6)
+
+            Rectangle().fill(Theme.hairline()).frame(height: 1)
+            GroupTripView(trips: trips, onSignIn: onSignIn)
+                .padding(.horizontal, -20) // it brings its own gutter
 
             LegalFooter(copyright: legal.copyright, onOpen: onOpenLegal)
         }

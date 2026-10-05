@@ -119,6 +119,12 @@ public final class TripModel {
         }
     }
 
+    /// A sign-in that never got as far as the API — a cancelled sheet is handled by the caller,
+    /// but a misconfigured client or a sheet that failed to open has to say something.
+    public func reportSignInProblem(_ message: String = "Could not sign in with Google. Try again.") {
+        error = message
+    }
+
     public func signOut() async {
         await api.signOut()
         account = nil
