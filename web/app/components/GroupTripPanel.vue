@@ -17,6 +17,8 @@ const props = defineProps<{
   providers?: ('apple' | 'google')[]
   /** The Google Web OAuth client id; empty hides the Google button. */
   googleClientId?: string
+  /** Panel collapsed — the trip is still open and the pins are still moving. */
+  panelHidden?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -32,6 +34,7 @@ const emit = defineEmits<{
   'leave': []
   'end': []
   'close': []
+  'show': []
   'sign-out': []
 }>()
 
@@ -112,9 +115,10 @@ function confirmDestructive(action: 'end' | 'leave'): void {
       <!-- Closing the panel is not leaving the trip, and the old "Close" did not say which. -->
       <button
         v-if="trip" type="button" class="ody-about-link" data-test="trip-close"
-        title="Hide this panel. The trip keeps running." @click="emit('close')"
+        :title="panelHidden ? 'Show the trip panel' : 'Collapse this panel. The trip keeps running and the pins keep moving.'"
+        @click="panelHidden ? emit('show') : emit('close')"
       >
-        Hide
+        {{ panelHidden ? 'Show' : 'Hide' }}
       </button>
       <!-- Signing out lives here, by the account it belongs to, and deliberately nowhere near
            "End trip": one forgets this browser, the other deletes a trip for everyone. -->
@@ -143,6 +147,14 @@ function confirmDestructive(action: 'end' | 'leave'): void {
 
     <!-- 2. In a trip. Three things, in the order they are needed: invite people, put yourself
          on the map, see where everyone is. -->
+    <div v-else-if="trip && panelHidden" class="ody-trip-body" data-test="trip-collapsed">
+      <div class="ody-trip-title">
+        <strong>{{ trip.name }}</strong>
+        <span class="ody-mono ody-trip-count">{{ onMap }} of {{ ordered.length }} on the map</span>
+      </div>
+      <p class="ody-trip-note">Still running. The pins keep moving while this is collapsed.</p>
+    </div>
+
     <div v-else-if="trip" class="ody-trip-body" data-test="trip-live">
       <div class="ody-trip-title">
         <strong>{{ trip.name }}</strong>

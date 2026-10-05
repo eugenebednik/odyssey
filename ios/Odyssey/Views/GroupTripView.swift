@@ -36,6 +36,8 @@ struct GroupTripView: View {
 
             if let code = trips.joiningCode, trips.trip == nil {
                 joining(code: code)
+            } else if let trip = trips.trip, trips.panelHidden {
+                collapsed(trip)
             } else if let trip = trips.trip {
                 live(trip)
             } else if trips.account != nil {
@@ -56,9 +58,11 @@ struct GroupTripView: View {
             Spacer()
             // Hiding the panel is not leaving the trip, so it does not say "Close".
             if trips.trip != nil {
-                Button("Hide") { trips.close() }
-                    .odyMono(Theme.textTertiary)
-                    .buttonStyle(.plain)
+                Button(trips.panelHidden ? "Show" : "Hide") {
+                    trips.panelHidden ? trips.showPanel() : trips.hidePanel()
+                }
+                .odyMono(Theme.textTertiary)
+                .buttonStyle(.plain)
             } else if let account = trips.account {
                 // Signing out is deliberately far from "End trip": one forgets this phone, the
                 // other deletes a trip for everyone.
@@ -97,6 +101,18 @@ struct GroupTripView: View {
             }
 
             note("Joining shares nothing. Putting yourself on the map is a separate switch.")
+        }
+    }
+
+    /// Collapsed: still says the trip is live, so hiding never reads as leaving.
+    private func collapsed(_ trip: Trip) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(trip.name).odyFont(14, .medium)
+                Spacer()
+                Text("\(trips.pins.count) of \(trips.members.count) on the map").odyMono(Theme.mutedDeep)
+            }
+            note("Still running. The pins keep moving while this is collapsed.")
         }
     }
 
