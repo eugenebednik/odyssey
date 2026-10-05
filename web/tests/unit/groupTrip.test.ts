@@ -281,6 +281,45 @@ describe('the map', () => {
     expect(h.trip.you.value?.displayName).toBe('Roman')
   })
 
+  // "Hide" used to call close(), which cleared the trip — so everyone else's pins vanished off
+  // the map and the refresh stopped, which is the opposite of what the button says it does.
+  it('keeps the trip and the pins alive while the panel is collapsed', async () => {
+    const h = harness()
+    await h.trip.create('Lisbon weekend')
+    const timers = h.timerCount()
+
+    h.trip.hidePanel()
+
+    expect(h.trip.panelHidden.value).toBe(true)
+    expect(h.trip.trip.value).not.toBeNull()
+    expect(h.timerCount()).toBe(timers) // still refreshing
+  })
+
+  it('asks for a fresh picture when the panel comes back', async () => {
+    const h = harness()
+    await h.trip.create('Lisbon weekend')
+    h.trip.hidePanel()
+    const before = h.api.trip.mock.calls.length
+
+    h.trip.showPanel()
+    await Promise.resolve()
+
+    expect(h.trip.panelHidden.value).toBe(false)
+    expect(h.api.trip.mock.calls.length).toBe(before + 1)
+  })
+
+  it('closes properly when the trip is actually gone', async () => {
+    const h = harness()
+    await h.trip.create('Lisbon weekend')
+    h.trip.hidePanel()
+
+    h.trip.close()
+
+    expect(h.trip.trip.value).toBeNull()
+    expect(h.trip.panelHidden.value).toBe(false) // not left collapsed for the next trip
+    expect(h.timerCount()).toBe(0)
+  })
+
   it('closes the trip when it has genuinely gone', async () => {
     const gone = new ApiError({ code: 'trip_not_found', status: 404, message: 'gone' })
     const h = harness({ trip: vi.fn(async () => { throw gone }) })

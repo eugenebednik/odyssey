@@ -72,6 +72,10 @@ public final class TripModel {
     public private(set) var joiningCode: String?
     /// Which sign-in buttons are worth showing at all.
     public private(set) var providers: [String] = []
+    /// The panel is collapsed, but the trip is still open and still refreshing. These used to be
+    /// the same thing: "Hide" called close(), which cleared the trip — so everyone else's pins
+    /// vanished off the map, which is the opposite of what the button says it does.
+    public private(set) var panelHidden = false
 
     @ObservationIgnored private let api: APIClient
     @ObservationIgnored private let watcher: LocationWatching
@@ -210,7 +214,19 @@ public final class TripModel {
         await loadMyTrips()
     }
 
-    /// Leaves the trip view without leaving the trip itself.
+    /// Collapses the panel. The trip stays open and the pins keep moving.
+    public func hidePanel() {
+        panelHidden = true
+    }
+
+    public func showPanel() {
+        panelHidden = false
+        // Worth a request: the app may have been in the background with the refresh suspended.
+        Task { await refresh() }
+    }
+
+    /// Leaves the trip *view*: used when the trip is gone, or after leaving or ending it. This
+    /// does stop the pins, because there is no longer a trip to draw.
     public func close() {
         stopWatching()
         refreshTask?.cancel()
@@ -218,6 +234,7 @@ public final class TripModel {
         trip = nil
         pass = nil
         sharing = false
+        panelHidden = false
     }
 
     // MARK: Sharing where you are

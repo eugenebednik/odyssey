@@ -53,6 +53,14 @@ export function createGroupTrip(deps: TripDeps) {
   const error = ref<string | null>(null)
   /** Set when a link was opened but no name has been given yet. */
   const joining = ref<string | null>(null)
+  /**
+   * The panel is collapsed, but the trip is still open and still refreshing.
+   *
+   * These used to be the same thing: "Hide" called close(), which cleared the trip — so everyone
+   * else's pins vanished off the map and the refresh stopped, which is the opposite of what the
+   * button says it does.
+   */
+  const panelHidden = ref(false)
 
   let pass: string | null = null
   let stopFix: (() => void) | null = null
@@ -212,13 +220,29 @@ export function createGroupTrip(deps: TripDeps) {
     await loadMyTrips()
   }
 
-  /** Leaves the trip view without leaving the trip itself. */
+  /** Collapses the panel. The trip stays open and the pins keep moving. */
+  function hidePanel(): void {
+    panelHidden.value = true
+  }
+
+  function showPanel(): void {
+    panelHidden.value = false
+    // Worth a request here: the tab may have been in the background, where browsers throttle
+    // timers to about once a minute, so the picture on screen could be a minute old.
+    void refresh()
+  }
+
+  /**
+   * Leaves the trip *view*: used when the trip is gone, or after leaving or ending it. This does
+   * stop the pins, because there is no longer a trip to draw.
+   */
   function close(): void {
     stopWatching()
     stopRefreshing()
     trip.value = null
     pass = null
     sharing.value = false
+    panelHidden.value = false
   }
 
   // ---- sharing where you are ----------------------------------------------------
@@ -308,6 +332,8 @@ export function createGroupTrip(deps: TripDeps) {
 
   function startRefreshing(): void {
     stopRefreshing()
+    // No immediate call: adopt() has just been handed the current trip by the create or join
+    // response, so one here would be a request that learns nothing.
     refreshTimer = deps.setInterval(() => void refresh(), REFRESH_INTERVAL_MS)
   }
 
@@ -340,10 +366,10 @@ export function createGroupTrip(deps: TripDeps) {
   }
 
   return {
-    account, trip, myTrips, sharing, awaitingFix, busy, error, joining, providers,
+    account, trip, myTrips, sharing, awaitingFix, busy, error, joining, providers, panelHidden,
     isSignedIn, members, pins, you,
     signIn, restore, signOut, deleteAccount,
-    create, open, join, leave, end, close,
+    create, open, join, leave, end, close, hidePanel, showPanel,
     startSharing, stopSharing, stopWatching, refresh,
   }
 }
