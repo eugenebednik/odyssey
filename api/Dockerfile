@@ -6,7 +6,7 @@
 #   test    — dev dependencies + Pest: `docker compose run --rm api-test`
 
 # ---- PHP base ------------------------------------------------------------------
-FROM php:8.4-fpm-alpine AS base
+FROM php:8.5-fpm-alpine AS base
 # libpq is the Postgres client library; its headers are only needed to build pdo_pgsql, so they
 # are removed again rather than shipped. Without this extension the app has PDO but no way to
 # reach Postgres, and every group-trip request fails at the connection.
