@@ -42,18 +42,33 @@ Concretely, today:
   a window of 5 days, which is thin for anything people rely on.
 - **The restore has never been tested.** An untested backup is a belief, not a backup.
 
-That is a bigger risk than anything about throughput, and it is fixable **on Fly, this week**,
-without changing cloud:
+### What has been done (2026-10-05)
 
-1. Move to **Fly Managed Postgres** (`fly mpg`) — supported, with managed backups and
-   point-in-time recovery. The attach/detach dance is the same one we did to move regions.
-2. Or stay on flex and add a replica (`fly machines clone`), raise snapshot retention, and
-   schedule `pg_dump` to object storage.
-3. Either way: **do a restore drill.** Restore to a scratch app, point a local API at it, confirm
-   a trip and an account come back.
+- **The restore is tested.** A `pg_dump` was restored into a scratch database on the same server
+  and compared against live: identical row counts, identical trip codes and expiry dates, and all
+  three stored positions intact. The scratch copy was then dropped. This is the step that turns a
+  backup from a belief into a fact, and it had never been done.
+- **Snapshot retention raised from 5 days to 30**, scheduled snapshots confirmed on.
+- **`scripts/backup-db.sh`** takes a logical backup off the machine on demand. The dump is written
+  on the server, streamed back over SSH and deleted there, so it never lingers on the server's
+  disk. `backups/` and `*.dump` are gitignored — the dump holds email addresses, trip names and
+  members' last positions, and belongs nowhere near the repository.
 
-Do that before any cloud migration. A migration carries its own risk, and carrying an untested
-backup into it is the wrong order.
+### What is still open
+
+Still a **single node**: no failover. And the snapshots, however long they are kept, live with
+that one volume — they survive a bad migration, not the loss of the app. Closing that means one
+of:
+
+1. **Fly Managed Postgres** (`fly mpg create`) — supported by Fly, with managed backups and
+   point-in-time recovery, on Basic/Starter/Launch/Scale/Performance plans. Attaching is the same
+   detach/attach we did to move regions, plus a dump and restore. This is the recommendation: it
+   retires the whole class of problem rather than managing it.
+2. **Or stay on flex** and add a replica (`fly machines clone`) for failover, plus a scheduled
+   run of `scripts/backup-db.sh` to somewhere off Fly.
+
+Either way, do it before any cloud migration. A migration carries its own risk, and carrying an
+untested backup into one compounds two risks instead of retiring one.
 
 ## When AWS becomes the right answer
 
