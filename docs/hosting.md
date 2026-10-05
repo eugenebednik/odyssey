@@ -71,6 +71,30 @@ of:
 Either way, do it before any cloud migration. A migration carries its own risk, and carrying an
 untested backup into one compounds two risks instead of retiring one.
 
+## How live is "live" (measured 2026-10-05)
+
+Positions are polled, not pushed. Every client sends its own position every five seconds and
+asks for everyone else's every five seconds (`PING_INTERVAL_MS` / `REFRESH_INTERVAL_MS` on web,
+`TripTiming` on iOS). Measured against production:
+
+- A position is **written in ~0.3s and readable by another member ~0.3s later** — nothing is
+  cached on the way, so the server adds no delay worth naming.
+- End to end, a pin is therefore **between about half a second and ten seconds old**: up to five
+  waiting for the mover's phone to send, up to five waiting for your app to ask. Typically ~5s.
+- A trip of **twelve members pinging every five seconds ran for twenty minutes with nothing
+  dropped**, which is ~2.4 requests a second on one shared-cpu-1x machine.
+
+What is *not* comfortable is a dozen requests arriving in the same instant: on the `shared-cpu-1x`
+machine, 8 of 12 simultaneous requests came back in 0.3s and the rest took 13 seconds. Real
+clients are not synchronised, so this is a burst nobody sends in practice — but it is the first
+thing to buy out of if the trip sizes grow, by moving to `shared-cpu-2x`.
+
+Push (WebSockets or SSE) would cut the five seconds, and does not fit this shape: a persistent
+connection per member against eight php-fpm workers, on a machine that is meant to scale to
+zero, trades a cheap, stateless API for an expensive one. Halving the traffic is the cheaper
+win if it is ever needed — the position write could return the roster, making the separate
+refresh unnecessary.
+
 ## When AWS becomes the right answer
 
 Triggers, not vibes. Any one of these is a real reason; none of them is true today:
