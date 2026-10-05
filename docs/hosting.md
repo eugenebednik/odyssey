@@ -9,7 +9,7 @@ Written 2026-10-05, against what is actually deployed.
 | `odyssey-planner-api` | 1 machine, shared CPU, 512 MB, `yyz`, scales to zero |
 | `odyssey-web` | 1 machine, `yyz`, scales to zero |
 | `odyssey-planner-db` | 1 machine, `postgres-flex`, 1 GB volume, `yyz` |
-| Backups | automatic volume snapshots, **daily, 5-day retention** |
+| Backups | automatic volume snapshots, **daily, 30-day retention**, restore tested 2026-10-05 |
 
 ## Is Fly capable of scaling this?
 
@@ -38,9 +38,10 @@ Concretely, today:
 
 - **One node.** No failover. If that machine or its volume is lost, Odyssey's accounts and trips
   are lost with it until someone restores by hand.
-- **Snapshots are daily with 5 days of retention.** That is a recovery point of up to 24 hours and
-  a window of 5 days, which is thin for anything people rely on.
-- **The restore has never been tested.** An untested backup is a belief, not a backup.
+- **Snapshots were daily with 5 days of retention** — a recovery point of up to 24 hours and a
+  window thinner than most people would want. Now 30 days.
+- **The restore had never been tested.** An untested backup is a belief, not a backup. It has
+  been tested now; see below.
 
 ### What has been done (2026-10-05)
 
