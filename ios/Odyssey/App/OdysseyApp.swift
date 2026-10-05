@@ -48,8 +48,19 @@ struct OdysseyApp: App {
         }
     }
 
-    /// `https://odyssey-web.fly.dev/t/CODE` — the same link the web app hands out.
+    /// A trip code out of either shape of link.
+    ///
+    /// `https://odyssey-web.fly.dev/t/CODE` is what the apps hand out, and it reaches here only
+    /// with Associated Domains — an entitlement that needs a paid developer enrolment. Until
+    /// then `odyssey://t/CODE` is the route that works, so both are accepted.
     static func tripCode(from url: URL) -> String? {
+        if url.scheme == "odyssey" {
+            // odyssey://t/CODE puts "t" in the host and the code in the path.
+            let parts = ([url.host] + url.pathComponents).compactMap { $0 }.filter { $0 != "/" }
+            guard parts.count == 2, parts[0] == "t", !parts[1].isEmpty else { return nil }
+            return parts[1]
+        }
+
         let parts = url.pathComponents.filter { $0 != "/" }
         guard parts.count == 2, parts[0] == "t", !parts[1].isEmpty else { return nil }
         return parts[1]

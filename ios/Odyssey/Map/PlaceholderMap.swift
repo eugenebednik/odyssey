@@ -37,6 +37,14 @@ struct PlaceholderMap: View {
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
 
+                    // The others in a group trip. Drawn under the venue pins and the "you"
+                    // dot: useful, but not what the screen is primarily about.
+                    ForEach(scene.members) { member in
+                        TripMemberPin(name: member.name, isHost: member.isHost)
+                            .position(flat.point(for: member.coordinate, in: size, padding: scene.padding))
+                            .allowsHitTesting(false)
+                    }
+
                     let route = scene.routeCoordinates.map { flat.point(for: $0, in: size, padding: scene.padding) }
                     if route.count >= 2 {
                         RouteLine(points: route, isLoop: !scene.planRoute.isEmpty)
@@ -184,5 +192,45 @@ private struct RouteLine: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+/// Another person in a group trip: their name on a hairline stem over an accent dot — the same
+/// language as the "you" pin, quieter, so a glance separates you from everyone else. The name is
+/// always shown, because an anonymous dot tells the host nothing.
+struct TripMemberPin: View {
+    let name: String
+    var isHost = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                Text(name)
+                    .odyMono(Theme.accentText, size: 9.5, tracking: 0.8, uppercase: false)
+                    .lineLimit(1)
+                if isHost {
+                    Text("·").odyMono(Theme.accent, size: 9.5, tracking: 0, uppercase: false)
+                }
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(Theme.glassTint.opacity(0.86))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.accent(0.45), lineWidth: 1))
+            )
+            .frame(maxWidth: 130)
+
+            Rectangle()
+                .fill(LinearGradient(colors: [Theme.accent(0.8), Theme.accent(0.15)], startPoint: .top, endPoint: .bottom))
+                .frame(width: 1, height: 10)
+
+            Circle()
+                .fill(Theme.accent)
+                .frame(width: 8, height: 8)
+                .shadow(color: Theme.accent(0.9), radius: 5)
+        }
+        .offset(y: -22) // anchor the dot on the coordinate, not the label
+        .accessibilityLabel(isHost ? "\(name), host" : name)
     }
 }

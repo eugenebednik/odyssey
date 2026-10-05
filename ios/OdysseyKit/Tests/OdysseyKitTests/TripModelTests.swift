@@ -153,3 +153,29 @@ struct SharingTruthTests {
         #expect(trips.awaitingFix == false)
     }
 }
+
+@Suite("What the map is given")
+struct TripMapTests {
+    private func trip(_ members: [TripMember]) -> Trip {
+        Trip(code: "K7M2PQ4T", name: "Lisbon", shareUrl: "https://x/t/K7M2PQ4T",
+             expiresAt: "2026-10-25T15:20:00Z", youAreHost: true, members: members)
+    }
+
+    // The map draws a pin for someone sharing *and* recently heard from. Not sharing, or gone
+    // quiet, are different reasons for the same nothing.
+    @Test func onlyMembersWorthDrawingReachTheMap() {
+        let somewhere = TripPosition(lat: 38.71, lng: -9.13, accuracyM: 10, at: "2026-09-25T10:00:00Z")
+        let t = trip([
+            member("Roman", you: true, host: true, sharing: true, at: somewhere),
+            member("Eugene"),
+            member("Ana", sharing: true),
+        ])
+
+        #expect(t.pins.map(\.displayName) == ["Roman"])
+        #expect(t.pins.first?.position?.coordinate == Coordinate(lat: 38.71, lng: -9.13))
+    }
+
+    @Test func noTripMeansNoPins() {
+        #expect(trip([]).pins.isEmpty)
+    }
+}

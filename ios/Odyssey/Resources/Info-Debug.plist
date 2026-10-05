@@ -29,6 +29,10 @@
 			<array>
 				<!-- Google redirects an iOS sign-in to the reversed client id. -->
 				<string>$(GOOGLE_REVERSED_CLIENT_ID)</string>
+				<!-- odyssey://t/CODE opens a group trip. The share links we hand out are https,
+				     which would need Associated Domains to reach the app — and that entitlement
+				     needs a paid developer enrolment. This is the route that works without one. -->
+				<string>odyssey</string>
 			</array>
 		</dict>
 	</array>

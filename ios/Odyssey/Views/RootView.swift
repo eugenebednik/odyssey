@@ -25,7 +25,7 @@ struct RootView: View {
             let topInset = safe.top + topControlsHeight + 12
 
             ZStack {
-                MapCanvas(scene: MapScene(model: model, safeArea: safe), camera: model.camera) { id in
+                MapCanvas(scene: MapScene(model: model, safeArea: safe, trip: trips.trip), camera: model.camera) { id in
                     model.toggleSelection(id)
                 }
                 // Gate: filter brightness(.55) saturate(.6) blur(2px), .6s — on the real map too.
