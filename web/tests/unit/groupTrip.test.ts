@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '~/lib/apiClient'
-import { createGroupTrip, type TripDeps } from '~/lib/groupTrip'
+import { createGroupTrip, sharedStopsFrom, type TripDeps } from '~/lib/groupTrip'
 import type { Trip } from '~/types/api'
 
 function tripWith(overrides: Partial<Trip> = {}): Trip {
@@ -520,5 +520,39 @@ describe('handing a plan to the group', () => {
 
     expect(h.trip.notice.value).toContain('ended')
     expect(h.trip.trip.value).toBeNull()
+  })
+})
+
+describe('the stops a trip stores', () => {
+  // The planner keeps coordinates under `location`; a trip keeps them at the top level. Handing
+  // the plan over as it arrives typechecks through a cast and then fails at the API with "the
+  // plan.stops.0.lat field is required" — which is what it did, in production, on the first
+  // real click.
+  it('lifts each stop\'s coordinates out of location', () => {
+    const plan = {
+      stops: [
+        { name: 'Montreal Museum of Fine Arts', location: { lat: 45.4986, lng: -73.5795 }, order: 1 },
+        { name: 'Mount Royal', location: { lat: 45.5048, lng: -73.5878 }, order: 2 },
+      ],
+    } as unknown as Parameters<typeof sharedStopsFrom>[0]
+
+    expect(sharedStopsFrom(plan)).toEqual({
+      stops: [
+        { name: 'Montreal Museum of Fine Arts', lat: 45.4986, lng: -73.5795 },
+        { name: 'Mount Royal', lat: 45.5048, lng: -73.5878 },
+      ],
+    })
+  })
+
+  it('keeps the visiting order', () => {
+    const plan = {
+      stops: [
+        { name: 'First', location: { lat: 1, lng: 2 } },
+        { name: 'Second', location: { lat: 3, lng: 4 } },
+        { name: 'Third', location: { lat: 5, lng: 6 } },
+      ],
+    } as unknown as Parameters<typeof sharedStopsFrom>[0]
+
+    expect(sharedStopsFrom(plan).stops.map((s) => s.name)).toEqual(['First', 'Second', 'Third'])
   })
 })

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
 import { usePlannerStore } from '~/stores/planner'
+import { sharedStopsFrom } from '~/lib/groupTrip'
 import { useTripStore } from '~/stores/trip'
-import type { SavedPlanPayload } from '~/types/api'
 import { formatPlanDate, formatTemperature } from '~/utils/format'
 
 // 2b — pills + prompt over the map, glass sheet at the bottom.
@@ -39,7 +39,7 @@ function shareWithTrip(): void {
   const intent = planner.result?.intent.label
   const day = formatPlanDate(plan.date)
   const title = intent ? `${intent} · ${day}` : day
-  const payload = plan as unknown as SavedPlanPayload
+  const payload = sharedStopsFrom(plan)
   void (trips.trip ? trips.sharePlan(title, payload) : trips.createAround(title, payload))
 }
 
