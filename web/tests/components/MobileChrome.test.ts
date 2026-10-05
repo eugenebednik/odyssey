@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import GroupTripPanel from '~/components/GroupTripPanel.vue'
 import MobileChrome from '~/components/MobileChrome.vue'
 import { usePlannerStore } from '~/stores/planner'
 import { makeResponse } from '../fixtures'
@@ -51,5 +52,22 @@ describe('MobileChrome — location naming', () => {
     planner.result = makeResponse()
     await w.vm.$nextTick()
     for (const sel of ['[data-test=unit-toggle]', '[data-test=travel-toggle]', '[data-test=radius-trigger]']) expect(w.find(sel).exists()).toBe(true)
+  })
+})
+
+describe('group trips on a phone browser', () => {
+  // The sheet used to show the planner and nothing else, so an invite link opened on a phone —
+  // which is where links are opened — reached a page that could not join the trip it named.
+  it('carries the group trip panel in the idle sheet', () => {
+    const planner = usePlannerStore()
+    planner.loc = { label: 'Alfama · Lisbon', city: 'Lisbon', lat: 38.7118, lng: -9.13 }
+    planner.locSource = 'device'
+
+    // Registered explicitly: Nuxt auto-imports components in the app, and without it the tag
+    // resolves to nothing here and the assertion would pass or fail for the wrong reason.
+    const w = mount(MobileChrome, { global: { components: { GroupTripPanel }, stubs: { GoogleSignInButton: true } } })
+
+    expect(w.find('[data-test=trip-signed-out]').exists()).toBe(true)
+    expect(w.text()).toContain('Sign in to start a group trip')
   })
 })

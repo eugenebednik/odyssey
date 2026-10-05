@@ -25,6 +25,18 @@ struct PlanSheetContent: View {
         return zip(shared, sharedStops).allSatisfy { $0.name == $1.name }
     }
 
+    private var groupButtonTitle: String {
+        if isSharedWithTrip { return "Shared" }
+        return trips.trip == nil ? "Start a group trip" : "Add to trip"
+    }
+
+    private var groupButtonAccessibilityLabel: String {
+        guard let trip = trips.trip else { return "Start a group trip around this plan" }
+        return isSharedWithTrip
+            ? "This plan is shared with \(trip.name)"
+            : "Add this plan to \(trip.name)"
+    }
+
     /// What the group sees it called: what was asked for and which day — "Museums · Mon 5 Oct"
     /// rather than "a plan", which is what anyone deciding whether to follow it needs.
     private var sharedTitle: String {
@@ -112,20 +124,27 @@ struct PlanSheetContent: View {
             .accessibilityLabel(model.isExportingPlan ? "Preparing the plan to share" : "Share this day plan")
 
             // A plan is worth more to a group than to one person, so handing it over sits
-            // beside sharing the PDF rather than behind it. Only when there is a trip to hand
-            // it to.
-            if let trip = trips.trip {
+            // beside sharing the PDF rather than behind it.
+            //
+            // Shown whenever there is a plan, not only inside a trip: most people plan the day
+            // first and think about who is coming second, and a button that is simply absent
+            // until you happen to have started a trip teaches nobody that this exists.
+            if trips.trip != nil || trips.isSignedIn {
                 Button {
-                    Task { await trips.sharePlan(title: sharedTitle, stops: sharedStops) }
+                    Task {
+                        if trips.trip != nil {
+                            await trips.sharePlan(title: sharedTitle, stops: sharedStops)
+                        } else {
+                            await trips.createAround(title: sharedTitle, stops: sharedStops)
+                        }
+                    }
                 } label: {
-                    Text(isSharedWithTrip ? "Shared" : "Add to trip").frame(minHeight: 26)
+                    Text(groupButtonTitle).frame(minHeight: 26)
                 }
                 .buttonStyle(SecondaryButtonStyle(cornerRadius: 10))
                 .frame(minHeight: Theme.hitTarget)
                 .disabled(trips.busy || isSharedWithTrip)
-                .accessibilityLabel(isSharedWithTrip
-                    ? "This plan is shared with \(trip.name)"
-                    : "Add this plan to \(trip.name)")
+                .accessibilityLabel(groupButtonAccessibilityLabel)
             }
 
             Button {

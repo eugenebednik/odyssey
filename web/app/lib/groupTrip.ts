@@ -249,6 +249,21 @@ export function createGroupTrip(deps: TripDeps) {
   }
 
   /**
+   * Starts a trip around a day plan: the thing most people want after planning one.
+   *
+   * Created and filled in one step rather than making someone start a trip, find it, and come
+   * back for the plan. The trip takes the plan's name, because that is what the group is being
+   * invited to.
+   */
+  async function createAround(title: string, plan: SavedPlanPayload): Promise<void> {
+    const created = await guard(() => deps.api.createTrip(title))
+    if (created === null) return
+    adopt(created.trip, created.tripToken)
+    await loadMyTrips()
+    await sharePlan(title, plan)
+  }
+
+  /**
    * Puts the day plan on the trip. One plan per trip: adding another replaces it, which is the
    * same thing the API does, so the panel never has to reconcile two.
    */
@@ -448,7 +463,7 @@ export function createGroupTrip(deps: TripDeps) {
     isSignedIn, members, pins, you,
     signIn, restore, signOut, deleteAccount,
     create, open, join, leave, end, close, hidePanel, showPanel, dismissNotice,
-    sharePlan, unsharePlan,
+    sharePlan, unsharePlan, createAround,
     startSharing, stopSharing, stopWatching, refresh,
   }
 }

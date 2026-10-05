@@ -26,3 +26,4 @@ ios/Odyssey.xcodeproj/
 # Never in the repository.
 backups/
 *.dump
+ios/build/
