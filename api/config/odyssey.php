@@ -65,16 +65,29 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Rate limits (requests per minute, per client IP)
+    | Rate limits (requests per minute)
     |--------------------------------------------------------------------------
+    | Per client IP, with one deliberate exception. A group trip is a group of
+    | people in the same place, which usually means one hotel wifi or one
+    | tethered phone: the whole group arrives as a single IP. Limiting trip
+    | traffic by IP would throttle exactly the groups the feature exists for —
+    | at five seconds per position and five per refresh, six phones behind one
+    | router exceed `global` — so those routes are limited per member instead,
+    | and the per-IP number left behind is a wide abuse ceiling rather than a
+    | pacing device.
     */
     'rate_limits' => [
         'global' => (int) env('ODYSSEY_RATE_LIMIT_GLOBAL', 120),
         'search' => (int) env('ODYSSEY_RATE_LIMIT_SEARCH', 12),
-        'session' => (int) env('ODYSSEY_RATE_LIMIT_SESSION', 10),
-        // Position pings are frequent by design; the client sends one every few seconds while
-        // a trip is open, so this limit is about stopping abuse, not pacing normal use.
-        'ping' => (int) env('ODYSSEY_RATE_LIMIT_PING', 60),
+        // Everyone who opens the link at once needs a session of their own, and issuing one
+        // signs a token without reading or writing anything.
+        'session' => (int) env('ODYSSEY_RATE_LIMIT_SESSION', 30),
+        // Per member. One phone with a trip open sends a position and reads the map every five
+        // seconds, so 24 a minute is ordinary use and this leaves room for reconnects.
+        'trip_member' => (int) env('ODYSSEY_RATE_LIMIT_TRIP_MEMBER', 60),
+        // Per IP, shared by every member behind it: a full `max_members` trip at ordinary use,
+        // and then some.
+        'trip_ip' => (int) env('ODYSSEY_RATE_LIMIT_TRIP_IP', 900),
     ],
 
     // Comma-separated proxy IPs/CIDRs whose X-Forwarded-* headers are trusted ("*" = all).

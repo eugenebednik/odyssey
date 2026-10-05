@@ -45,6 +45,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use RuntimeException;
+use Throwable;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -152,7 +153,43 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('global', $byIp('global'));
         RateLimiter::for('search', $byIp('search'));
         RateLimiter::for('session', $byIp('session'));
-        RateLimiter::for('ping', $byIp('ping'));
+
+        // Trip traffic is counted per member, with a wide per-IP ceiling behind it, because a
+        // group travelling together shares one address — see config/odyssey.php.
+        //
+        // The member is named by the trip pass rather than read off the request, because
+        // Laravel sorts ThrottleRequests ahead of our own middleware: by the time
+        // ResolveTripMember has established who this is, the counting has already happened.
+        // Verifying here costs a signature check and no query, and a pass that does not verify
+        // falls back to the address, so hammering with forged passes is still bounded.
+        RateLimiter::for('trip', function (Request $request) {
+            return [
+                Limit::perMinute(max(1, (int) config('odyssey.rate_limits.trip_member')))
+                    ->by('trip-member|'.($this->tripMemberId($request) ?? 'ip:'.$request->ip())),
+                Limit::perMinute(max(1, (int) config('odyssey.rate_limits.trip_ip')))
+                    ->by('trip-ip|'.$request->ip()),
+            ];
+        });
+    }
+
+    /** The member a trip pass names, or null if there is no valid pass to read it from. */
+    private function tripMemberId(Request $request): ?string
+    {
+        $pass = (string) $request->header('X-Trip-Token', '');
+
+        if ($pass === '') {
+            return null;
+        }
+
+        try {
+            $claims = $this->app->make(TokenService::class)->verify($pass, TokenService::TYPE_TRIP);
+        } catch (Throwable) {
+            return null;
+        }
+
+        $subject = $claims['sub'] ?? null;
+
+        return is_string($subject) && $subject !== '' ? $subject : null;
     }
 
     private function llm(Application $app): LlmProvider

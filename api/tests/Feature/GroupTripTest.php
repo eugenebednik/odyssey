@@ -291,3 +291,61 @@ describe('when sign-in is not configured', function () {
         ], bearer())->assertOk();
     });
 });
+
+describe('rate limits', function () {
+    it('counts trip traffic per member, so a group on one wifi is not throttled', function () {
+        // The whole point. Everyone here shares an IP, as a group in one hotel does.
+        [$host, $trip, $hostPass] = hostedTrip();
+        config(['odyssey.rate_limits.trip_member' => 2]);
+
+        $guest = bearer();
+        $guestPass = test()->postJson("/v1/trips/{$trip['code']}/join", ['displayName' => 'Ana'], $guest)
+            ->assertCreated()->json('tripToken');
+
+        $position = ['lat' => 38.71, 'lng' => -9.13, 'accuracyM' => 10];
+        $this->putJson("/v1/trips/{$trip['code']}/me/position", $position, pass($host, $hostPass))->assertOk();
+        $this->putJson("/v1/trips/{$trip['code']}/me/position", $position, pass($host, $hostPass))->assertOk();
+        $this->putJson("/v1/trips/{$trip['code']}/me/position", $position, pass($host, $hostPass))->assertStatus(429);
+
+        // The host has spent their allowance; the person next to them has not.
+        $this->putJson("/v1/trips/{$trip['code']}/me/position", $position, pass($guest, $guestPass))->assertOk();
+    });
+
+    it('does not count trip traffic against the per-IP global limit', function () {
+        // Six phones at one position and one refresh every five seconds exceed `global`, which
+        // is why these routes are outside it.
+        [$host, $trip, $hostPass] = hostedTrip();
+        config(['odyssey.rate_limits.global' => 1]);
+
+        foreach (range(1, 3) as $i) {
+            $this->getJson("/v1/trips/{$trip['code']}", pass($host, $hostPass))->assertOk();
+        }
+    });
+
+    it('bounds forged passes by address, since there is no member to count them against', function () {
+        [, $trip] = hostedTrip();
+        config(['odyssey.rate_limits.trip_member' => 2]);
+
+        $headers = pass(bearer(), 'not-a-real-pass');
+        $this->getJson("/v1/trips/{$trip['code']}", $headers)->assertStatus(401);
+        $this->getJson("/v1/trips/{$trip['code']}", $headers)->assertStatus(401);
+        $this->getJson("/v1/trips/{$trip['code']}", $headers)->assertStatus(429);
+    });
+
+    it('still holds a ceiling on trip traffic from one address', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+        config(['odyssey.rate_limits.trip_ip' => 2, 'odyssey.rate_limits.trip_member' => 500]);
+
+        $guest = bearer();
+        $guestPass = test()->postJson("/v1/trips/{$trip['code']}/join", ['displayName' => 'Ana'], $guest)
+            ->assertCreated()->json('tripToken');
+
+        $this->getJson("/v1/trips/{$trip['code']}", pass($host, $hostPass))->assertOk();
+        $this->getJson("/v1/trips/{$trip['code']}", pass($host, $hostPass))->assertOk();
+
+        // Under their own member limit, but the address has had its share.
+        $this->getJson("/v1/trips/{$trip['code']}", pass($guest, $guestPass))
+            ->assertStatus(429)
+            ->assertJsonPath('error.code', 'rate_limited');
+    });
+});

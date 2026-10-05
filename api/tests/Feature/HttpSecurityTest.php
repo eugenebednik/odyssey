@@ -126,6 +126,9 @@ describe('rate limiting', function () {
         $this->postJson('/v1/locations/search', ['query' => 'Porto'], $headers)->assertOk();
     });
 
+    // Trip traffic is limited per member rather than per IP; those tests live beside the
+    // rest of the group-trip behaviour, in GroupTripTest.
+
     it('ignores spoofed forwarding headers unless the proxy is trusted', function () {
         config(['odyssey.rate_limits.session' => 1]);
 
