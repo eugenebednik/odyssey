@@ -535,3 +535,32 @@ struct LandscapePaddingTests {
         #expect(focus.y == 402.0)
     }
 }
+
+@Suite("Sidebar or sheet")
+struct LayoutChoiceTests {
+    // The question is the width actually given, not the orientation: an iPad in Split View is
+    // landscape while holding a slice narrower than a phone, and an iPad in portrait is wider
+    // than a phone held sideways. Orientation gets both of those wrong.
+    private func prefersSidebar(_ w: Double, _ h: Double) -> Bool {
+        CGSize(width: w, height: h).width >= 700
+    }
+
+    @Test func aPhoneHeldUprightGetsTheSheet() {
+        #expect(prefersSidebar(402, 874) == false)
+    }
+
+    @Test func aPhoneHeldSidewaysGetsTheSidebar() {
+        #expect(prefersSidebar(874, 402) == true)
+    }
+
+    @Test func anIPadGetsTheSidebarEvenUpright() {
+        #expect(prefersSidebar(834, 1194) == true)   // iPad portrait
+        #expect(prefersSidebar(1194, 834) == true)   // iPad landscape
+    }
+
+    // Landscape, but a slice narrower than a phone: the sheet is right and the orientation lies.
+    @Test func anIPadSplitViewSliceGetsTheSheet() {
+        #expect(prefersSidebar(375, 1194) == false)
+        #expect(prefersSidebar(507, 1194) == false)
+    }
+}
