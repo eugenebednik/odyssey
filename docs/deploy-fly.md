@@ -61,11 +61,26 @@ Attaching sets `DATABASE_URL` on the API, which `config/database.php` prefers ov
 `DB_*` variables. Migrations run on boot from the container entrypoint, so the first deploy
 after this creates the schema by itself.
 
-Trips delete themselves 30 days out. That is done by `trips:prune`, scheduled hourly — make
-sure something runs the Laravel scheduler (a Fly cron machine, or `flyctl ssh console -C 'php
-artisan trips:prune'` on a timer). Without it expired trips still stop working, but the rows —
-including people's last positions — stay in the database, which is the part the privacy policy
-promises not to do.
+Trips delete themselves 30 days out, and that happens on its own: `PruneExpiredTrips` is a
+terminable middleware that runs `trips:prune` after a response has already been sent, at most
+once an hour, behind an atomic cache lock so two machines cannot both start one.
+
+That shape is deliberate. The API scales to zero, so `schedule:work` would mean paying for a
+machine to stay awake purely to run one command an hour; this rides on a request that was
+going to wake it anyway and never delays a caller.
+
+It is not a guarantee by itself — an API nobody calls never prunes, and the rows would sit
+there. For a deployment that must delete on time regardless of traffic, add a scheduled
+machine:
+
+```sh
+flyctl machine run --schedule hourly --app odyssey-planner-api \
+  --command "php /app/artisan trips:prune" <image>
+```
+
+An expired trip always *stops working* on time either way — the API refuses it. What pruning
+removes is the stored rows, including every member's last position, which is what the privacy
+policy says goes.
 
 Sign-in needs its own configuration: see `docs/sign-in-setup.md`.
 

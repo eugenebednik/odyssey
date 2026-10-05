@@ -60,6 +60,34 @@ describe('ending a trip', () => {
   })
 })
 
+describe('signing out', () => {
+  const account = { id: 'u1', displayName: 'Eugene', email: 'e@x.c', provider: 'google' as const }
+
+  it('offers a way out when signed in and not in a trip', async () => {
+    const w = mount(GroupTripPanel, { props: { ...base, account }, global: { stubs: { GoogleSignInButton: true } } })
+
+    await w.get('[data-test=sign-out]').trigger('click')
+
+    expect(w.emitted('sign-out')).toHaveLength(1)
+    expect(w.get('[data-test=sign-out]').attributes('title')).toContain('Eugene')
+  })
+
+  // Signing out and ending a trip must never sit next to each other: one forgets this browser,
+  // the other deletes a trip for everyone.
+  it('keeps sign out away from the trip view, where End trip lives', () => {
+    const w = mount(GroupTripPanel, { props: { ...base, account, trip: trip() }, global: { stubs: { GoogleSignInButton: true } } })
+
+    expect(w.find('[data-test=sign-out]').exists()).toBe(false)
+    expect(w.find('[data-test=trip-end]').exists()).toBe(true)
+  })
+
+  it('shows nothing to sign out of when signed out', () => {
+    const w = mount(GroupTripPanel, { props: base, global: { stubs: { GoogleSignInButton: true } } })
+
+    expect(w.find('[data-test=sign-out]').exists()).toBe(false)
+  })
+})
+
 describe('what the panel tells you', () => {
   it('shows the code to read aloud, and keeps the long link behind the copy button', () => {
     const w = inTrip()
