@@ -18,11 +18,21 @@ struct MapScene: Equatable {
         var isDimmed = false
     }
 
+    /// Another person in a group trip, where they are right now. Absent from the list entirely
+    /// when there is nothing worth drawing — not sharing, or gone quiet.
+    struct Member: Equatable, Identifiable {
+        let id: String
+        let name: String
+        let isHost: Bool
+        let coordinate: Coordinate
+    }
+
     var user: Coordinate?
     var radiusMeters: Double
     /// `2 km` / `1.2 mi`, in the chosen units — shown on the radar's edge.
     var radiusLabel: String
     var pins: [Pin]
+    var members: [Member] = []
     /// The planned loop (road geometry, or straight segments) — drawn as the accent route while
     /// a plan is shown. Empty otherwise: the route is then user → selected venue.
     var planRoute: [Coordinate] = []
@@ -42,7 +52,12 @@ struct MapScene: Equatable {
     }
 
     @MainActor
-    init(model: PlannerModel, safeArea: EdgeInsets) {
+    init(model: PlannerModel, safeArea: EdgeInsets, trip: Trip? = nil) {
+        members = (trip?.pins ?? []).compactMap { member in
+            guard let position = member.position else { return nil }
+            return Member(id: member.id, name: member.displayName, isHost: member.isHost, coordinate: position.coordinate)
+        }
+
         user = model.location?.coordinate
         radiusMeters = model.radius.meters
         radiusLabel = model.radius.displayText

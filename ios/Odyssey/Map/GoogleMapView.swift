@@ -56,6 +56,7 @@ struct GoogleMapView: UIViewRepresentable {
         private var handledCommandID = 0
         private var sizeRetries = 0
         private var markers: [String: GMSMarker] = [:]
+        private var memberMarkers: [String: GMSMarker] = [:]
         private var radiusCircle: GMSCircle?
         private var route: GMSPolyline?
 
@@ -75,6 +76,7 @@ struct GoogleMapView: UIViewRepresentable {
 
             updateUser(scene, on: map)
             updatePins(scene, on: map)
+            updateMembers(scene, on: map)
             updateRoute(scene, on: map)
             run(scene, on: map)
             reportViewport(on: map, deferred: true)
@@ -196,6 +198,29 @@ struct GoogleMapView: UIViewRepresentable {
                 marker.accessibilityLabel = "\(pin.name), pin \(pin.indexText)"
                 marker.map = map
                 markers[pin.id] = marker
+            }
+        }
+
+        /// The others in a group trip. Kept in their own dictionary so a member leaving removes
+        /// only their pin, and so a member id can never collide with a venue id.
+        private func updateMembers(_ scene: MapScene, on map: GMSMapView) {
+            let wanted = Set(scene.members.map(\.id))
+            for (id, marker) in memberMarkers where !wanted.contains(id) {
+                marker.map = nil
+                memberMarkers[id] = nil
+            }
+            for member in scene.members {
+                let marker = memberMarkers[member.id] ?? GMSMarker()
+                marker.position = CLLocationCoordinate2D(latitude: member.coordinate.lat, longitude: member.coordinate.lng)
+                marker.icon = Self.image(TripMemberPin(name: member.name, isHost: member.isHost).padding(Self.pinPadding))
+                marker.groundAnchor = CGPoint(x: 0.5, y: 1)
+                marker.tracksViewChanges = false
+                // Below the venue pins and the user: useful, not the point of the screen.
+                marker.zIndex = 1
+                marker.isTappable = false
+                marker.accessibilityLabel = member.isHost ? "\(member.name), host" : member.name
+                marker.map = map
+                memberMarkers[member.id] = marker
             }
         }
 

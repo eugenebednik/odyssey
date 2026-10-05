@@ -60,8 +60,13 @@ final class CoreLocationWatcher: NSObject, LocationWatching, CLLocationManagerDe
     // MARK: CLLocationManagerDelegate
 
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        // Read on the delegate's own thread and send only the value. A CLLocationManager is not
+        // Sendable, so carrying the parameter into the actor is a data race Swift 6 rejects —
+        // the status enum is, and it is all this needs.
+        let status = manager.authorizationStatus
+
         Task { @MainActor in
-            switch manager.authorizationStatus {
+            switch status {
             case .notDetermined:
                 break
             case .restricted, .denied:
@@ -69,7 +74,9 @@ final class CoreLocationWatcher: NSObject, LocationWatching, CLLocationManagerDe
                 self.stop()
             default:
                 // Only if somebody is still listening: authorisation can land after a stop.
-                if self.onFix != nil { manager.startUpdatingLocation() }
+                // `self.manager` rather than the delegate's argument: the parameter is
+                // nonisolated and sending it into this actor is a data race Swift 6 rejects.
+                if self.onFix != nil { self.manager.startUpdatingLocation() }
             }
         }
     }
