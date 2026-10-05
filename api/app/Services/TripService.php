@@ -119,6 +119,39 @@ class TripService
         $trip->delete();
     }
 
+    /**
+     * Attaches the day plan the group is working from. A trip holds one: a group goes to one
+     * place at a time, so a second plan replaces the first rather than queueing behind it.
+     *
+     * @param  array<string, mixed>  $plan
+     */
+    public function sharePlan(Trip $trip, TripMember $member, string $title, array $plan): Trip
+    {
+        $trip->forceFill([
+            'shared_plan_title' => $title,
+            'shared_plan' => $plan,
+            // The name, not the id: see the migration. It is what "Roman added this" needs, and
+            // it survives Roman leaving the trip.
+            'shared_plan_set_by' => $member->display_name,
+            'shared_plan_set_at' => CarbonImmutable::now(),
+        ])->save();
+
+        return $trip;
+    }
+
+    /** Unshares the plan. Nothing else holds it, so this is an erasure rather than a flag. */
+    public function unsharePlan(Trip $trip): Trip
+    {
+        $trip->forceFill([
+            'shared_plan_title' => null,
+            'shared_plan' => null,
+            'shared_plan_set_by' => null,
+            'shared_plan_set_at' => null,
+        ])->save();
+
+        return $trip;
+    }
+
     /** @return list<Trip> */
     public function hostedBy(User $user): array
     {
@@ -168,6 +201,7 @@ class TripService
             'shareUrl' => TripCode::shareUrl($this->config['web_url'], $trip->code),
             'expiresAt' => $trip->expires_at->utc()->format('Y-m-d\TH:i:s\Z'),
             'youAreHost' => $viewer->is_host,
+            'sharedPlan' => $trip->sharedPlan(),
             'members' => $members,
         ];
     }

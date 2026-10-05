@@ -6,7 +6,32 @@ import SwiftUI
 struct PlanSheetContent: View {
     let model: PlannerModel
     let plan: PlanPresentation
+    /// Here so a finished plan can be handed to the group, which is most of what a plan is for
+    /// when there are other people on the map.
+    let trips: TripModel
     let onExport: () -> Void
+
+    /// The stops as the trip stores them: order, names and where they are, which is all a group
+    /// needs. Taken from the plan itself rather than its presentation, which holds formatted
+    /// text and no coordinates.
+    private var sharedStops: [SharedPlanStop] {
+        guard let stops = model.plan?.stops else { return [] }
+        return stops.map { SharedPlanStop(name: $0.name, lat: $0.location.lat, lng: $0.location.lng) }
+    }
+
+    /// This very plan is the one the trip is sharing — compared by the stops, not by identity.
+    private var isSharedWithTrip: Bool {
+        guard let shared = trips.trip?.sharedPlan?.plan.stops, shared.count == sharedStops.count else { return false }
+        return zip(shared, sharedStops).allSatisfy { $0.name == $1.name }
+    }
+
+    /// What the group sees it called: what was asked for and which day — "Museums · Mon 5 Oct"
+    /// rather than "a plan", which is what anyone deciding whether to follow it needs.
+    private var sharedTitle: String {
+        let day = Format.planDate(model.plan?.date ?? "")
+        let intent = model.result?.intent.label ?? ""
+        return intent.isEmpty ? day : "\(intent) · \(day)"
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -85,6 +110,23 @@ struct PlanSheetContent: View {
             .frame(minHeight: Theme.hitTarget)
             .disabled(model.isExportingPlan)
             .accessibilityLabel(model.isExportingPlan ? "Preparing the plan to share" : "Share this day plan")
+
+            // A plan is worth more to a group than to one person, so handing it over sits
+            // beside sharing the PDF rather than behind it. Only when there is a trip to hand
+            // it to.
+            if let trip = trips.trip {
+                Button {
+                    Task { await trips.sharePlan(title: sharedTitle, stops: sharedStops) }
+                } label: {
+                    Text(isSharedWithTrip ? "Shared" : "Add to trip").frame(minHeight: 26)
+                }
+                .buttonStyle(SecondaryButtonStyle(cornerRadius: 10))
+                .frame(minHeight: Theme.hitTarget)
+                .disabled(trips.busy || isSharedWithTrip)
+                .accessibilityLabel(isSharedWithTrip
+                    ? "This plan is shared with \(trip.name)"
+                    : "Add this plan to \(trip.name)")
+            }
 
             Button {
                 model.backToResults()

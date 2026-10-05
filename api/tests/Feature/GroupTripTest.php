@@ -292,6 +292,117 @@ describe('when sign-in is not configured', function () {
     });
 });
 
+describe('the plan a trip is sharing', function () {
+    function planBodyFor(string $title = 'Saturday in Montréal'): array
+    {
+        return ['title' => $title, 'plan' => ['stops' => [
+            ['name' => 'Montreal Museum of Fine Arts', 'lat' => 45.4986, 'lng' => -73.5795],
+            ['name' => 'Mount Royal', 'lat' => 45.5048, 'lng' => -73.5878],
+        ]]];
+    }
+
+    it('shows everyone in the trip the same plan', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+        $guest = bearer();
+        $guestPass = test()->postJson("/v1/trips/{$trip['code']}/join", ['displayName' => 'Ana'], $guest)
+            ->assertCreated()->json('tripToken');
+
+        test()->putJson("/v1/trips/{$trip['code']}/plan", planBodyFor(), pass($host, $hostPass))
+            ->assertOk()
+            ->assertJsonPath('trip.sharedPlan.title', 'Saturday in Montréal')
+            ->assertJsonPath('trip.sharedPlan.setBy', 'Roman');
+
+        // The guest sees it without having been told anything separately.
+        test()->getJson("/v1/trips/{$trip['code']}", pass($guest, $guestPass))
+            ->assertOk()
+            ->assertJsonPath('trip.sharedPlan.title', 'Saturday in Montréal')
+            ->assertJsonPath('trip.sharedPlan.plan.stops.1.name', 'Mount Royal');
+    });
+
+    it('holds one plan: a second replaces the first', function () {
+        // A group goes to one place at a time. Two plans on a trip is two groups.
+        [$host, $trip, $hostPass] = hostedTrip();
+
+        test()->putJson("/v1/trips/{$trip['code']}/plan", planBodyFor(), pass($host, $hostPass))->assertOk();
+        test()->putJson("/v1/trips/{$trip['code']}/plan", planBodyFor('Sunday instead'), pass($host, $hostPass))
+            ->assertOk()
+            ->assertJsonPath('trip.sharedPlan.title', 'Sunday instead')
+            ->assertJsonPath('trip.sharedPlan.plan.stops.0.name', 'Montreal Museum of Fine Arts');
+    });
+
+    it('lets any member set it, and says who did', function () {
+        // Not host-only: a plan nobody but the host can change is a plan nobody else can fix.
+        // The name is what makes a surprise change answerable.
+        [, $trip] = hostedTrip();
+        $guest = bearer();
+        $guestPass = test()->postJson("/v1/trips/{$trip['code']}/join", ['displayName' => 'Ana'], $guest)
+            ->assertCreated()->json('tripToken');
+
+        test()->putJson("/v1/trips/{$trip['code']}/plan", planBodyFor(), pass($guest, $guestPass))
+            ->assertOk()
+            ->assertJsonPath('trip.sharedPlan.setBy', 'Ana');
+    });
+
+    it('keeps the name of whoever planned it after they leave', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+        $guest = bearer();
+        $guestPass = test()->postJson("/v1/trips/{$trip['code']}/join", ['displayName' => 'Ana'], $guest)
+            ->assertCreated()->json('tripToken');
+        test()->putJson("/v1/trips/{$trip['code']}/plan", planBodyFor(), pass($guest, $guestPass))->assertOk();
+
+        test()->deleteJson("/v1/trips/{$trip['code']}/me", [], pass($guest, $guestPass))->assertOk();
+
+        test()->getJson("/v1/trips/{$trip['code']}", pass($host, $hostPass))
+            ->assertOk()
+            ->assertJsonPath('trip.sharedPlan.setBy', 'Ana');
+    });
+
+    it('unshares without deleting anything else', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+        test()->putJson("/v1/trips/{$trip['code']}/plan", planBodyFor(), pass($host, $hostPass))->assertOk();
+
+        test()->deleteJson("/v1/trips/{$trip['code']}/plan", [], pass($host, $hostPass))
+            ->assertOk()
+            ->assertJsonPath('trip.sharedPlan', null);
+
+        // Still a trip, still everyone in it.
+        test()->getJson("/v1/trips/{$trip['code']}", pass($host, $hostPass))
+            ->assertOk()
+            ->assertJsonPath('trip.name', 'Lisbon weekend')
+            ->assertJsonPath('trip.sharedPlan', null);
+    });
+
+    it('is not something a stranger can hang off a trip', function () {
+        [, $trip] = hostedTrip();
+
+        test()->putJson("/v1/trips/{$trip['code']}/plan", planBodyFor(), bearer())
+            ->assertStatus(401)
+            ->assertJsonPath('error.code', 'not_a_member');
+    });
+
+    it('refuses a plan that is not one', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+
+        test()->putJson("/v1/trips/{$trip['code']}/plan", ['title' => 'x', 'plan' => ['stops' => []]], pass($host, $hostPass))
+            ->assertStatus(422)
+            ->assertJsonPath('error.code', 'validation_failed');
+
+        // Coordinates still have to be coordinates, wherever they arrive from.
+        test()->putJson("/v1/trips/{$trip['code']}/plan", ['title' => 'x', 'plan' => ['stops' => [
+            ['name' => 'Nowhere', 'lat' => 999, 'lng' => 0],
+        ]]], pass($host, $hostPass))->assertStatus(422);
+    });
+
+    it('goes with the trip', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+        test()->putJson("/v1/trips/{$trip['code']}/plan", planBodyFor(), pass($host, $hostPass))->assertOk();
+
+        test()->deleteJson("/v1/trips/{$trip['code']}", [], pass($host, $hostPass))->assertOk();
+
+        expect(Trip::count())->toBe(0);
+    });
+});
+
 describe('ending a trip', function () {
     it('tells the people who were in it, rather than letting the map empty', function () {
         [$host, $trip, $hostPass] = hostedTrip();

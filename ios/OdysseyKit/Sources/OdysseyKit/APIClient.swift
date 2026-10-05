@@ -216,6 +216,22 @@ public actor APIClient: OdysseyAPI {
         _ = try await send("v1/trips/\(code)", payload: nil, method: "DELETE", headers: Self.pass(pass))
     }
 
+    /// Puts the day plan on the trip, where everyone in it sees the same one. A trip holds one,
+    /// so this replaces whatever was there.
+    public func sharePlan(code: String, pass: String, title: String, stops: [SharedPlanStop]) async throws -> Trip {
+        struct Body: Encodable { let title: String; let plan: SharedPlanPayload }
+        struct Wrapper: Decodable { let trip: Trip }
+        let payload = try JSONEncoder().encode(Body(title: title, plan: SharedPlanPayload(stops: stops)))
+        let (data, _) = try await send("v1/trips/\(code)/plan", payload: payload, method: "PUT", headers: Self.pass(pass))
+        return try Self.decode(Wrapper.self, from: data).trip
+    }
+
+    public func unsharePlan(code: String, pass: String) async throws -> Trip {
+        struct Wrapper: Decodable { let trip: Trip }
+        let (data, _) = try await send("v1/trips/\(code)/plan", payload: nil, method: "DELETE", headers: Self.pass(pass))
+        return try Self.decode(Wrapper.self, from: data).trip
+    }
+
     private static func pass(_ token: String) -> [String: String] {
         ["X-Trip-Token": token]
     }

@@ -35,6 +35,7 @@ const emit = defineEmits<{
   'stop-sharing': []
   'leave': []
   'end': []
+  'unshare-plan': []
   'close': []
   'show': []
   'sign-out': []
@@ -203,6 +204,24 @@ function confirmDestructive(action: 'end' | 'leave'): void {
           ? 'Waiting for your device. Nothing has been shared yet.'
           : 'Only while this page is open. Switch it off and your position is erased.' }}
       </p>
+
+      <!-- What the group agreed to do, if anyone has said. Above the roster because a plan is
+           the reason to look at the panel; the roster is who is coming. -->
+      <div v-if="trip.sharedPlan" class="ody-trip-plan" data-test="trip-plan">
+        <div class="ody-trip-plan-head">
+          <strong>{{ trip.sharedPlan.title }}</strong>
+          <span class="ody-mono">{{ trip.sharedPlan.plan.stops.length }} {{ trip.sharedPlan.plan.stops.length === 1 ? 'stop' : 'stops' }}</span>
+        </div>
+        <ol class="ody-trip-plan-stops">
+          <li v-for="(stop, i) in trip.sharedPlan.plan.stops" :key="`${stop.name}-${i}`">
+            <span class="ody-mono">{{ String(i + 1).padStart(2, '0') }}</span>{{ stop.name }}
+          </li>
+        </ol>
+        <div class="ody-trip-plan-foot">
+          <span class="ody-trip-note">Added by {{ trip.sharedPlan.setBy }}</span>
+          <button type="button" class="ody-about-link" data-test="trip-plan-remove" @click="emit('unshare-plan')">Remove</button>
+        </div>
+      </div>
 
       <div class="ody-trip-section">
         <span class="ody-mono">Who's here</span>

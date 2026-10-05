@@ -169,6 +169,7 @@ it('exposes no routes beyond the contract', function () {
         'DELETE v1/trips/{code}',
         'DELETE v1/trips/{code}/me',
         'DELETE v1/trips/{code}/me/position',
+        'DELETE v1/trips/{code}/plan',
         'GET|HEAD healthz',
         'GET|HEAD v1/legal',
         'GET|HEAD v1/me',
@@ -188,6 +189,7 @@ it('exposes no routes beyond the contract', function () {
         'POST v1/trips/{code}/join',
         'POST v1/venues/search',
         'PUT v1/trips/{code}/me/position',
+        'PUT v1/trips/{code}/plan',
     ]);
 });
 

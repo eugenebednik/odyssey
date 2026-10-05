@@ -267,3 +267,19 @@ struct FormattingTests {
         #expect(Fixtures.afternoon < WallClock(year: 2026, month: 9, day: 21, hour: 0, minute: 0))
     }
 }
+
+@Suite("A plan's date, worded the same as the web")
+struct PlanDateTests {
+    @Test func readsAsADayAndAMonth() {
+        #expect(Format.planDate("2026-10-05") == "Mon 5 Oct")
+        #expect(Format.planDate("2026-01-01") == "Thu 1 Jan")
+    }
+
+    // A plan shared from the phone is read on the web and the other way round, so a date that
+    // cannot be parsed is passed through rather than guessed at.
+    @Test func anythingUnparseableIsLeftAlone() {
+        #expect(Format.planDate("") == "")
+        #expect(Format.planDate("tomorrow") == "tomorrow")
+        #expect(Format.planDate("2026-13-01") == "2026-13-01")
+    }
+}

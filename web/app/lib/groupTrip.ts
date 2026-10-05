@@ -1,5 +1,5 @@
 import { computed, ref } from 'vue'
-import type { Account, Trip, TripMember } from '~/types/api'
+import type { Account, SavedPlanPayload, Trip, TripMember } from '~/types/api'
 import type { ApiClient } from './apiClient'
 import { ApiError, describeError } from './apiClient'
 
@@ -21,7 +21,8 @@ import { ApiError, describeError } from './apiClient'
 export interface TripDeps {
   api: Pick<ApiClient,
     'signIn' | 'signOut' | 'me' | 'deleteAccount' | 'isSignedIn' | 'signInProviders' |
-    'createTrip' | 'myTrips' | 'joinTrip' | 'trip' | 'putPosition' | 'stopSharing' | 'leaveTrip' | 'endTrip'>
+    'createTrip' | 'myTrips' | 'joinTrip' | 'trip' | 'putPosition' | 'stopSharing' | 'leaveTrip' | 'endTrip' |
+    'sharePlan' | 'unsharePlan'>
   /** Starts a continuous fix; returns a function that stops it. */
   watchPosition: (onFix: (fix: { lat: number, lng: number, accuracyM?: number }) => void, onError: (err: unknown) => void) => () => void
   /** Remembers one trip pass per trip code, so a reload does not add a second pin. */
@@ -247,6 +248,26 @@ export function createGroupTrip(deps: TripDeps) {
     await loadMyTrips()
   }
 
+  /**
+   * Puts the day plan on the trip. One plan per trip: adding another replaces it, which is the
+   * same thing the API does, so the panel never has to reconcile two.
+   */
+  async function sharePlan(title: string, plan: SavedPlanPayload): Promise<void> {
+    const code = trip.value?.code
+    if (!code || !pass) return
+    endedCode = code
+    const shared = await guard(() => deps.api.sharePlan(code, pass as string, title, plan))
+    if (shared !== null) trip.value = shared.trip
+  }
+
+  async function unsharePlan(): Promise<void> {
+    const code = trip.value?.code
+    if (!code || !pass) return
+    endedCode = code
+    const cleared = await guard(() => deps.api.unsharePlan(code, pass as string))
+    if (cleared !== null) trip.value = cleared.trip
+  }
+
   /** Collapses the panel. The trip stays open and the pins keep moving. */
   function hidePanel(): void {
     panelHidden.value = true
@@ -427,6 +448,7 @@ export function createGroupTrip(deps: TripDeps) {
     isSignedIn, members, pins, you,
     signIn, restore, signOut, deleteAccount,
     create, open, join, leave, end, close, hidePanel, showPanel, dismissNotice,
+    sharePlan, unsharePlan,
     startSharing, stopSharing, stopWatching, refresh,
   }
 }

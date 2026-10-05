@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { usePlannerStore } from '~/stores/planner'
+import { useTripStore } from '~/stores/trip'
+import type { SavedPlanPayload } from '~/types/api'
 
 // 2a — floating glass console, left of a full-bleed map.
 //
@@ -8,6 +10,31 @@ import { usePlannerStore } from '~/stores/planner'
 // with them meant a roster of fifteen pushed "End trip" past the fold and drew the plan header
 // over the trip name.
 const planner = usePlannerStore()
+// Read only, and for one reason: a finished day plan can be handed to the group trip, so the
+// plan view needs to know whether there is one open. Everything else about trips lives in
+// GroupTripDock.
+const trips = useTripStore()
+
+/** The plan on screen is the one the trip is sharing — compared by the stops, not by identity. */
+const sharedWithTrip = computed(() => {
+  const shared = trips.trip?.sharedPlan?.plan.stops
+  const here = planner.plan?.stops
+  if (!shared || !here || shared.length !== here.length) return false
+  return here.every((stop, i) => shared[i]?.name === stop.name)
+})
+
+/**
+ * A name for the plan inside the trip. The group sees "Museums · Mon 5 Oct" rather than "a
+ * plan": what you asked for and which day, which is what anyone deciding whether to follow it
+ * needs. Falls back to the date alone when the request has been cleared.
+ */
+function shareWithTrip(): void {
+  const plan = planner.plan
+  if (!plan) return
+  const intent = planner.result?.intent.label
+  const day = formatPlanDate(plan.date)
+  void trips.sharePlan(intent ? `${intent} · ${day}` : day, plan as unknown as SavedPlanPayload)
+}
 
 const QUICK = ['I want to bike today', 'Show me museums', "I'm here and hungry", 'Just exploring']
 </script>
@@ -58,8 +85,10 @@ const QUICK = ['I want to bike today', 'Show me museums', "I'm here and hungry",
 
     <PlanView
       v-else-if="planner.showingPlan && planner.plan" :plan="planner.plan" :unit="planner.radius.unit" :time-format="planner.timeFormat" :stale="planner.planStale"
-      :exporting="planner.exporting" :focused-id="planner.selectedId" @export="planner.exportPlan()" @back="planner.closePlan()"
-      @reset="planner.reset()" @replan="planner.planDay()" @focus="planner.focusVenue"
+      :exporting="planner.exporting" :focused-id="planner.selectedId"
+      :trip-name="trips.trip?.name ?? null" :shared-with-trip="sharedWithTrip" :sharing="trips.busy"
+      @export="planner.exportPlan()" @back="planner.closePlan()"
+      @reset="planner.reset()" @replan="planner.planDay()" @focus="planner.focusVenue" @share="shareWithTrip"
     />
 
     <template v-else-if="planner.hasResults && planner.result">

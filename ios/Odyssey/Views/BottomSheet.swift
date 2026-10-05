@@ -25,7 +25,7 @@ struct SheetContent: View {
             ResultsSheetContent(model: model, showsUnits: showsUnits)
         case .plan:
             if let plan = model.planPresentation {
-                PlanSheetContent(model: model, plan: plan, onExport: onExportPlan)
+                PlanSheetContent(model: model, plan: plan, trips: trips, onExport: onExportPlan)
             }
         case .needsLocation, .locating:
             EmptyView()

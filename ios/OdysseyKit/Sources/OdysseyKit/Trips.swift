@@ -46,12 +46,51 @@ public struct TripMember: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// One stop in a plan a trip is sharing.
+///
+/// Deliberately thinner than `PlanStop`: what a group needs from a shared plan is the order and
+/// the names, and the rest (legs, waits, warnings) is computed against a position nobody else
+/// is standing at.
+public struct SharedPlanStop: Codable, Sendable, Equatable {
+    public let name: String
+    public let lat: Double
+    public let lng: Double
+
+    // Spelled out because the app target builds a plan to hand over, and a synthesised
+    // memberwise initialiser is internal to this package.
+    public init(name: String, lat: Double, lng: Double) {
+        self.name = name
+        self.lat = lat
+        self.lng = lng
+    }
+
+    public var coordinate: Coordinate { Coordinate(lat: lat, lng: lng) }
+}
+
+public struct SharedPlanPayload: Codable, Sendable, Equatable {
+    public let stops: [SharedPlanStop]
+
+    public init(stops: [SharedPlanStop]) {
+        self.stops = stops
+    }
+}
+
+/// The one day plan a trip is sharing, and who put it there.
+public struct SharedPlan: Codable, Sendable, Equatable {
+    public let title: String
+    public let setBy: String
+    public let setAt: String
+    public let plan: SharedPlanPayload
+}
+
 public struct Trip: Codable, Sendable, Equatable, Identifiable {
     public let code: String
     public let name: String
     public let shareUrl: String
     public let expiresAt: String
     public let youAreHost: Bool
+    /// Absent on older responses, so decoding must not depend on it.
+    public let sharedPlan: SharedPlan?
     public let members: [TripMember]
 
     public var id: String { code }
