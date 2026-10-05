@@ -1,6 +1,38 @@
 import OdysseyKit
 import SwiftUI
 
+/// Whatever the sheet is showing for the current phase.
+///
+/// Shared by the portrait sheet and the landscape sidebar: two layouts, one body, so a change
+/// to the planner never lands in one orientation and not the other.
+struct SheetContent: View {
+    @Bindable var model: PlannerModel
+    let showsUnits: Bool
+    let onChangeRadius: () -> Void
+    let legal: LegalModel
+    let trips: TripModel
+    let onSignIn: () -> Void
+    let onOpenLegal: (LegalPanelSection) -> Void
+    let onExportPlan: () -> Void
+
+    var body: some View {
+        switch model.phase {
+        case .idle:
+            IdleSheetContent(model: model, showsUnits: showsUnits, onChangeRadius: onChangeRadius, legal: legal, trips: trips, onSignIn: onSignIn, onOpenLegal: onOpenLegal)
+        case .thinking, .planning:
+            ThinkingSheetContent(steps: model.steps)
+        case .results:
+            ResultsSheetContent(model: model, showsUnits: showsUnits)
+        case .plan:
+            if let plan = model.planPresentation {
+                PlanSheetContent(model: model, plan: plan, onExport: onExportPlan)
+            }
+        case .needsLocation, .locating:
+            EmptyView()
+        }
+    }
+}
+
 /// The mobile glass sheet. Heights come from the model (idle 150 · thinking 170 · results 320 ·
 /// +selected 440 · full 640) and animate on the design's `.35s cubic-bezier(.2,.8,.2,1)`.
 struct BottomSheet: View {
@@ -30,22 +62,11 @@ struct BottomSheet: View {
         VStack(spacing: 0) {
             handle
 
-            Group {
-                switch model.phase {
-                case .idle:
-                    IdleSheetContent(model: model, showsUnits: showsUnits, onChangeRadius: onChangeRadius, legal: legal, trips: trips, onSignIn: onSignIn, onOpenLegal: onOpenLegal)
-                case .thinking, .planning:
-                    ThinkingSheetContent(steps: model.steps)
-                case .results:
-                    ResultsSheetContent(model: model, showsUnits: showsUnits)
-                case .plan:
-                    if let plan = model.planPresentation {
-                        PlanSheetContent(model: model, plan: plan, onExport: onExportPlan)
-                    }
-                case .needsLocation, .locating:
-                    EmptyView()
-                }
-            }
+            SheetContent(
+                model: model, showsUnits: showsUnits, onChangeRadius: onChangeRadius,
+                legal: legal, trips: trips, onSignIn: onSignIn, onOpenLegal: onOpenLegal,
+                onExportPlan: onExportPlan
+            )
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .padding(.bottom, bottomSafeArea)
