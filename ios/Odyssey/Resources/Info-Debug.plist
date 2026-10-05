@@ -74,6 +74,10 @@
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
+		<!-- Landscape moves the sheet to a sidebar, which is the right shape for a map held
+		     sideways. Upside-down stays off: a phone has nothing to gain from it. -->
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>UIUserInterfaceStyle</key>
 	<string>Dark</string>

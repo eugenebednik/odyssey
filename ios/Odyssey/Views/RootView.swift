@@ -106,7 +106,60 @@ struct RootView: View {
         }
     }
 
+    /// Held sideways, a bottom sheet would eat most of a short screen and leave a letterbox of
+    /// map. The same content becomes a left sidebar instead — the shape the desktop web console
+    /// already uses, for the same reason: the map is the thing, and it wants the width.
     private func mainLayers(safe: EdgeInsets, size: CGSize, topInset: CGFloat) -> some View {
+        size.width > size.height
+            ? AnyView(landscapeLayers(safe: safe, size: size))
+            : AnyView(portraitLayers(safe: safe, size: size, topInset: topInset))
+    }
+
+    private func landscapeLayers(safe: EdgeInsets, size: CGSize) -> some View {
+        HStack(spacing: 0) {
+            // Wide enough for the planner's rows, narrow enough to leave the map usable; the
+            // notch side gets its inset so the panel never sits under the sensor housing.
+            ScrollView {
+                VStack(spacing: 0) {
+                    TopControls(model: model) { showTimeSetter = true }
+                        .onPreferenceChange(UnitsInTopRowKey.self) { unitsInTopRow = $0 }
+
+                    SheetContent(
+                        model: model,
+                        showsUnits: !unitsInTopRow,
+                        onChangeRadius: { showRadius = true },
+                        legal: legal,
+                        trips: trips,
+                        onSignIn: onSignIn,
+                        onOpenLegal: { legalSection = $0 },
+                        onExportPlan: {
+                            Task {
+                                if let url = await model.exportPlanPDF() { exportedPDF = ExportedFile(url: url) }
+                            }
+                        }
+                    )
+                }
+                .padding(.top, safe.top > 0 ? 6 : 10)
+            }
+            .frame(width: min(392, size.width * 0.42))
+            .background(Theme.glassTint.opacity(0.86))
+            .overlay(alignment: .trailing) { Rectangle().fill(Theme.hairline()).frame(width: 1) }
+            .ignoresSafeArea(.keyboard)
+
+            ZStack(alignment: .bottomTrailing) {
+                Color.clear
+                if model.camera.hasPannedAway {
+                    RecenterButton { model.recenterMap() }
+                        .padding(.trailing, 16)
+                        .padding(.bottom, 16)
+                        .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                }
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: model.camera.hasPannedAway)
+    }
+
+    private func portraitLayers(safe: EdgeInsets, size: CGSize, topInset: CGFloat) -> some View {
         ZStack {
             VStack(spacing: 0) {
                 TopControls(model: model) { showTimeSetter = true }
