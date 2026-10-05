@@ -1,0 +1,168 @@
+# Getting Odyssey onto the App Store
+
+Written against the app as it stands on 2026-10-05. Three things in here are **code we have not
+written yet** and will fail review on their own; they are marked ⚠ and listed again at the end.
+
+Order matters: the enrolment unblocks everything else, and the three code gaps are worth closing
+before the first upload rather than after a rejection.
+
+---
+
+## 1. Enrol in the Apple Developer Program — $99/year
+
+<https://developer.apple.com/programs/enroll/>
+
+Everything below needs this. A free Apple ID can install a build on your own device for seven
+days and nothing more: no App Store, no TestFlight, no Sign in with Apple, no Associated Domains.
+
+Enrol as an **individual** unless Odyssey is a registered company. An organisation enrolment
+needs a D-U-N-S number and takes longer. The App Store will show your legal name as the seller
+either way, which is worth knowing before you choose.
+
+Expect a day or two for approval.
+
+## 2. Identifiers and capabilities
+
+<https://developer.apple.com/account/resources/identifiers/list>
+
+The bundle id is already `com.eugenebednik.odyssey`. Open it and enable:
+
+- **Sign in with Apple** — see ⚠ A below; it is not optional for us
+- **Associated Domains** — so `https://odyssey-web.fly.dev/t/CODE` opens the app instead of
+  Safari. Without it the `odyssey://` scheme still works, but a link someone texts will not.
+
+Then finish `docs/sign-in-setup.md` §1 — the Services ID and the App ID capability — and set
+`APPLE_CLIENT_IDS` on Fly.
+
+For Associated Domains you also need to serve, at `https://odyssey-web.fly.dev/.well-known/apple-app-site-association`,
+a JSON file naming `TEAMID.com.eugenebednik.odyssey` with the `/t/*` path. It must be served as
+`application/json` with no redirect. That is a small change to `web/public` plus the entitlement.
+
+## 3. App Store Connect record
+
+<https://appstoreconnect.apple.com> → Apps → **+**
+
+| Field | Value |
+|---|---|
+| Platform | iOS |
+| Name | Odyssey (must be unique across the store — check early, it is first-come) |
+| Primary language | English |
+| Bundle ID | `com.eugenebednik.odyssey` |
+| SKU | anything private, e.g. `odyssey-001` |
+
+If "Odyssey" is taken, the store name can differ from the name on the home screen
+(`CFBundleDisplayName`), so you have room to manoeuvre.
+
+## 4. The three things that will fail review
+
+### ⚠ A. Sign in with Apple is mandatory
+
+Guideline **4.8**. An app offering a third-party sign-in — we offer Google — must also offer
+Sign in with Apple. The code path exists: the API verifies Apple tokens already, and both
+clients hide a provider the deployment has not configured. What is missing is the iOS client
+flow (`ASAuthorizationAppleIDProvider`) and the configuration in §2.
+
+### ⚠ B. The app must let people delete their account
+
+Guideline **5.1.1(v)**. An app that creates an account must offer deletion *inside the app* —
+not a web page, not an email. `DELETE /v1/me` exists and erases the account, its trips,
+everyone's positions inside them and its saved plans. **Neither client exposes it.** Both have
+the plumbing (`deleteAccount`); both need the button, with a confirmation and plain words about
+what goes.
+
+### ⚠ C. A privacy manifest is required
+
+`PrivacyInfo.xcprivacy` does not exist in the project. Since May 2024 it is required, and
+missing it fails automated validation on upload. It must declare:
+
+- **UserDefaults** — reason `CA92.1` (app's own data). We use it for preferences and trip passes.
+- **Location** — collected, linked to identity (a trip member's position sits beside their name),
+  used for App Functionality, not for tracking.
+- **Email address** and **Name** — collected when signing in, linked to identity, App Functionality.
+- **No tracking**: `NSPrivacyTracking` is `false` and there are no tracking domains.
+
+## 5. App privacy answers
+
+App Store Connect asks the same questions again in a form. Answer them consistently with the
+manifest and with `docs/` — the privacy policy at <https://odyssey-web.fly.dev/privacy> is the
+thing to keep them honest against:
+
+- **Precise location** — collected, linked to the user, App Functionality. Not used for tracking.
+- **Email, name** — collected on sign-in, linked, App Functionality.
+- **Not collected**: contacts, photos, browsing history, advertising identifiers, purchases.
+- **Tracking**: no.
+
+The honest shape of it: planning anonymously stores nothing, signing in stores an account, and a
+group trip stores each member's *current* position only — overwritten, never a history.
+
+## 6. Metadata you have to produce
+
+- **Screenshots** — 6.9" iPhone and 13" iPad are the required sizes; the simulator can take them
+  (`xcrun simctl io <device> screenshot`). Show the map with a plan, the group trip panel, and
+  the iPad sidebar.
+- **Description, keywords, subtitle** — the web app's SEO copy in `web/nuxt.config.ts` is a
+  reasonable starting point.
+- **Support URL** — required. A page that exists and can receive mail: the contact address is
+  already `removed@example.com`.
+- **Privacy policy URL** — <https://odyssey-web.fly.dev/privacy>.
+- **Age rating** — a questionnaire. Odyssey has no objectionable content; location sharing
+  between consenting people does not change the rating.
+- **Category** — Travel, with Navigation as secondary.
+
+## 7. Notes for the reviewer
+
+Put these in **App Review Information → Notes**, or the app comes back:
+
+- Group trips need an account, and sign-in is Apple/Google only. Give the reviewer a **demo
+  account**, or state plainly that Sign in with Apple works and they can use their own.
+- Explain that location sharing is **opt-in per trip**, foreground-only, and that switching it
+  off erases the position.
+- If the reviewer cannot see the feature without a second device, say so and describe it. A trip
+  with one member looks like it does nothing.
+
+## 8. Build and upload
+
+```sh
+cd ios
+xcodegen generate
+# Archive against a real device SDK, not the simulator:
+xcodebuild -project Odyssey.xcodeproj -scheme Odyssey -configuration Release \
+  -destination 'generic/platform=iOS' -archivePath build/Odyssey.xcarchive archive
+```
+
+Then Xcode → Window → Organizer → Distribute App → App Store Connect. Easier than the CLI for a
+first submission, and it surfaces validation errors readably.
+
+Before archiving, check `ios/Config.xcconfig` holds production values: `API_BASE_URL` pointing at
+`https://odyssey-planner-api.fly.dev`, the Google client ids, the Maps key, and `DEVELOPMENT_TEAM`.
+
+`MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` live in `project.yml`. Every upload needs a
+build number higher than the last, even for the same version.
+
+## 9. TestFlight first
+
+Upload, then add yourself and Roman as internal testers. Internal testing needs no review and is
+available within minutes. Use it to check the things a simulator cannot: a real GPS fix moving,
+the share sheet, the sign-in sheet, and whether the pins keep up while walking.
+
+External testing (anyone else) needs a short review, usually a day.
+
+## 10. Submit
+
+Expect 24–48 hours. Common rejections for an app like this:
+
+- Missing Sign in with Apple (⚠ A)
+- No in-app account deletion (⚠ B)
+- Location permission string that does not say *why* — ours does, and it is in
+  `Odyssey/Resources/Info.plist`
+- A reviewer unable to exercise the main feature — hence §7
+
+---
+
+## The short version of what is still code
+
+1. **Sign in with Apple** on iOS — the API half is done.
+2. **Delete account** in both clients — the API half is done; neither UI exposes it.
+3. **`PrivacyInfo.xcprivacy`** — does not exist.
+
+Everything else on this page is account setup, metadata and paperwork.
