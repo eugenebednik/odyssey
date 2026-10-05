@@ -25,7 +25,14 @@ struct RootView: View {
             let topInset = safe.top + topControlsHeight + 12
 
             ZStack {
-                MapCanvas(scene: MapScene(model: model, safeArea: safe, trip: trips.trip), camera: model.camera) { id in
+                MapCanvas(
+                    scene: MapScene(
+                        model: model, safeArea: safe, trip: trips.trip,
+                        // Landscape only: the sidebar covers this much of the map.
+                        leadingInset: proxy.size.width > proxy.size.height ? sidebarWidth(safe: safe, size: proxy.size) : 0
+                    ),
+                    camera: model.camera
+                ) { id in
                     model.toggleSelection(id)
                 }
                 // Gate: filter brightness(.55) saturate(.6) blur(2px), .6s — on the real map too.
@@ -115,6 +122,12 @@ struct RootView: View {
             : AnyView(portraitLayers(safe: safe, size: size, topInset: topInset))
     }
 
+    /// The row of controls is built for a portrait phone's width. Anything narrower and the
+    /// units truncate, "Change" wraps and the radius chip stacks into "1.2 m i".
+    private func sidebarWidth(safe: EdgeInsets, size: CGSize) -> CGFloat {
+        min(500, max(400, size.width * 0.52)) + safe.leading
+    }
+
     private func landscapeLayers(safe: EdgeInsets, size: CGSize) -> some View {
         HStack(spacing: 0) {
             // Wide enough for the planner's rows, narrow enough to leave the map usable; the
@@ -139,11 +152,20 @@ struct RootView: View {
                         }
                     )
                 }
-                .padding(.top, safe.top > 0 ? 6 : 10)
+                // The sensor housing eats the leading edge in landscape; the panel runs under
+                // it so no strip of map shows, and the content is inset instead.
+                .padding(.leading, safe.leading)
+                .padding(.top, 10)
             }
-            .frame(width: min(392, size.width * 0.42))
-            .background(Theme.glassTint.opacity(0.86))
+            // The row of controls is built for a portrait phone's width. Anything narrower and
+            // the units truncate, "Change" wraps and the radius chip stacks into "1.2 m i", so
+            // the sidebar carries that width plus whatever the notch takes.
+            .frame(width: sidebarWidth(safe: safe, size: size))
+            // The same glass as the portrait sheet. A tint alone let the map's street labels
+            // read straight through the panel; the material is what blurs them out.
+            .glass(Rectangle(), tintOpacity: 0.88)
             .overlay(alignment: .trailing) { Rectangle().fill(Theme.hairline()).frame(width: 1) }
+            .ignoresSafeArea(edges: [.leading, .top, .bottom])
             .ignoresSafeArea(.keyboard)
 
             ZStack(alignment: .bottomTrailing) {

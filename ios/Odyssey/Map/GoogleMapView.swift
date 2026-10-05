@@ -71,7 +71,7 @@ struct GoogleMapView: UIViewRepresentable {
             applied = scene
 
             // Padding first: fitting, the visible region and the Google logo all respect it.
-            let padding = UIEdgeInsets(top: scene.padding.top, left: 0, bottom: scene.padding.bottom, right: 0)
+            let padding = UIEdgeInsets(top: scene.padding.top, left: scene.padding.leading, bottom: scene.padding.bottom, right: 0)
             if map.padding != padding { map.padding = padding }
 
             updateUser(scene, on: map)
