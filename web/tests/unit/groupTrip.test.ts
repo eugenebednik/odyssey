@@ -299,13 +299,13 @@ describe('the map', () => {
     const h = harness()
     await h.trip.create('Lisbon weekend')
     h.trip.hidePanel()
-    const before = h.api.trip.mock.calls.length
+    const before = vi.mocked(h.api.trip).mock.calls.length
 
     h.trip.showPanel()
     await Promise.resolve()
 
     expect(h.trip.panelHidden.value).toBe(false)
-    expect(h.api.trip.mock.calls.length).toBe(before + 1)
+    expect(vi.mocked(h.api.trip).mock.calls.length).toBe(before + 1)
   })
 
   it('closes properly when the trip is actually gone', async () => {
