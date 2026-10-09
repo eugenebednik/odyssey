@@ -93,6 +93,13 @@ class TripService
             'trip_id' => $trip->id,
             'user_id' => $user?->id,
             'display_name' => $displayName,
+            // Spelled out rather than left to the column defaults. A model built by create()
+            // keeps only what it was handed, so a default that fills the database still reads
+            // back as null here — which is how `youAreHost: null` reached the clients on every
+            // join response, and why iOS, whose Trip takes a plain Bool, could not decode a
+            // trip it had just joined.
+            'is_host' => false,
+            'sharing' => false,
         ]);
     }
 

@@ -404,6 +404,40 @@ describe('the plan a trip is sharing', function () {
     });
 });
 
+describe('what a join hands back', function () {
+    // iOS decodes `youAreHost` into a plain Bool, so a null here is not a cosmetic difference:
+    // it is a trip the member's app cannot read at all. The column default filled the database
+    // while the model returned by create() had no such attribute.
+    it('says plainly that you are not the host', function () {
+        [, $trip] = hostedTrip();
+
+        $joined = test()->postJson("/v1/trips/{$trip['code']}/join", ['displayName' => 'Ana'], bearer())
+            ->assertCreated();
+
+        expect($joined->json('trip.youAreHost'))->toBe(false)
+            ->and($joined->json('trip.youAreHost'))->not->toBeNull();
+    });
+
+    it('says plainly that you are not sharing yet', function () {
+        // Joining shares nothing; the switch is a separate act, and it has to read as off.
+        [, $trip] = hostedTrip();
+
+        $joined = test()->postJson("/v1/trips/{$trip['code']}/join", ['displayName' => 'Ana'], bearer())
+            ->assertCreated();
+
+        $you = collect($joined->json('trip.members'))->firstWhere('isYou', true);
+        expect($you['sharing'])->toBe(false);
+    });
+
+    it('still says you are the host when you are', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+
+        test()->getJson("/v1/trips/{$trip['code']}", pass($host, $hostPass))
+            ->assertOk()
+            ->assertJsonPath('trip.youAreHost', true);
+    });
+});
+
 describe('a member\'s own way there', function () {
     function timetabledPlan(): array
     {
