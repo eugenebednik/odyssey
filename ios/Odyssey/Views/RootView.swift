@@ -29,7 +29,9 @@ struct RootView: View {
                     scene: MapScene(
                         model: model, safeArea: safe, trip: trips.trip,
                         // Landscape only: the sidebar covers this much of the map.
-                        leadingInset: Self.prefersSidebar(proxy.size) ? sidebarWidth(safe: safe, size: proxy.size) : 0
+                        leadingInset: Self.prefersSidebar(proxy.size) ? sidebarWidth(safe: safe, size: proxy.size) : 0,
+                        memberRoute: trips.routePath(from: model.location?.coordinate),
+                        headingFor: trips.route?.stop.index
                     ),
                     camera: model.camera
                 ) { id in

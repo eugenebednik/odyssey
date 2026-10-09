@@ -430,3 +430,134 @@ struct SharedPlanTests {
         #expect(trip.sharedPlan == nil)
     }
 }
+
+@Suite("Being on somebody else's trip")
+@MainActor
+struct MemberViewTests {
+    private let base = URL(string: "https://api.test")!
+
+    private let sharedPlan = """
+    {"title":"Museums · Mon 5 Oct","setBy":"Roman","setAt":"2026-10-08T09:20:00Z",
+     "plan":{"stops":[{"name":"Museum","lat":45.4986,"lng":-73.5795,"arrive":"10:00","depart":"11:30"},
+                      {"name":"Mount Royal","lat":45.5048,"lng":-73.5878,"arrive":"12:00","depart":"14:00"}]}}
+    """
+
+    private func tripBody(host: Bool, plan: String) -> String {
+        """
+        {"trip":{"code":"K7M2PQ4T","name":"Lisbon weekend","shareUrl":"https://x/t/K7M2PQ4T",
+          "expiresAt":"2099-01-01T00:00:00Z","youAreHost":\(host),"sharedPlan":\(plan),
+          "members":[{"id":"m1","displayName":"Ana","isHost":false,"isYou":true,"sharing":false,"position":null}]}}
+        """
+    }
+
+    private let routeBody = """
+    {"stop":{"index":1,"name":"Mount Royal","lat":45.5048,"lng":-73.5878,"arrive":"12:00","depart":"14:00"},
+     "minutes":14,"distanceMeters":1120,"encodedPolyline":null,"estimated":false}
+    """
+
+    private func model(_ transport: FakeTransport) -> TripModel {
+        TripModel(
+            api: APIClient(baseURL: base, transport: transport, accountStore: InMemoryAccountTokenStore()),
+            watcher: FakeWatcher(),
+            passes: MemoryPasses(["K7M2PQ4T": "pass-1"])
+        )
+    }
+
+    @Test func hostingIsNotJoining() async {
+        let hostTransport = FakeTransport()
+        let host = model(hostTransport)
+        hostTransport.enqueueSession()
+        hostTransport.enqueue(200, tripBody(host: true, plan: "null"))
+        await host.open(code: "K7M2PQ4T")
+        #expect(host.isMember == false)
+
+        let guestTransport = FakeTransport()
+        let guest = model(guestTransport)
+        guestTransport.enqueueSession()
+        guestTransport.enqueue(200, tripBody(host: false, plan: sharedPlan))
+        await guest.open(code: "K7M2PQ4T")
+        #expect(guest.isMember)
+        #expect(guest.sharedStops.count == 2)
+    }
+
+    @Test func aMemberIsSentWhereTheGroupIs() async {
+        let transport = FakeTransport()
+        let trips = model(transport)
+        transport.enqueueSession()
+        transport.enqueue(200, tripBody(host: false, plan: sharedPlan))
+        await trips.open(code: "K7M2PQ4T")
+
+        transport.enqueue(200, routeBody)
+        await trips.routeToStop(from: Coordinate(lat: 45.52, lng: -73.57), mode: .walk, localTime: "2026-10-08T12:30")
+
+        #expect(trips.route?.stop.name == "Mount Royal")
+        #expect(trips.route?.minutes == 14)
+        #expect(transport.paths.last == "/v1/trips/K7M2PQ4T/me/route")
+        #expect(trips.error == nil)
+    }
+
+    // Coordinates travel in the body, never the URL, and are never logged.
+    @Test func wherePeopleAreStaysOutOfTheURL() async throws {
+        let transport = FakeTransport()
+        let trips = model(transport)
+        transport.enqueueSession()
+        transport.enqueue(200, tripBody(host: false, plan: sharedPlan))
+        await trips.open(code: "K7M2PQ4T")
+
+        transport.enqueue(200, routeBody)
+        await trips.routeToStop(from: Coordinate(lat: 45.52, lng: -73.57), mode: .walk, localTime: "2026-10-08T12:30")
+
+        let request = try #require(transport.requests.last)
+        let url = try #require(request.url?.absoluteString)
+        #expect(!url.contains("45.52"))
+        let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+        #expect(body.contains("45.52"))
+    }
+
+    // The host's plan is a loop from the host's doorstep: drawing it for a member would trace a
+    // path they are not on, from a place they are not at.
+    @Test func withoutGeometryTheLineIsStraightRatherThanTheHostsLoop() async {
+        let transport = FakeTransport()
+        let trips = model(transport)
+        transport.enqueueSession()
+        transport.enqueue(200, tripBody(host: false, plan: sharedPlan))
+        await trips.open(code: "K7M2PQ4T")
+        transport.enqueue(200, routeBody)
+
+        let me = Coordinate(lat: 45.52, lng: -73.57)
+        await trips.routeToStop(from: me, mode: .walk, localTime: "2026-10-08T12:30")
+
+        let path = trips.routePath(from: me)
+        #expect(path.count == 2)
+        #expect(path.first == me)
+        #expect(path.last == Coordinate(lat: 45.5048, lng: -73.5878))
+    }
+
+    @Test func nothingIsAskedWithoutAPlanOrAPosition() async {
+        let transport = FakeTransport()
+        let trips = model(transport)
+        transport.enqueueSession()
+        transport.enqueue(200, tripBody(host: false, plan: "null"))
+        await trips.open(code: "K7M2PQ4T")
+        let afterOpen = transport.paths.count
+
+        await trips.routeToStop(from: Coordinate(lat: 45.52, lng: -73.57), mode: .walk, localTime: "2026-10-08T12:30")
+        #expect(transport.paths.count == afterOpen)
+
+        #expect(trips.route == nil)
+    }
+
+    @Test func theHostIsNeverRouted() async {
+        let transport = FakeTransport()
+        let trips = model(transport)
+        transport.enqueueSession()
+        transport.enqueue(200, tripBody(host: true, plan: sharedPlan))
+        await trips.open(code: "K7M2PQ4T")
+        let afterOpen = transport.paths.count
+
+        await trips.routeToStop(from: Coordinate(lat: 45.52, lng: -73.57), mode: .walk, localTime: "2026-10-08T12:30")
+
+        #expect(transport.paths.count == afterOpen)
+        #expect(trips.route == nil)
+    }
+}

@@ -55,16 +55,46 @@ public struct SharedPlanStop: Codable, Sendable, Equatable {
     public let name: String
     public let lat: Double
     public let lng: Double
+    /// "HH:MM", and absent on plans shared before the timetable was kept. What lets a member
+    /// arriving late be sent to the stop the group is at *now* rather than to the start.
+    public let arrive: String?
+    public let depart: String?
 
     // Spelled out because the app target builds a plan to hand over, and a synthesised
     // memberwise initialiser is internal to this package.
-    public init(name: String, lat: Double, lng: Double) {
+    public init(name: String, lat: Double, lng: Double, arrive: String? = nil, depart: String? = nil) {
         self.name = name
         self.lat = lat
         self.lng = lng
+        self.arrive = arrive
+        self.depart = depart
     }
 
     public var coordinate: Coordinate { Coordinate(lat: lat, lng: lng) }
+}
+
+/// A member's own way to where the group is going.
+///
+/// The trip's plan is a loop from whoever made it. This is the other question — the one
+/// somebody who joined actually has.
+public struct MemberRoute: Codable, Sendable, Equatable {
+    public struct Stop: Codable, Sendable, Equatable {
+        public let index: Int
+        public let name: String
+        public let lat: Double
+        public let lng: Double
+        public let arrive: String?
+        public let depart: String?
+
+        public var coordinate: Coordinate { Coordinate(lat: lat, lng: lng) }
+    }
+
+    public let stop: Stop
+    public let minutes: Int
+    public let distanceMeters: Double
+    /// Null when no route came back; draw a straight line instead.
+    public let encodedPolyline: String?
+    public let estimated: Bool
 }
 
 public struct SharedPlanPayload: Codable, Sendable, Equatable {
