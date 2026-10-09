@@ -422,6 +422,26 @@ struct SharedPlanTests {
         #expect(passes.pass(for: "K7M2PQ4T") == nil)
     }
 
+    // The API sent `youAreHost: null` on every join, because the model returned by create()
+    // carried no such attribute. Trip takes a plain Bool, so a member's app could not read
+    // the trip it had just joined — this is the test that would have said so.
+    @Test func aJoinedTripIsReadable() async {
+        let transport = FakeTransport()
+        let model = TripModel(
+            api: APIClient(baseURL: base, transport: transport, accountStore: InMemoryAccountTokenStore()),
+            watcher: FakeWatcher(),
+            passes: MemoryPasses()
+        )
+        transport.enqueueSession()
+        transport.enqueue(201, #"{"trip":{"code":"K7M2PQ4T","name":"Lisbon weekend","shareUrl":"https://x/t/K7M2PQ4T","expiresAt":"2099-01-01T00:00:00Z","youAreHost":false,"sharedPlan":null,"members":[{"id":"m1","displayName":"Ana","isHost":false,"isYou":true,"sharing":false,"position":null}]},"tripToken":"pass-2"}"#)
+
+        await model.join(code: "K7M2PQ4T", displayName: "Ana")
+
+        #expect(model.trip?.code == "K7M2PQ4T")
+        #expect(model.isMember)
+        #expect(model.error == nil)
+    }
+
     // Older responses have no sharedPlan at all; decoding must not fall over on them.
     @Test func aTripWithoutTheFieldStillDecodes() throws {
         let json = #"{"code":"K7M2PQ4T","name":"Lisbon","shareUrl":"https://x","expiresAt":"2099-01-01T00:00:00Z","youAreHost":true,"members":[]}"#
