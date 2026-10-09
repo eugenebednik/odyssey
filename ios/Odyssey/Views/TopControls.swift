@@ -6,6 +6,10 @@ import SwiftUI
 struct TopControls: View {
     @Bindable var model: PlannerModel
     let onChangeTime: () -> Void
+    /// True when this person joined somebody else's trip: the prompt and the suggestion chips
+    /// are the planner, and the planner is not theirs to use. The location pill stays, because
+    /// where they are is exactly what their own way to the group is measured from.
+    var isTripMember = false
 
     var body: some View {
         VStack(spacing: 10) {
@@ -17,6 +21,7 @@ struct TopControls: View {
             }
             .frame(maxWidth: .infinity)
 
+            if !isTripMember {
             ZStack(alignment: .trailing) {
                 OdyTextField(
                     placeholder: "What do you feel like?", text: $model.prompt,
@@ -35,7 +40,9 @@ struct TopControls: View {
                 .accessibilityLabel("Plan")
             }
 
-            if model.isIdle {
+            }
+
+            if model.isIdle, !isTripMember {
                 ScrollView(.horizontal) {
                     HStack(spacing: 6) {
                         ForEach(Array(PlannerModel.quickPrompts.enumerated()), id: \.offset) { _, quick in

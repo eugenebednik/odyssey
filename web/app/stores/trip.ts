@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { onScopeDispose } from 'vue'
+import { onScopeDispose, watch } from 'vue'
 import { ApiClient } from '~/lib/apiClient'
 import { tripPasses, watchDevicePosition } from '~/lib/browserDeps'
 import { createGroupTrip } from '~/lib/groupTrip'
@@ -34,6 +34,20 @@ export const useTripStore = defineStore('trip', () => {
     setTimeout: (fn, ms) => window.setTimeout(fn, ms),
     clearTimeout: (handle) => window.clearTimeout(handle),
   })
+
+  /**
+   * A member's route is measured from where they are, so it cannot be asked for until they are
+   * somewhere. Opening an invite link before the location is known is the ordinary case — the
+   * gate is still up — and without this the card sat on "Odyssey needs to know where you are"
+   * long after it did.
+   */
+  watch(
+    () => [planner.loc?.lat, planner.loc?.lng, planner.travelMode] as const,
+    ([lat, lng]) => {
+      if (lat === undefined || lng === undefined || !trip.isMember.value) return
+      void trip.routeToStop(trip.route.value?.stop.index)
+    },
+  )
 
   if (typeof document !== 'undefined') {
     const onVisibility = () => {
