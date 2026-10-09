@@ -61,6 +61,16 @@ struct MemberTripView: View {
                 .background(
                     RoundedRectangle(cornerRadius: 12).stroke(Theme.accent.opacity(0.40), lineWidth: 1)
                 )
+            } else if let error = trips.error {
+                // Members never see the group panel, which is where errors used to surface. A
+                // failed route that says nothing leaves the card claiming the device does not
+                // know where it is, which is a different problem entirely.
+                Text(error)
+                    .odyFont(12)
+                    .foregroundStyle(Theme.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 6).padding(.horizontal, 10)
+                    .background(RoundedRectangle(cornerRadius: 8).stroke(Theme.warning.opacity(0.35), lineWidth: 1))
             } else if trips.routing {
                 Text("Working out your way there…").odyFont(11).foregroundStyle(Theme.textTertiary)
             } else if trips.sharedStops.isEmpty {
@@ -68,7 +78,9 @@ struct MemberTripView: View {
                     .odyFont(12.5).foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("Odyssey needs to know where you are before it can show you the way there.")
+                Text(model.location == nil
+                    ? "Odyssey needs to know where you are before it can show you the way there."
+                    : "Could not work out your way there. It will try again in a moment.")
                     .odyFont(11).foregroundStyle(Theme.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
             }
