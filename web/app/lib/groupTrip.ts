@@ -28,6 +28,11 @@ export interface TripDeps {
   watchPosition: (onFix: (fix: { lat: number, lng: number, accuracyM?: number }) => void, onError: (err: unknown) => void) => () => void
   /** Remembers one trip pass per trip code, so a reload does not add a second pin. */
   passes: { read: (code: string) => string | null, write: (code: string, pass: string | null) => void }
+  /**
+   * The last trip this browser left, so "you can rejoin later" is a button rather than a hope
+   * that somebody still has the link.
+   */
+  leftTrips: { read: () => { code: string, name: string } | null, write: (trip: { code: string, name: string } | null) => void }
   /** Where this device is, for routing a member to the group. Null until there is a fix. */
   here: () => { lat: number, lng: number } | null
   /** Walk or drive, as the planner has it. */
@@ -107,6 +112,7 @@ export function createGroupTrip(deps: TripDeps) {
    * The trip's plan is a loop from whoever made it — handing its geometry to someone standing
    * across town would draw them a path they are not on, from a place they are not at.
    */
+  const left = ref<{ code: string, name: string } | null>(deps.leftTrips.read())
   const route = ref<MemberRoute | null>(null)
   const routing = ref(false)
 
@@ -267,6 +273,7 @@ export function createGroupTrip(deps: TripDeps) {
     pass = tripToken
     deps.passes.write(next.code, tripToken)
     sharing.value = next.members.find((m) => m.isYou)?.sharing ?? false
+    if (next.code === left.value?.code) remember(null)
     startRefreshing()
     // Opening somebody else's trip, the first question is "where am I supposed to be?" — so it
     // is answered without waiting for a refresh tick or a tap.
@@ -276,9 +283,33 @@ export function createGroupTrip(deps: TripDeps) {
   async function leave(): Promise<void> {
     const code = trip.value?.code
     if (!code || !pass) return
+    const name = trip.value?.name ?? code
     await guard(() => deps.api.leaveTrip(code, pass as string))
     deps.passes.write(code, null)
+    // Remembered so leaving is reversible from the app rather than only from whoever still has
+    // the link. The row and the position are gone from the server either way.
+    remember({ code, name })
     close()
+  }
+
+  /**
+   * Back into a trip this browser left. A fresh join: the old row and position went when they
+   * left, so this is a new membership under the same name.
+   */
+  async function rejoin(displayName: string): Promise<void> {
+    const code = left.value?.code
+    if (!code) return
+    await join(code, displayName)
+    if (trip.value !== null) remember(null)
+  }
+
+  function forgetLeftTrip(): void {
+    remember(null)
+  }
+
+  function remember(next: { code: string, name: string } | null): void {
+    left.value = next
+    deps.leftTrips.write(next)
   }
 
   async function end(): Promise<void> {
@@ -565,11 +596,11 @@ export function createGroupTrip(deps: TripDeps) {
 
   return {
     account, trip, myTrips, sharing, awaitingFix, busy, error, notice, joining, providers, panelHidden,
-    route, routing, isMember, sharedStops, routePath,
+    route, routing, isMember, sharedStops, routePath, left,
     isSignedIn, members, pins, you,
     signIn, restore, signOut, deleteAccount,
     create, open, join, leave, end, close, hidePanel, showPanel, dismissNotice,
-    sharePlan, unsharePlan, createAround, routeToStop,
+    sharePlan, unsharePlan, createAround, routeToStop, rejoin, forgetLeftTrip,
     startSharing, stopSharing, stopWatching, refresh,
   }
 }

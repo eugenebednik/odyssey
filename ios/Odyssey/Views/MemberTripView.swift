@@ -11,6 +11,10 @@ struct MemberTripView: View {
     let model: PlannerModel
     @Bindable var trips: TripModel
 
+    /// Leaving is not a thing to do by brushing a button, and not a thing to hide either: it is
+    /// how somebody gets their own app back. One tap arms it, the second does it.
+    @State private var confirmingLeave = false
+
     private var hostName: String {
         trips.members.first(where: { $0.isHost })?.displayName ?? trips.trip?.name ?? "the host"
     }
@@ -102,6 +106,33 @@ struct MemberTripView: View {
                     .overlay(alignment: .top) { Rectangle().fill(Theme.hairline()).frame(height: 1) }
                 }
             }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    if confirmingLeave {
+                        Task { await trips.leave() }
+                    } else {
+                        confirmingLeave = true
+                    }
+                } label: {
+                    Text(confirmingLeave ? "Tap again to leave" : "Leave trip")
+                        .odyFont(12)
+                        .foregroundStyle(confirmingLeave ? Theme.warning : Theme.textTertiary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .frame(minHeight: Theme.hitTarget)
+
+                if confirmingLeave {
+                    Text("Your pin and your name go. The trip carries on without you, and you can rejoin from here.")
+                        .odyFont(11)
+                        .foregroundStyle(Theme.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.top, 4)
+            .overlay(alignment: .top) { Theme.hairline(0.08).frame(height: 1) }
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
