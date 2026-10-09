@@ -226,6 +226,29 @@ public actor APIClient: OdysseyAPI {
         return try Self.decode(Wrapper.self, from: data).trip
     }
 
+    /// Your own way to where the group is going. Without `stopIndex` the server reads the plan's
+    /// timetable, so three clients cannot disagree about where the group is.
+    public func memberRoute(
+        code: String,
+        pass: String,
+        origin: Coordinate,
+        mode: TravelMode,
+        localTime: String,
+        stopIndex: Int? = nil
+    ) async throws -> MemberRoute {
+        struct Body: Encodable {
+            let origin: Coordinate
+            let mode: String
+            let localTime: String
+            let stopIndex: Int?
+        }
+        let payload = try JSONEncoder().encode(Body(
+            origin: origin, mode: mode == .drive ? "drive" : "walk", localTime: localTime, stopIndex: stopIndex,
+        ))
+        let (data, _) = try await send("v1/trips/\(code)/me/route", payload: payload, headers: Self.pass(pass))
+        return try Self.decode(MemberRoute.self, from: data)
+    }
+
     public func unsharePlan(code: String, pass: String) async throws -> Trip {
         struct Wrapper: Decodable { let trip: Trip }
         let (data, _) = try await send("v1/trips/\(code)/plan", payload: nil, method: "DELETE", headers: Self.pass(pass))

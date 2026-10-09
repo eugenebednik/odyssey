@@ -74,6 +74,10 @@ public final class TripModel {
     /// that the trip is over. It also has to outlive `close()`, since it is read after the map
     /// has emptied rather than before.
     public private(set) var notice: String?
+    /// This member's own way to where the group is going. Nil for the host, who has their own
+    /// plan on screen, and nil before anyone has shared one.
+    public private(set) var route: MemberRoute?
+    public private(set) var routing = false
     /// Set when a share link was opened and we do not yet know what to call the person.
     public private(set) var joiningCode: String?
     /// Which sign-in buttons are worth showing at all.
@@ -234,6 +238,7 @@ public final class TripModel {
 
     private func adopt(_ next: Trip, pass token: String) {
         notice = nil
+        route = nil
         trip = next
         pass = token
         passes.setPass(token, for: next.code)
@@ -254,6 +259,50 @@ public final class TripModel {
         passes.setPass(nil, for: code)
         close()
         await loadMyTrips()
+    }
+
+    /// You are on somebody else's trip: the planner is not yours, and the map should show your
+    /// way to the group rather than the host's loop.
+    public var isMember: Bool { trip != nil && trip?.youAreHost == false }
+
+    public var sharedStops: [SharedPlanStop] { trip?.sharedPlan?.plan.stops ?? [] }
+
+    /**
+     Asks for your own way to where the group is going.
+
+     `stopIndex` is what tapping a stop in the itinerary sends; without it the server reads the
+     plan's timetable, so three clients cannot each decide where the group is.
+     */
+    public func routeToStop(_ stopIndex: Int? = nil, from origin: Coordinate?, mode: TravelMode, localTime: String) async {
+        guard let code = trip?.code, let pass, isMember, trip?.sharedPlan != nil else { return }
+        guard let origin else {
+            // Nowhere to route from. Not a failure: the device has not said where it is yet.
+            route = nil
+            return
+        }
+
+        routing = true
+        do {
+            route = try await api.memberRoute(
+                code: code, pass: pass, origin: origin, mode: mode, localTime: localTime, stopIndex: stopIndex,
+            )
+            error = nil
+        } catch let api as APIError where Self.hasEnded(api) {
+            noteEnded(code)
+        } catch {
+            // A route that failed is not worth throwing somebody out of a trip for: the stops
+            // are still on the map and trying again is a tap away.
+            self.error = Self.describe(error)
+        }
+        routing = false
+    }
+
+    /// The line to draw: their own way there, or a straight one when no geometry came back.
+    public func routePath(from origin: Coordinate?) -> [Coordinate] {
+        guard let route, let origin else { return [] }
+
+        let road = route.encodedPolyline.map { Polyline.decode($0) } ?? []
+        return road.count > 1 ? road : [origin, route.stop.coordinate]
     }
 
     /// Hands the day plan to the group. One plan per trip, so this replaces whatever was there.

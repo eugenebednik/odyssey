@@ -1,0 +1,113 @@
+import OdysseyKit
+import SwiftUI
+
+/// What the app is for somebody who joined a trip rather than made one.
+///
+/// No prompt, no results, no "Plan my day": they are on a day somebody else planned, and a
+/// second planner would only invite them to make a plan nobody is following. What replaces it
+/// is the question they actually have — where am I supposed to be, and how do I get there from
+/// where I am standing.
+struct MemberTripView: View {
+    let model: PlannerModel
+    @Bindable var trips: TripModel
+
+    private var hostName: String {
+        trips.members.first(where: { $0.isHost })?.displayName ?? trips.trip?.name ?? "the host"
+    }
+
+    private var title: String {
+        trips.trip?.sharedPlan?.title ?? trips.trip?.name ?? ""
+    }
+
+    private var eta: String? {
+        guard let route = trips.route else { return nil }
+        let prefix = route.estimated ? "≈" : ""
+        let distance = Format.distance(meters: route.distanceMeters, unit: model.radius.unit)
+        return "\(prefix)\(Format.walk(minutes: route.minutes)) · \(distance)"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("On \(hostName)'s trip").odyMono(Theme.mutedDeep)
+
+            if let route = trips.route {
+                // The one thing a member wants: where to go now, and how long it takes them.
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("Head for").odyMono(Theme.mutedDeep)
+                    Text(route.stop.name).odyFont(16).foregroundStyle(Theme.text)
+                    HStack(spacing: 10) {
+                        if let eta { Text(eta).odyMono(Theme.accentText) }
+                        if let arrive = route.stop.arrive {
+                            Text("group there \(arrive)").odyMono(Theme.mutedDeep)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    // Changing walk/drive is asking for the same route the other way round.
+                    TravelModeControl(model: model)
+                        .onChange(of: model.travelMode) { _, _ in
+                            Task { await head(to: trips.route?.stop.index) }
+                        }
+                }
+                .padding(.horizontal, 13).padding(.vertical, 11)
+                .background(
+                    RoundedRectangle(cornerRadius: 12).stroke(Theme.accent.opacity(0.40), lineWidth: 1)
+                )
+            } else if trips.routing {
+                Text("Working out your way there…").odyFont(11).foregroundStyle(Theme.textTertiary)
+            } else if trips.sharedStops.isEmpty {
+                Text("\(hostName) has not shared a plan yet. You will see it here, and everyone's pins on the map.")
+                    .odyFont(12.5).foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Odyssey needs to know where you are before it can show you the way there.")
+                    .odyFont(11).foregroundStyle(Theme.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if !trips.sharedStops.isEmpty {
+                HStack {
+                    Text(title).odyMono(Theme.mutedDeep)
+                    Spacer()
+                    Text("\(trips.sharedStops.count) \(trips.sharedStops.count == 1 ? "stop" : "stops")")
+                        .odyMono(Theme.mutedDeep)
+                }
+                .padding(.top, 2)
+
+                // Tappable, because "next by the clock" is a good default and a bad rule:
+                // people double back, skip ahead, and arrive out of order.
+                ForEach(Array(trips.sharedStops.enumerated()), id: \.offset) { index, stop in
+                    Button {
+                        Task { await head(to: index) }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Text(String(format: "%02d", index + 1))
+                                .odyMono(trips.route?.stop.index == index ? Theme.accent : Theme.mutedDeep)
+                            Text(stop.name)
+                                .odyFont(12.5)
+                                .foregroundStyle(trips.route?.stop.index == index ? Theme.text : Theme.textTertiary)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                            if let arrive = stop.arrive { Text(arrive).odyMono(Theme.mutedDeep) }
+                        }
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .frame(minHeight: Theme.hitTarget)
+                    .overlay(alignment: .top) { Rectangle().fill(Theme.hairline()).frame(height: 1) }
+                }
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .task(id: trips.trip?.sharedPlan?.setAt) {
+            // Opening the trip, or the host changing the plan under us: the first question is
+            // "where am I supposed to be?", answered without waiting for a tap.
+            await head(to: nil)
+        }
+    }
+
+    private func head(to index: Int?) async {
+        await trips.routeToStop(index, from: model.location?.coordinate, mode: model.travelMode, localTime: model.planningTime.localTimeString)
+    }
+}

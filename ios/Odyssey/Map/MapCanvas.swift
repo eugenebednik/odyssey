@@ -52,7 +52,17 @@ struct MapScene: Equatable {
     }
 
     @MainActor
-    init(model: PlannerModel, safeArea: EdgeInsets, trip: Trip? = nil, leadingInset: CGFloat = 0) {
+    init(
+        model: PlannerModel,
+        safeArea: EdgeInsets,
+        trip: Trip? = nil,
+        leadingInset: CGFloat = 0,
+        /// A member's own way to the group. Drawn instead of the host's loop, which was built
+        /// from the host's doorstep and traces a path this person is not on.
+        memberRoute: [Coordinate] = [],
+        /// Which stop they are heading for, so the map and the itinerary agree about "next".
+        headingFor: Int? = nil
+    ) {
         members = (trip?.pins ?? []).compactMap { member in
             guard let position = member.position else { return nil }
             return Member(id: member.id, name: member.displayName, isHost: member.isHost, coordinate: position.coordinate)
@@ -61,12 +71,25 @@ struct MapScene: Equatable {
         user = model.location?.coordinate
         radiusMeters = model.radius.meters
         radiusLabel = model.radius.displayText
-        pins = model.venues.map {
-            Pin(id: $0.id, indexText: $0.badgeText, name: $0.venue.name, coordinate: $0.venue.location,
-                isClosed: $0.hours.isClosed, isSelected: $0.isSelected,
-                isInDay: $0.isInDay || $0.planOrder != nil, isDimmed: $0.isDimmed)
+        // A member has no venues of their own — they did not search for anything. What belongs
+        // on their map is the plan the group agreed on, numbered the way the itinerary is.
+        let sharedStops = trip?.youAreHost == false ? (trip?.sharedPlan?.plan.stops ?? []) : []
+
+        if sharedStops.isEmpty {
+            pins = model.venues.map {
+                Pin(id: $0.id, indexText: $0.badgeText, name: $0.venue.name, coordinate: $0.venue.location,
+                    isClosed: $0.hours.isClosed, isSelected: $0.isSelected,
+                    isInDay: $0.isInDay || $0.planOrder != nil, isDimmed: $0.isDimmed)
+            }
+            planRoute = model.planRoute
+        } else {
+            pins = sharedStops.enumerated().map { index, stop in
+                Pin(id: "shared-\(index)", indexText: String(format: "%02d", index + 1), name: stop.name,
+                    coordinate: stop.coordinate, isClosed: false, isSelected: headingFor == index,
+                    isInDay: true, isDimmed: false)
+            }
+            planRoute = memberRoute
         }
-        planRoute = model.planRoute
         // The map is full-bleed, so the home-indicator area counts as covered too.
         let base = model.mapPadding
         if leadingInset > 0 {

@@ -16,19 +16,25 @@ struct SheetContent: View {
     let onExportPlan: () -> Void
 
     var body: some View {
-        switch model.phase {
-        case .idle:
-            IdleSheetContent(model: model, showsUnits: showsUnits, onChangeRadius: onChangeRadius, legal: legal, trips: trips, onSignIn: onSignIn, onOpenLegal: onOpenLegal)
-        case .thinking, .planning:
-            ThinkingSheetContent(steps: model.steps)
-        case .results:
-            ResultsSheetContent(model: model, showsUnits: showsUnits)
-        case .plan:
-            if let plan = model.planPresentation {
-                PlanSheetContent(model: model, plan: plan, trips: trips, onExport: onExportPlan)
+        // On somebody else's trip the planner is not yours to use: no prompt, no results, no
+        // "Plan my day". What replaces it is where to go and how long it takes *you*.
+        if trips.isMember, model.phase != .needsLocation, model.phase != .locating {
+            MemberTripView(model: model, trips: trips)
+        } else {
+            switch model.phase {
+            case .idle:
+                IdleSheetContent(model: model, showsUnits: showsUnits, onChangeRadius: onChangeRadius, legal: legal, trips: trips, onSignIn: onSignIn, onOpenLegal: onOpenLegal)
+            case .thinking, .planning:
+                ThinkingSheetContent(steps: model.steps)
+            case .results:
+                ResultsSheetContent(model: model, showsUnits: showsUnits)
+            case .plan:
+                if let plan = model.planPresentation {
+                    PlanSheetContent(model: model, plan: plan, trips: trips, onExport: onExportPlan)
+                }
+            case .needsLocation, .locating:
+                EmptyView()
             }
-        case .needsLocation, .locating:
-            EmptyView()
         }
     }
 }
