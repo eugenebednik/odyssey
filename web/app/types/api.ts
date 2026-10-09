@@ -287,8 +287,19 @@ export interface TripResponse {
 }
 
 export interface SavedPlanPayload {
-  stops: { name: string, lat: number, lng: number }[]
+  /** `arrive`/`depart` are "HH:MM" and let a member see which stop the group is at *now*. */
+  stops: { name: string, lat: number, lng: number, arrive?: string | null, depart?: string | null }[]
   [key: string]: unknown
+}
+
+/** A member's own way to where the group is going — their route, not the plan's. */
+export interface MemberRoute {
+  stop: { index: number, name: string, lat: number, lng: number, arrive: string | null, depart: string | null }
+  minutes: number
+  distanceMeters: number
+  /** Null when no route came back; draw a straight line instead. */
+  encodedPolyline: string | null
+  estimated: boolean
 }
 
 export interface SavedPlan {

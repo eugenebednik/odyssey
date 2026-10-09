@@ -33,6 +33,7 @@ use App\Services\LocationService;
 use App\Services\ResponseCache;
 use App\Services\TokenService;
 use App\Services\TravelTimeService;
+use App\Services\TripRouteService;
 use App\Services\TripService;
 use App\Services\VenueSearchService;
 use GuzzleHttp\Client as GuzzleClient;
@@ -100,6 +101,19 @@ class AppServiceProvider extends ServiceProvider
         $this->app->singleton(TravelTimeProvider::class, fn (Application $app) => config('odyssey.google.routes_enabled') && $this->live('routes', $googleCredential($app))
             ? $google(GoogleRoutes::class)($app) : new EstimatedTravel);
 
+        // The same provider when it can route, a straight-line stand-in when it cannot. Bound
+        // rather than resolved inline because members' own routes need it too, and two places
+        // choosing a fallback differently is how they drift apart.
+        $this->app->singleton(RoutePlanner::class, function (Application $app): RoutePlanner {
+            $travel = $app->make(TravelTimeProvider::class);
+
+            return $travel instanceof RoutePlanner ? $travel : new EstimatedTravel;
+        });
+
+        $this->app->singleton(TripRouteService::class, fn (Application $app) => new TripRouteService(
+            $app->make(RoutePlanner::class),
+        ));
+
         $this->app->singleton(TravelTimeService::class, fn (Application $app) => new TravelTimeService(
             $app->make(TravelTimeProvider::class),
             new EstimatedTravel,
@@ -109,11 +123,10 @@ class AppServiceProvider extends ServiceProvider
 
         $this->app->singleton(DayPlanService::class, function (Application $app): DayPlanService {
             $llm = $app->make(LlmProvider::class);
-            $travel = $app->make(TravelTimeProvider::class);
 
             return new DayPlanService(
                 $llm instanceof DayPlanner ? $llm : new HeuristicLlm,
-                $travel instanceof RoutePlanner ? $travel : new EstimatedTravel,
+                $app->make(RoutePlanner::class),
                 new HeuristicLlm,
                 new EstimatedTravel,
             );

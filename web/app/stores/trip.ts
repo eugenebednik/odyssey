@@ -3,6 +3,7 @@ import { onScopeDispose } from 'vue'
 import { ApiClient } from '~/lib/apiClient'
 import { tripPasses, watchDevicePosition } from '~/lib/browserDeps'
 import { createGroupTrip } from '~/lib/groupTrip'
+import { usePlannerStore } from '~/stores/planner'
 
 /**
  * Wires the group-trip state machine (lib/groupTrip.ts, testable without a browser) to the
@@ -17,10 +18,17 @@ export const useTripStore = defineStore('trip', () => {
   const config = useRuntimeConfig()
   const api = new ApiClient({ baseUrl: config.public.apiBase })
 
+  // Where the person is, what they travel by, and what time it is where they are standing:
+  // the planner already knows all three, and a member's route is asked in exactly those terms.
+  const planner = usePlannerStore()
+
   const trip = createGroupTrip({
     api,
     watchPosition: watchDevicePosition,
     passes: tripPasses,
+    here: () => (planner.loc ? { lat: planner.loc.lat, lng: planner.loc.lng } : null),
+    travelMode: () => planner.travelMode,
+    localTime: () => planner.localTime,
     setInterval: (fn, ms) => window.setInterval(fn, ms),
     clearInterval: (handle) => window.clearInterval(handle),
     setTimeout: (fn, ms) => window.setTimeout(fn, ms),

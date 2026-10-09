@@ -1,7 +1,8 @@
 import { computed, ref } from 'vue'
-import type { Account, PlanResponse, SavedPlanPayload, Trip, TripMember } from '~/types/api'
+import type { Account, MemberRoute, PlanResponse, SavedPlanPayload, Trip, TripMember } from '~/types/api'
 import type { ApiClient } from './apiClient'
 import { ApiError, describeError } from './apiClient'
+import { decodePolyline } from './polyline'
 
 /**
  * Group trips: signing in, hosting, joining by link, and putting yourself on the map.
@@ -22,11 +23,17 @@ export interface TripDeps {
   api: Pick<ApiClient,
     'signIn' | 'signOut' | 'me' | 'deleteAccount' | 'isSignedIn' | 'signInProviders' |
     'createTrip' | 'myTrips' | 'joinTrip' | 'trip' | 'putPosition' | 'stopSharing' | 'leaveTrip' | 'endTrip' |
-    'sharePlan' | 'unsharePlan'>
+    'sharePlan' | 'unsharePlan' | 'memberRoute'>
   /** Starts a continuous fix; returns a function that stops it. */
   watchPosition: (onFix: (fix: { lat: number, lng: number, accuracyM?: number }) => void, onError: (err: unknown) => void) => () => void
   /** Remembers one trip pass per trip code, so a reload does not add a second pin. */
   passes: { read: (code: string) => string | null, write: (code: string, pass: string | null) => void }
+  /** Where this device is, for routing a member to the group. Null until there is a fix. */
+  here: () => { lat: number, lng: number } | null
+  /** Walk or drive, as the planner has it. */
+  travelMode: () => 'walk' | 'drive'
+  /** The member's own clock, "YYYY-MM-DDTHH:MM". */
+  localTime: () => string
   setInterval: (fn: () => void, ms: number) => number
   clearInterval: (handle: number) => void
   setTimeout: (fn: () => void, ms: number) => number
@@ -58,6 +65,10 @@ export function sharedStopsFrom(plan: PlanResponse): SavedPlanPayload {
       name: stop.name,
       lat: stop.location.lat,
       lng: stop.location.lng,
+      // Carried so a member arriving late can be sent to the stop the group is at now rather
+      // than to the start of a day that is half over.
+      arrive: stop.arrive,
+      depart: stop.depart,
     })),
   }
 }
@@ -89,6 +100,15 @@ export function createGroupTrip(deps: TripDeps) {
    * the whole point is that it is still on screen after the panel has let go of the trip.
    */
   const notice = ref<string | null>(null)
+  /**
+   * This member's own way to where the group is going.
+   *
+   * Null for the host, who has their own plan on screen, and null before anyone has shared one.
+   * The trip's plan is a loop from whoever made it — handing its geometry to someone standing
+   * across town would draw them a path they are not on, from a place they are not at.
+   */
+  const route = ref<MemberRoute | null>(null)
+  const routing = ref(false)
 
   let pass: string | null = null
   let stopFix: (() => void) | null = null
@@ -248,6 +268,9 @@ export function createGroupTrip(deps: TripDeps) {
     deps.passes.write(next.code, tripToken)
     sharing.value = next.members.find((m) => m.isYou)?.sharing ?? false
     startRefreshing()
+    // Opening somebody else's trip, the first question is "where am I supposed to be?" — so it
+    // is answered without waiting for a refresh tick or a tap.
+    if (isMember.value && next.sharedPlan !== null) void routeToStop()
   }
 
   async function leave(): Promise<void> {
@@ -300,6 +323,64 @@ export function createGroupTrip(deps: TripDeps) {
     endedCode = code
     const cleared = await guard(() => deps.api.unsharePlan(code, pass as string))
     if (cleared !== null) trip.value = cleared.trip
+  }
+
+  /**
+   * You are on somebody else's trip: the planner is not yours to use, and the map should show
+   * your way to the group rather than the host's loop.
+   */
+  const isMember = computed(() => trip.value !== null && !trip.value.youAreHost)
+
+  /**
+   * The line to draw for a member: their own way there. When the router returned no geometry,
+   * a straight line from them to the stop is the honest fallback — it is what the plan view
+   * does for the host in the same situation.
+   */
+  const routePath = computed(() => {
+    const here = deps.here()
+    const current = route.value
+    if (!current || !here) return null
+
+    const road = decodePolyline(current.encodedPolyline)
+    return road.length > 1 ? road : [here, { lat: current.stop.lat, lng: current.stop.lng }]
+  })
+  const sharedStops = computed(() => trip.value?.sharedPlan?.plan.stops ?? [])
+
+  /**
+   * Asks for your route to where the group is going. `stopIndex` is what tapping a stop in the
+   * itinerary sends; without it the server reads the plan's timetable.
+   */
+  async function routeToStop(stopIndex?: number): Promise<void> {
+    const code = trip.value?.code
+    if (!code || !pass || !isMember.value || trip.value?.sharedPlan == null) return
+
+    const from = deps.here()
+    if (from === null) {
+      // Nowhere to route from. Not an error: the device simply has not said where it is yet.
+      route.value = null
+      return
+    }
+
+    routing.value = true
+    try {
+      route.value = await deps.api.memberRoute(code, pass, {
+        origin: from,
+        mode: deps.travelMode(),
+        localTime: deps.localTime(),
+        ...(stopIndex === undefined ? {} : { stopIndex }),
+      })
+      error.value = null
+    } catch (err) {
+      if (ended(err)) {
+        noteEnded(code)
+        return
+      }
+      // A route that failed is not worth throwing someone out of a trip for; the stops are
+      // still on the map and the next attempt is a tap away.
+      fail(err)
+    } finally {
+      routing.value = false
+    }
   }
 
   /** Collapses the panel. The trip stays open and the pins keep moving. */
@@ -455,9 +536,14 @@ export function createGroupTrip(deps: TripDeps) {
     const code = trip.value?.code
     if (!code || !pass) return
     try {
+      const before = trip.value?.sharedPlan?.setAt ?? null
       trip.value = (await deps.api.trip(code, pass)).trip
       // A refresh that works clears a complaint from one that did not.
       error.value = null
+
+      // The host changed the plan under us: the old route goes to the wrong place.
+      const after = trip.value?.sharedPlan?.setAt ?? null
+      if (isMember.value && after !== before) void routeToStop()
     } catch (err) {
       // Only a trip that is genuinely gone closes the view. Everything else — a blip, a cold
       // start, a 500 — is transient, and the next tick in five seconds will sort it out.
@@ -479,10 +565,11 @@ export function createGroupTrip(deps: TripDeps) {
 
   return {
     account, trip, myTrips, sharing, awaitingFix, busy, error, notice, joining, providers, panelHidden,
+    route, routing, isMember, sharedStops, routePath,
     isSignedIn, members, pins, you,
     signIn, restore, signOut, deleteAccount,
     create, open, join, leave, end, close, hidePanel, showPanel, dismissNotice,
-    sharePlan, unsharePlan, createAround,
+    sharePlan, unsharePlan, createAround, routeToStop,
     startSharing, stopSharing, stopWatching, refresh,
   }
 }

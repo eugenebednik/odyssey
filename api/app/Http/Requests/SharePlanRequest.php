@@ -17,6 +17,11 @@ class SharePlanRequest extends ApiRequest
             'plan.stops.*.name' => ['required', 'string', 'max:120'],
             'plan.stops.*.lat' => ['required', 'numeric', 'between:-90,90'],
             'plan.stops.*.lng' => ['required', 'numeric', 'between:-180,180'],
+            // Kept because a member arriving late needs to know which stop the group is at
+            // *now*, not merely where the stops are. Optional: a plan can be shared without a
+            // timetable, and then the first stop is the best answer anyone has.
+            'plan.stops.*.arrive' => ['sometimes', 'nullable', 'string', 'date_format:H:i'],
+            'plan.stops.*.depart' => ['sometimes', 'nullable', 'string', 'date_format:H:i'],
         ];
     }
 }

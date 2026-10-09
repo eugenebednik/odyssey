@@ -48,6 +48,10 @@ function harness(apiOverrides: Partial<TripDeps['api']> = {}) {
       plan: { stops: [{ name: 'Montreal Museum of Fine Arts', lat: 45.4986, lng: -73.5795 }] },
     } }) })),
     unsharePlan: vi.fn(async () => ({ trip: tripWith({ sharedPlan: null }) })),
+    memberRoute: vi.fn(async () => ({
+      stop: { index: 1, name: 'Mount Royal', lat: 45.5048, lng: -73.5878, arrive: '12:00', depart: '14:00' },
+      minutes: 14, distanceMeters: 1120, encodedPolyline: 'abc', estimated: false,
+    })),
     ...apiOverrides,
   }
 
@@ -58,6 +62,9 @@ function harness(apiOverrides: Partial<TripDeps['api']> = {}) {
       onError = err
       return stopFix
     },
+    here: () => ({ lat: 45.52, lng: -73.57 }),
+    travelMode: () => 'walk' as const,
+    localTime: () => '2026-10-08T12:30',
     passes: {
       read: (code) => store.get(code) ?? null,
       write: (code, pass) => {
@@ -554,5 +561,104 @@ describe('the stops a trip stores', () => {
     } as unknown as Parameters<typeof sharedStopsFrom>[0]
 
     expect(sharedStopsFrom(plan).stops.map((s) => s.name)).toEqual(['First', 'Second', 'Third'])
+  })
+})
+
+describe('being on somebody else\'s trip', () => {
+  const sharedPlan = {
+    title: 'Museums · Mon 5 Oct',
+    setBy: 'Roman',
+    setAt: '2026-10-08T09:20:00Z',
+    plan: { stops: [
+      { name: 'Museum', lat: 45.4986, lng: -73.5795, arrive: '10:00', depart: '11:30' },
+      { name: 'Mount Royal', lat: 45.5048, lng: -73.5878, arrive: '12:00', depart: '14:00' },
+    ] },
+  }
+  const asMember = (overrides = {}) =>
+    tripWith({ youAreHost: false, sharedPlan, ...overrides })
+
+  it('knows the difference between hosting and joining', async () => {
+    const host = harness()
+    await host.trip.create('Lisbon weekend')
+    expect(host.trip.isMember.value).toBe(false)
+
+    const guest = harness({ joinTrip: vi.fn(async () => ({ trip: asMember(), tripToken: 'pass-2' })) })
+    await guest.trip.join('K7M2PQ4T', 'Ana')
+    expect(guest.trip.isMember.value).toBe(true)
+  })
+
+  // The first question a member has is "where am I supposed to be?", so it is answered on
+  // opening rather than after a refresh tick or a tap.
+  it('asks for its own way there as soon as the trip opens', async () => {
+    const h = harness({ joinTrip: vi.fn(async () => ({ trip: asMember(), tripToken: 'pass-2' })) })
+
+    await h.trip.join('K7M2PQ4T', 'Ana')
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(h.api.memberRoute).toHaveBeenCalledWith('K7M2PQ4T', 'pass-2', {
+      origin: { lat: 45.52, lng: -73.57 },
+      mode: 'walk',
+      localTime: '2026-10-08T12:30',
+    })
+    expect(h.trip.route.value?.stop.name).toBe('Mount Royal')
+  })
+
+  it('routes where you tap instead, when you tap', async () => {
+    const h = harness({ joinTrip: vi.fn(async () => ({ trip: asMember(), tripToken: 'pass-2' })) })
+    await h.trip.join('K7M2PQ4T', 'Ana')
+
+    await h.trip.routeToStop(0)
+
+    expect(h.api.memberRoute).toHaveBeenLastCalledWith('K7M2PQ4T', 'pass-2', expect.objectContaining({ stopIndex: 0 }))
+  })
+
+  // The host's plan is a loop from the host's doorstep. Drawing it for a member would trace a
+  // path they are not on, from a place they are not at.
+  it('draws the member\'s own line, not the plan\'s', async () => {
+    const h = harness({ joinTrip: vi.fn(async () => ({ trip: asMember(), tripToken: 'pass-2' })) })
+    await h.trip.join('K7M2PQ4T', 'Ana')
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(h.trip.routePath.value?.length).toBeGreaterThan(1)
+  })
+
+  it('falls back to a straight line when no route came back', async () => {
+    const h = harness({
+      joinTrip: vi.fn(async () => ({ trip: asMember(), tripToken: 'pass-2' })),
+      memberRoute: vi.fn(async () => ({
+        stop: { index: 0, name: 'Museum', lat: 45.4986, lng: -73.5795, arrive: '10:00', depart: '11:30' },
+        minutes: 9, distanceMeters: 700, encodedPolyline: null, estimated: true,
+      })),
+    })
+    await h.trip.join('K7M2PQ4T', 'Ana')
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(h.trip.routePath.value).toEqual([
+      { lat: 45.52, lng: -73.57 },
+      { lat: 45.4986, lng: -73.5795 },
+    ])
+  })
+
+  it('asks nothing of the server when there is no plan to go to', async () => {
+    const h = harness({ joinTrip: vi.fn(async () => ({ trip: tripWith({ youAreHost: false, sharedPlan: null }), tripToken: 'pass-2' })) })
+
+    await h.trip.join('K7M2PQ4T', 'Ana')
+    await h.trip.routeToStop()
+
+    expect(h.api.memberRoute).not.toHaveBeenCalled()
+    expect(h.trip.route.value).toBeNull()
+  })
+
+  // Hosting your own trip means the planner stays: you made the day, you can change it.
+  it('never routes the host', async () => {
+    const h = harness()
+    await h.trip.create('Lisbon weekend')
+
+    await h.trip.routeToStop()
+
+    expect(h.api.memberRoute).not.toHaveBeenCalled()
   })
 })

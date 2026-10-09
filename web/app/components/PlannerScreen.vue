@@ -46,7 +46,9 @@ onBeforeUnmount(() => clearInterval(clock))
   <main class="ody-app" :class="{ 'is-mobile': isMobile }">
     <MapCanvas
       :user="planner.loc" :center="planner.center" :venues="planner.venues" :radius="planner.radius" :radius-meters="planner.radiusMeters"
-      :area-moved="planner.areaMoved" :plan-path="planner.planPath" :padding="padding" :dimmed="!planner.hasLoc" :mobile="isMobile"
+      :area-moved="planner.areaMoved" :plan-path="trips.isMember ? trips.routePath : planner.planPath"
+      :stops="trips.isMember ? trips.sharedStops : undefined" :heading-for="trips.route?.stop.index ?? null"
+      :padding="padding" :dimmed="!planner.hasLoc" :mobile="isMobile"
       :members="trips.pins" @select="planner.select"
       @preview-radius="planner.previewRadius" @preview-center="planner.previewSearchCenter" @commit-area="planner.commitSearchArea()"
       @recenter-area="planner.recenterSearchArea()"

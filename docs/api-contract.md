@@ -38,6 +38,7 @@ SwiftUI iPhone app (`ios/`). Change this file first, then the three implementati
 | 410 | `trip_ended` | the trip is gone and you were in it — see `DELETE /v1/trips/{code}` |
 | 404 | `trip_not_found` | unknown **or expired** trip code (deliberately the same answer) |
 | 409 | `trip_full` | the trip is at its member limit |
+| 409 | `no_shared_plan` | the trip has no plan to route anybody to yet |
 | 404 | `not_found` | unknown route, or location search with no match (`location_not_found`) |
 | 413 | `payload_too_large` | body over 16 KB |
 | 422 | `validation_failed` | `details` maps field → messages |
@@ -360,12 +361,43 @@ Leave the trip entirely. Your row and your last position go.
 Attach the day plan you are looking at to the trip, so everyone in it sees the same one.
 
 Request: `{ "title": "Saturday in Montréal", "plan": { …the /v1/plans response… } }` → the trip,
-with `sharedPlan` filled in. Replaces whatever was there: a trip holds one plan, because a group
+with `sharedPlan` filled in. Each stop keeps its `arrive` and `depart` times as well as its name
+and coordinates, because a member arriving late needs to know which stop the group is at *now*,
+not merely where the stops are. Replaces whatever was there: a trip holds one plan, because a group
 goes to one place at a time.
 
 Any member may set it, not only the host. The trip is already a trust boundary — anyone with the
 link is in it — and a plan that only the host can change is a plan nobody else can fix. Who set
 it is recorded and shown, so a surprise change has a name on it.
+
+### `POST /v1/trips/{code}/me/route` — needs `X-Trip-Token`
+Your own way to where the group is going.
+
+A trip's plan belongs to whoever made it: it is a loop from *their* starting point, and its
+geometry is wrong for anybody standing somewhere else. This answers the question a member
+actually has — "where am I supposed to be, and how do I get there from here?"
+
+Request: `{ "origin": { "lat": 45.51, "lng": -73.56 }, "mode": "walk" | "drive",
+"localTime": "2026-10-08T14:20", "stopIndex": 2 }`
+
+`localTime` is the member's own clock, as everywhere else. Without `stopIndex` the server picks
+the stop the group is due at now or next, from the plan's own timetable — the rule lives here so
+three clients cannot each decide it differently. With `stopIndex` it routes to that stop instead,
+which is what tapping a different stop in the itinerary does.
+
+Response `200`:
+```json
+{
+  "stop": { "index": 1, "name": "Mount Royal", "lat": 45.5048, "lng": -73.5878,
+            "arrive": "10:12", "depart": "11:42" },
+  "minutes": 14, "distanceMeters": 1120, "estimated": false,
+  "encodedPolyline": "ki}tGvdmc…"
+}
+```
+
+`encodedPolyline` is this member's route and nobody else's (precision 5, or `null` — draw a
+straight line then). `estimated: true` means no route came back and the numbers are a
+straight-line guess. `409 no_shared_plan` if the trip has no plan to go to yet.
 
 ### `DELETE /v1/trips/{code}/plan` — needs `X-Trip-Token`
 Takes the plan off the trip and returns it. The plan itself is not deleted anywhere else; this

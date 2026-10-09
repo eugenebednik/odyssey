@@ -7,6 +7,7 @@ use App\Models\TripMember;
 use App\Models\User;
 use App\Services\AccountService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Testing\TestResponse;
 
 uses(RefreshDatabase::class);
 
@@ -400,6 +401,129 @@ describe('the plan a trip is sharing', function () {
         test()->deleteJson("/v1/trips/{$trip['code']}", [], pass($host, $hostPass))->assertOk();
 
         expect(Trip::count())->toBe(0);
+    });
+});
+
+describe('a member\'s own way there', function () {
+    function timetabledPlan(): array
+    {
+        return ['title' => 'Saturday', 'plan' => ['stops' => [
+            ['name' => 'Museum', 'lat' => 45.4986, 'lng' => -73.5795, 'arrive' => '10:00', 'depart' => '11:30'],
+            ['name' => 'Mount Royal', 'lat' => 45.5048, 'lng' => -73.5878, 'arrive' => '12:00', 'depart' => '14:00'],
+            ['name' => 'Old Port', 'lat' => 45.5080, 'lng' => -73.5540, 'arrive' => '14:30', 'depart' => '16:00'],
+        ]]];
+    }
+
+    function routeAt(array $headers, string $code, string $localTime, array $extra = []): TestResponse
+    {
+        return test()->postJson("/v1/trips/{$code}/me/route", array_merge([
+            'origin' => ['lat' => 45.52, 'lng' => -73.57],
+            'mode' => 'walk',
+            'localTime' => $localTime,
+        ], $extra), $headers);
+    }
+
+    it('sends you to the stop the group is at right now', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+        test()->putJson("/v1/trips/{$trip['code']}/plan", timetabledPlan(), pass($host, $hostPass))->assertOk();
+
+        routeAt(pass($host, $hostPass), $trip['code'], '2026-10-08T12:30')
+            ->assertOk()
+            ->assertJsonPath('stop.index', 1)
+            ->assertJsonPath('stop.name', 'Mount Royal');
+    });
+
+    it('sends you to the next one when the group has already left', function () {
+        // 11:45 is after the museum's departure and before Mount Royal's: you are not chasing
+        // a stop nobody is standing at.
+        [$host, $trip, $hostPass] = hostedTrip();
+        test()->putJson("/v1/trips/{$trip['code']}/plan", timetabledPlan(), pass($host, $hostPass))->assertOk();
+
+        routeAt(pass($host, $hostPass), $trip['code'], '2026-10-08T11:45')
+            ->assertOk()
+            ->assertJsonPath('stop.index', 1);
+    });
+
+    it('starts at the beginning when the day has not', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+        test()->putJson("/v1/trips/{$trip['code']}/plan", timetabledPlan(), pass($host, $hostPass))->assertOk();
+
+        routeAt(pass($host, $hostPass), $trip['code'], '2026-10-08T07:00')
+            ->assertOk()
+            ->assertJsonPath('stop.index', 0)
+            ->assertJsonPath('stop.name', 'Museum');
+    });
+
+    it('still points at the last stop after the day is over', function () {
+        // The group has not evaporated at 18:00, and "you have missed everything" helps nobody
+        // find them.
+        [$host, $trip, $hostPass] = hostedTrip();
+        test()->putJson("/v1/trips/{$trip['code']}/plan", timetabledPlan(), pass($host, $hostPass))->assertOk();
+
+        routeAt(pass($host, $hostPass), $trip['code'], '2026-10-08T18:00')
+            ->assertOk()
+            ->assertJsonPath('stop.index', 2)
+            ->assertJsonPath('stop.name', 'Old Port');
+    });
+
+    it('goes where you ask when you tap a different stop', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+        test()->putJson("/v1/trips/{$trip['code']}/plan", timetabledPlan(), pass($host, $hostPass))->assertOk();
+
+        routeAt(pass($host, $hostPass), $trip['code'], '2026-10-08T12:30', ['stopIndex' => 0])
+            ->assertOk()
+            ->assertJsonPath('stop.index', 0)
+            ->assertJsonPath('stop.name', 'Museum');
+    });
+
+    it('answers with a route of your own, not the plan\'s', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+        test()->putJson("/v1/trips/{$trip['code']}/plan", timetabledPlan(), pass($host, $hostPass))->assertOk();
+
+        $body = routeAt(pass($host, $hostPass), $trip['code'], '2026-10-08T12:30')->assertOk()->json();
+
+        expect($body)->toHaveKeys(['stop', 'minutes', 'distanceMeters', 'encodedPolyline', 'estimated'])
+            ->and($body['minutes'])->toBeGreaterThan(0)
+            ->and($body['distanceMeters'])->toBeGreaterThan(0);
+    });
+
+    it('falls back to the first stop when the plan carries no times', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+        test()->putJson("/v1/trips/{$trip['code']}/plan", ['title' => 'Untimed', 'plan' => ['stops' => [
+            ['name' => 'Museum', 'lat' => 45.4986, 'lng' => -73.5795],
+            ['name' => 'Mount Royal', 'lat' => 45.5048, 'lng' => -73.5878],
+        ]]], pass($host, $hostPass))->assertOk();
+
+        routeAt(pass($host, $hostPass), $trip['code'], '2026-10-08T12:30')
+            ->assertOk()
+            ->assertJsonPath('stop.index', 0);
+    });
+
+    it('says so when there is nothing to go to yet', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+
+        routeAt(pass($host, $hostPass), $trip['code'], '2026-10-08T12:30')
+            ->assertStatus(409)
+            ->assertJsonPath('error.code', 'no_shared_plan');
+    });
+
+    it('is for members only', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+        test()->putJson("/v1/trips/{$trip['code']}/plan", timetabledPlan(), pass($host, $hostPass))->assertOk();
+
+        routeAt(bearer(), $trip['code'], '2026-10-08T12:30')
+            ->assertStatus(401)
+            ->assertJsonPath('error.code', 'not_a_member');
+    });
+
+    it('keeps coordinates out of the URL', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+        test()->putJson("/v1/trips/{$trip['code']}/plan", timetabledPlan(), pass($host, $hostPass))->assertOk();
+
+        $response = routeAt(pass($host, $hostPass), $trip['code'], '2026-10-08T12:30')->assertOk();
+
+        expect($response->baseRequest->getRequestUri())->not->toContain('45.52')
+            ->and($response->baseRequest->getRequestUri())->not->toContain('-73.57');
     });
 });
 

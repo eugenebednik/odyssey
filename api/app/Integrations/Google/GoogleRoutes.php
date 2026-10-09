@@ -123,6 +123,26 @@ class GoogleRoutes implements RoutePlanner, TravelTimeProvider
         return $matrix;
     }
 
+    public function leg(Coordinates $from, Coordinates $to, string $mode): ?array
+    {
+        $response = $this->send(self::ROUTE_ENDPOINT, 'routes.polyline.encodedPolyline,routes.duration,routes.distanceMeters', [
+            'origin' => self::waypointLocation($from),
+            'destination' => self::waypointLocation($to),
+            'polylineQuality' => 'OVERVIEW',
+        ], $mode);
+
+        $route = $response['routes'][0] ?? null;
+        if (! is_array($route)) {
+            return null;
+        }
+
+        return [
+            'minutes' => max(1, (int) round(((int) rtrim((string) ($route['duration'] ?? '0s'), 's')) / 60)),
+            'distanceMeters' => (int) ($route['distanceMeters'] ?? 0),
+            'encodedPolyline' => $route['polyline']['encodedPolyline'] ?? null,
+        ];
+    }
+
     public function loop(array $points, string $mode): ?array
     {
         $points = array_values($points);

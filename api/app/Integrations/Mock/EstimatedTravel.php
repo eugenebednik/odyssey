@@ -56,6 +56,13 @@ class EstimatedTravel implements RoutePlanner, TravelTimeProvider
     }
 
     /** Straight segments: there is no road geometry to draw, so no polyline. */
+    public function leg(Coordinates $from, Coordinates $to, string $mode): ?array
+    {
+        // No geometry without a routing service: the clients draw a straight line when the
+        // polyline is null, which is honest about what this is.
+        return $this->matrix($from, $mode, ['to' => $to])['to'] + ['encodedPolyline' => null];
+    }
+
     public function loop(array $points, string $mode): ?array
     {
         $points = array_values($points);

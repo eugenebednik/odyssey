@@ -17,6 +17,9 @@ const props = defineProps<{
   areaMoved?: boolean
   /** The day plan's loop, when one is showing. */
   planPath?: Coordinates[] | null
+  /** A shared plan's stops, drawn for members who have no venues of their own. */
+  stops?: { name: string, lat: number, lng: number }[]
+  headingFor?: number | null
   padding: Padding
   dimmed?: boolean
   mobile?: boolean
@@ -57,7 +60,7 @@ const controlsStyle = computed(() =>
     <template v-if="live">
       <GoogleMap
         ref="handle" :api-key="config.public.googleMapsKey" :map-id="config.public.googleMapsMapId || undefined" :user="user" :center="center"
-        :venues="venues" :radius="radius" :radius-meters="radiusMeters" :area-moved="areaMoved" :plan-path="planPath" :padding="padding" :mobile="mobile" :members="members"
+        :venues="venues" :radius="radius" :radius-meters="radiusMeters" :area-moved="areaMoved" :plan-path="planPath" :stops="stops" :heading-for="headingFor" :padding="padding" :mobile="mobile" :members="members"
         @select="$emit('select', $event)" @failed="googleFailed = true" @update:panned="panned = $event"
         @preview-radius="$emit('preview-radius', $event)" @preview-center="$emit('preview-center', $event)" @commit-area="$emit('commit-area')"
       />
