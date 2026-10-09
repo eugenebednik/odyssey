@@ -148,7 +148,7 @@ struct RootView: View {
             // notch side gets its inset so the panel never sits under the sensor housing.
             ScrollView {
                 VStack(spacing: 0) {
-                    TopControls(model: model) { showTimeSetter = true }
+                    TopControls(model: model, onChangeTime: { showTimeSetter = true }, isTripMember: trips.isMember)
                         .onPreferenceChange(UnitsInTopRowKey.self) { unitsInTopRow = $0 }
 
                     SheetContent(
@@ -200,7 +200,7 @@ struct RootView: View {
     private func portraitLayers(safe: EdgeInsets, size: CGSize, topInset: CGFloat) -> some View {
         ZStack {
             VStack(spacing: 0) {
-                TopControls(model: model) { showTimeSetter = true }
+                TopControls(model: model, onChangeTime: { showTimeSetter = true }, isTripMember: trips.isMember)
                     .background(
                         GeometryReader { controls in
                             Color.clear.preference(key: HeightKey.self, value: controls.size.height)

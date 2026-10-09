@@ -19,6 +19,13 @@ struct MemberTripView: View {
         trips.trip?.sharedPlan?.title ?? trips.trip?.name ?? ""
     }
 
+    /// Everything a member's route is measured from: which plan, from where, and by what means.
+    private var routeKey: String {
+        let plan = trips.trip?.sharedPlan?.setAt ?? "none"
+        let here = model.location.map { "\($0.coordinate.lat),\($0.coordinate.lng)" } ?? "nowhere"
+        return "\(plan)|\(here)|\(model.travelMode.rawValue)"
+    }
+
     private var eta: String? {
         guard let route = trips.route else { return nil }
         let prefix = route.estimated ? "≈" : ""
@@ -42,11 +49,9 @@ struct MemberTripView: View {
                         }
                         Spacer(minLength: 0)
                     }
-                    // Changing walk/drive is asking for the same route the other way round.
+                    // Changing walk/drive asks for the same route the other way round: the
+                    // mode is part of routeKey, so the task above re-runs on its own.
                     TravelModeControl(model: model)
-                        .onChange(of: model.travelMode) { _, _ in
-                            Task { await head(to: trips.route?.stop.index) }
-                        }
                 }
                 .padding(.horizontal, 13).padding(.vertical, 11)
                 .background(
@@ -100,10 +105,13 @@ struct MemberTripView: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
-        .task(id: trips.trip?.sharedPlan?.setAt) {
-            // Opening the trip, or the host changing the plan under us: the first question is
-            // "where am I supposed to be?", answered without waiting for a tap.
-            await head(to: nil)
+        .task(id: routeKey) {
+            // Opening the trip, the host changing the plan under us, or a first GPS fix
+            // arriving: the question is "where am I supposed to be?", answered without waiting
+            // for a tap. The fix matters — opening an invite link before the device knows where
+            // it is, is the ordinary case, and the card would otherwise sit on "Odyssey needs
+            // to know where you are" long after it did.
+            await head(to: trips.route?.stop.index)
         }
     }
 
