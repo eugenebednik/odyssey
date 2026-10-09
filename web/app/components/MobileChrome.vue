@@ -134,19 +134,19 @@ const QUICK: { label: string; prompt: string }[] = [
         :stops="trips.sharedStops" :route="trips.route" :routing="trips.routing"
         :mode="planner.travelMode" :unit="planner.radius.unit"
         style="padding-left: 0; padding-right: 0"
-        @go-to="trips.routeToStop" @change-mode="changeMode"
+        @go-to="trips.routeToStop" @change-mode="changeMode" @leave="trips.leave"
       />
 
       <!-- Idle only: in the results and plan states the sheet belongs to the list. -->
       <div class="ody-hair" style="opacity: 0.35; margin-top: 12px" />
       <GroupTripPanel
         :account="trips.account" :trip="trips.trip" :my-trips="trips.myTrips" :sharing="trips.sharing" :awaiting-fix="trips.awaitingFix"
-        :busy="trips.busy" :error="trips.error" :notice="trips.notice" :joining="trips.joining" :panel-hidden="trips.panelHidden" :providers="trips.providers"
+        :busy="trips.busy" :error="trips.error" :notice="trips.notice" :joining="trips.joining" :panel-hidden="trips.panelHidden" :left="trips.left" :providers="trips.providers"
         :google-client-id="config.public.googleClientId" style="padding-left: 0; padding-right: 0"
         @sign-in="signIn" @google-credential="signInWithGoogle" @sign-out="trips.signOut" @show="trips.showPanel" @create="trips.create" @join="trips.join" @open="trips.open"
         @start-sharing="trips.startSharing" @stop-sharing="trips.stopSharing"
         @leave="trips.leave" @end="trips.end" @close="trips.hidePanel" @dismiss-notice="trips.dismissNotice"
-        @unshare-plan="trips.unsharePlan"
+        @unshare-plan="trips.unsharePlan" @rejoin="trips.rejoin" @forget-left="trips.forgetLeftTrip"
       />
       <AboutRow :copyright="planner.legal.copyright" style="margin-top: 12px" @open="planner.openAbout" />
     </div>

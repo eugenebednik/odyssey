@@ -13,6 +13,7 @@ struct GroupTripView: View {
     @State private var tripName = ""
     @State private var joinName = ""
     @State private var confirming: Destructive?
+    @State private var rejoinName = ""
     @State private var copied = false
 
     enum Destructive { case end, leave }
@@ -55,6 +56,13 @@ struct GroupTripView: View {
                         RoundedRectangle(cornerRadius: 8)
                             .stroke(Theme.warning.opacity(0.35), lineWidth: 1)
                     )
+            }
+
+            // Offered before anything else when there is no trip open: somebody who just left
+            // is the likeliest person to want back in, and without this the only way back is
+            // whoever still has the link.
+            if trips.trip == nil, trips.joiningCode == nil, let left = trips.left {
+                rejoin(left)
             }
 
             if let code = trips.joiningCode, trips.trip == nil {
@@ -317,6 +325,35 @@ struct GroupTripView: View {
     }
 
     // MARK: Signed in, no trip
+
+    /// The way back into a trip this device left.
+    private func rejoin(_ left: LeftTrip) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text("You left this trip").odyMono(Theme.mutedDeep)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(left.name).odyFont(13).foregroundStyle(Theme.text).lineLimit(1)
+                Spacer(minLength: 0)
+                Button("Rejoin") {
+                    Task { await trips.rejoin(displayName: trips.account?.displayName ?? rejoinName) }
+                }
+                .buttonStyle(SecondaryButtonStyle(cornerRadius: 9))
+                .frame(minHeight: Theme.hitTarget)
+                Button("Forget") { trips.forgetLeftTrip() }
+                    .odyFont(11)
+                    .foregroundStyle(Theme.textTertiary)
+                    .buttonStyle(.plain)
+                    .frame(minHeight: Theme.hitTarget)
+            }
+            // A guest has no account to take a name from, so they give one again.
+            if trips.account == nil {
+                OdyTextField(placeholder: "What should we call you?", text: $rejoinName) {
+                    Task { await trips.rejoin(displayName: rejoinName) }
+                }
+            }
+        }
+        .padding(.horizontal, 11).padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: 10).stroke(Theme.accent.opacity(0.28), lineWidth: 1))
+    }
 
     private var creating: some View {
         VStack(alignment: .leading, spacing: 10) {

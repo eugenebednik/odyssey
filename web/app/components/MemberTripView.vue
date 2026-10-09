@@ -21,7 +21,17 @@ const props = defineProps<{
   unit: 'km' | 'mi'
 }>()
 
-const emit = defineEmits<{ 'go-to': [index: number]; 'change-mode': [mode: 'walk' | 'drive'] }>()
+const emit = defineEmits<{
+  'go-to': [index: number]
+  'change-mode': [mode: 'walk' | 'drive']
+  'leave': []
+}>()
+
+/**
+ * Leaving is not a thing to do by brushing a button, and not a thing to hide either: it is how
+ * somebody gets their own app back. One click arms it, the second does it.
+ */
+const confirmingLeave = ref(false)
 
 /** The stop being routed to, so the itinerary can mark where you are headed. */
 const heading = computed(() => props.route?.stop.index ?? null)
@@ -77,5 +87,18 @@ const eta = computed(() => {
         </li>
       </ol>
     </template>
+
+    <!-- Apart from everything else, as "End trip" is for a host. -->
+    <div class="ody-member-leave">
+      <button
+        type="button" class="ody-trip-destructive" :class="{ 'is-armed': confirmingLeave }"
+        data-test="member-leave" @click="confirmingLeave ? emit('leave') : (confirmingLeave = true)"
+      >
+        {{ confirmingLeave ? 'Click again to leave' : 'Leave trip' }}
+      </button>
+      <p v-if="confirmingLeave" class="ody-trip-note" data-test="member-leave-note">
+        Your pin and your name go. The trip carries on without you, and you can rejoin from here.
+      </p>
+    </div>
   </section>
 </template>

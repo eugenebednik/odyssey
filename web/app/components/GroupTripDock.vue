@@ -39,12 +39,12 @@ function signInWithGoogle(idToken: string): void {
   >
     <GroupTripPanel
       :account="trips.account" :trip="trips.trip" :my-trips="trips.myTrips" :sharing="trips.sharing" :awaiting-fix="trips.awaitingFix"
-      :busy="trips.busy" :error="trips.error" :notice="trips.notice" :joining="trips.joining" :panel-hidden="trips.panelHidden" :providers="trips.providers"
+      :busy="trips.busy" :error="trips.error" :notice="trips.notice" :joining="trips.joining" :panel-hidden="trips.panelHidden" :left="trips.left" :providers="trips.providers"
       :google-client-id="config.public.googleClientId"
       @sign-in="signIn" @google-credential="signInWithGoogle" @sign-out="trips.signOut" @show="trips.showPanel" @create="trips.create" @join="trips.join" @open="trips.open"
       @start-sharing="trips.startSharing" @stop-sharing="trips.stopSharing"
       @leave="trips.leave" @end="trips.end" @close="trips.hidePanel" @dismiss-notice="trips.dismissNotice"
-      @unshare-plan="trips.unsharePlan"
+      @unshare-plan="trips.unsharePlan" @rejoin="trips.rejoin" @forget-left="trips.forgetLeftTrip"
     />
   </aside>
 </template>

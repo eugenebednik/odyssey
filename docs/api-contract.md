@@ -357,6 +357,11 @@ Withdraw. The coordinates are erased rather than hidden; you stay in the trip by
 ### `DELETE /v1/trips/{code}/me` — needs `X-Trip-Token`
 Leave the trip entirely. Your row and your last position go.
 
+Leaving is a decision about today rather than a door that locks: the trip carries on, the link
+still works, and joining again makes a new membership under whatever name is given. The clients
+remember the code and name locally so the way back is a button rather than a hope that somebody
+still has the link — nothing that grants access is kept, since the pass is deleted with the row.
+
 ### `PUT /v1/trips/{code}/plan` — needs `X-Trip-Token`
 Attach the day plan you are looking at to the trip, so everyone in it sees the same one.
 

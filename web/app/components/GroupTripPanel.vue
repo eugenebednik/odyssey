@@ -21,6 +21,8 @@ const props = defineProps<{
   googleClientId?: string
   /** Panel collapsed — the trip is still open and the pins are still moving. */
   panelHidden?: boolean
+  /** A trip this browser left, offered back. Leaving is a decision about today. */
+  left?: { code: string, name: string } | null
 }>()
 
 const emit = defineEmits<{
@@ -40,6 +42,8 @@ const emit = defineEmits<{
   'show': []
   'sign-out': []
   'dismiss-notice': []
+  'rejoin': [displayName: string]
+  'forget-left': []
 }>()
 
 const available = computed(() => props.providers ?? [])
@@ -47,6 +51,7 @@ const available = computed(() => props.providers ?? [])
 const signInProblem = ref<string | null>(null)
 
 const tripName = ref('')
+const rejoinName = ref('')
 const joinName = ref('')
 const copied = ref(false)
 
@@ -144,6 +149,27 @@ function confirmDestructive(action: 'end' | 'leave'): void {
     </div>
 
     <p v-if="error || signInProblem" class="ody-trip-error" data-test="trip-error">{{ error ?? signInProblem }}</p>
+
+    <!-- Offered before anything else when no trip is open: somebody who just left is the
+         likeliest person to want back in, and without this the only way back is whoever still
+         has the link. -->
+    <div v-if="!trip && !joining && left" class="ody-trip-rejoin" data-test="trip-rejoin">
+      <div class="ody-mono ody-trip-invite-label">You left this trip</div>
+      <div class="ody-trip-title">
+        <strong>{{ left.name }}</strong>
+        <button type="button" class="ody-about-link" data-test="trip-forget-left" @click="emit('forget-left')">Forget</button>
+      </div>
+      <form class="ody-trip-row" @submit.prevent="emit('rejoin', account?.displayName ?? rejoinName.trim())">
+        <!-- A guest has no account to take a name from, so they give one again. -->
+        <input
+          v-if="!account" v-model="rejoinName" class="ody-in-sm" maxlength="40"
+          placeholder="What should we call you?" aria-label="What should we call you?" data-test="rejoin-name"
+        >
+        <button type="submit" class="ody-glowbtn" :disabled="busy || (!account && !rejoinName.trim())" data-test="trip-rejoin-submit">
+          Rejoin
+        </button>
+      </form>
+    </div>
 
     <!-- 1. A share link was opened and we do not know what to call this person yet. -->
     <form v-if="joining && !trip" class="ody-trip-body" data-test="trip-join" @submit.prevent="submitJoin">

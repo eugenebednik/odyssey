@@ -20,6 +20,46 @@ public protocol TripPassStoring: Sendable {
     func setPass(_ pass: String?, for code: String)
 }
 
+/// A trip somebody left, kept so that leaving is not a dead end.
+public struct LeftTrip: Codable, Sendable, Equatable {
+    public let code: String
+    public let name: String
+
+    public init(code: String, name: String) {
+        self.code = code
+        self.name = name
+    }
+}
+
+/// Remembers the last trip this device left, so "you can rejoin later" is a button rather than
+/// a hope that somebody still has the link.
+public protocol LeftTripStoring: Sendable {
+    func left() -> LeftTrip?
+    func remember(_ trip: LeftTrip?)
+}
+
+public final class UserDefaultsLeftTrip: LeftTripStoring, @unchecked Sendable {
+    private let defaults: UserDefaults
+    private let key = "odyssey.left-trip"
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    public func left() -> LeftTrip? {
+        guard let data = defaults.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(LeftTrip.self, from: data)
+    }
+
+    public func remember(_ trip: LeftTrip?) {
+        guard let trip, let data = try? JSONEncoder().encode(trip) else {
+            defaults.removeObject(forKey: key)
+            return
+        }
+        defaults.set(data, forKey: key)
+    }
+}
+
 public final class UserDefaultsTripPasses: TripPassStoring, @unchecked Sendable {
     private let defaults: UserDefaults
     private let prefix = "odyssey.trip."
@@ -78,6 +118,9 @@ public final class TripModel {
     /// plan on screen, and nil before anyone has shared one.
     public private(set) var route: MemberRoute?
     public private(set) var routing = false
+    /// The last trip left on this device, offered back as "Rejoin". Leaving is a decision about
+    /// today, not a door that locks behind you.
+    public private(set) var left: LeftTrip?
     /// Set when a share link was opened and we do not yet know what to call the person.
     public private(set) var joiningCode: String?
     /// Which sign-in buttons are worth showing at all.
@@ -90,6 +133,7 @@ public final class TripModel {
     @ObservationIgnored private let api: APIClient
     @ObservationIgnored private let watcher: LocationWatching
     @ObservationIgnored private let passes: TripPassStoring
+    @ObservationIgnored private let leftTrips: LeftTripStoring
 
     @ObservationIgnored private var pass: String?
     @ObservationIgnored private var watch: LocationWatch?
@@ -107,12 +151,15 @@ public final class TripModel {
         api: APIClient,
         watcher: LocationWatching,
         passes: TripPassStoring = UserDefaultsTripPasses(),
+        leftTrips: LeftTripStoring = UserDefaultsLeftTrip(),
         refreshInterval: Duration = TripTiming.refresh,
     ) {
         self.api = api
         self.watcher = watcher
         self.passes = passes
+        self.leftTrips = leftTrips
         self.refreshInterval = refreshInterval
+        left = leftTrips.left()
     }
 
     public var isSignedIn: Bool { account != nil }
@@ -239,6 +286,7 @@ public final class TripModel {
     private func adopt(_ next: Trip, pass token: String) {
         notice = nil
         route = nil
+        if next.code == left?.code { remember(nil) }
         trip = next
         pass = token
         passes.setPass(token, for: next.code)
@@ -248,9 +296,30 @@ public final class TripModel {
 
     public func leave() async {
         guard let code = trip?.code, let pass else { return }
+        let name = trip?.name ?? code
         await guarded { try await self.api.leaveTrip(code: code, pass: pass) }
         passes.setPass(nil, for: code)
+        // Remembered so leaving is reversible from the app rather than only from whoever still
+        // has the link. The row and the position are gone from the server either way.
+        remember(LeftTrip(code: code, name: name))
         close()
+    }
+
+    /// Back into a trip this device left. A fresh join: the old row and position went when they
+    /// left, so this is a new membership under the same name.
+    public func rejoin(displayName: String) async {
+        guard let code = left?.code else { return }
+        await join(code: code, displayName: displayName)
+        if trip != nil { remember(nil) }
+    }
+
+    public func forgetLeftTrip() {
+        remember(nil)
+    }
+
+    private func remember(_ trip: LeftTrip?) {
+        left = trip
+        leftTrips.remember(trip)
     }
 
     public func end() async {

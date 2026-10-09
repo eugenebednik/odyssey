@@ -77,7 +77,7 @@ function changeMode(mode: 'walk' | 'drive'): void {
       :host-name="hostName" :trip-name="trips.trip?.sharedPlan?.title ?? trips.trip?.name ?? ''"
       :stops="trips.sharedStops" :route="trips.route" :routing="trips.routing"
       :mode="planner.travelMode" :unit="planner.radius.unit"
-      @go-to="trips.routeToStop" @change-mode="changeMode"
+      @go-to="trips.routeToStop" @change-mode="changeMode" @leave="trips.leave"
     />
 
     <template v-else>

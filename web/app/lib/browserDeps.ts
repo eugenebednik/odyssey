@@ -111,6 +111,35 @@ export function watchDevicePosition(
 }
 
 /**
+ * The last trip this browser left, so "you can rejoin later" is a button rather than a hope
+ * that somebody still has the link. Only a code and a name — nothing that grants access.
+ */
+const LEFT_TRIP_KEY = 'odyssey.left-trip'
+
+export const leftTrips = {
+  read(): { code: string, name: string } | null {
+    try {
+      const raw = localStorage.getItem(LEFT_TRIP_KEY)
+      if (raw === null) return null
+      const parsed: unknown = JSON.parse(raw)
+      if (typeof parsed !== 'object' || parsed === null) return null
+      const { code, name } = parsed as Record<string, unknown>
+      return typeof code === 'string' && typeof name === 'string' ? { code, name } : null
+    } catch {
+      return null
+    }
+  },
+  write(trip: { code: string, name: string } | null): void {
+    try {
+      if (trip === null) localStorage.removeItem(LEFT_TRIP_KEY)
+      else localStorage.setItem(LEFT_TRIP_KEY, JSON.stringify(trip))
+    } catch {
+      // Storage blocked: the invite link is still the way back, as it always was.
+    }
+  },
+}
+
+/**
  * One trip pass per trip, kept so that reloading the page does not add you to the map a second
  * time. It grants nothing beyond that one trip and carries no position.
  */

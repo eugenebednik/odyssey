@@ -152,3 +152,52 @@ describe('the plan the group agreed on', () => {
     expect(w.emitted('unshare-plan')).toHaveLength(1)
   })
 })
+
+describe('a trip you left', () => {
+  const left = { code: 'K7M2PQ4T', name: 'Lisbon weekend' }
+  const mountPanel = (props = {}) =>
+    mount(GroupTripPanel, { props: { ...base, left, ...props }, global: { stubs: { GoogleSignInButton: true } } })
+
+  it('offers it back by name', () => {
+    const w = mountPanel()
+
+    expect(w.get('[data-test=trip-rejoin]').text()).toContain('Lisbon weekend')
+  })
+
+  // A guest has no account to take a name from, so they give one again.
+  it('asks a guest what to call them', async () => {
+    const w = mountPanel()
+
+    await w.get('[data-test=rejoin-name]').setValue('Ana')
+    await w.get('[data-test=trip-rejoin-submit]').trigger('submit')
+
+    expect(w.emitted('rejoin')?.[0]).toEqual(['Ana'])
+  })
+
+  it('uses the account name when there is one', async () => {
+    const w = mountPanel({ account: { id: 'u1', displayName: 'Roman', email: null, provider: 'apple' } })
+
+    expect(w.find('[data-test=rejoin-name]').exists()).toBe(false)
+    await w.get('[data-test=trip-rejoin-submit]').trigger('submit')
+
+    expect(w.emitted('rejoin')?.[0]).toEqual(['Roman'])
+  })
+
+  it('can be forgotten', async () => {
+    const w = mountPanel()
+
+    await w.get('[data-test=trip-forget-left]').trigger('click')
+
+    expect(w.emitted('forget-left')).toHaveLength(1)
+  })
+
+  // You are in a trip: the offer would be noise.
+  it('is absent while a trip is open', () => {
+    const w = mount(GroupTripPanel, {
+      props: { ...base, left, trip: trip() },
+      global: { stubs: { GoogleSignInButton: true } },
+    })
+
+    expect(w.find('[data-test=trip-rejoin]').exists()).toBe(false)
+  })
+})

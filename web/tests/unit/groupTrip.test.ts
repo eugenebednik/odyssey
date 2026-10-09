@@ -21,6 +21,7 @@ function tripWith(overrides: Partial<Trip> = {}): Trip {
 
 function harness(apiOverrides: Partial<TripDeps['api']> = {}) {
   const store = new Map<string, string>()
+  let leftMemory: { code: string, name: string } | null = null
   let onFix: ((fix: { lat: number, lng: number, accuracyM?: number }) => void) | null = null
   let onError: ((err: unknown) => void) | null = null
   const stopFix = vi.fn()
@@ -62,6 +63,10 @@ function harness(apiOverrides: Partial<TripDeps['api']> = {}) {
       onError = err
       return stopFix
     },
+    leftTrips: {
+      read: () => leftMemory,
+      write: (trip: { code: string, name: string } | null) => { leftMemory = trip },
+    },
     here: () => ({ lat: 45.52, lng: -73.57 }),
     travelMode: () => 'walk' as const,
     localTime: () => '2026-10-08T12:30',
@@ -96,6 +101,7 @@ function harness(apiOverrides: Partial<TripDeps['api']> = {}) {
     fix: (v: { lat: number, lng: number, accuracyM?: number }) => onFix?.(v),
     failFix: (e: unknown) => onError?.(e),
     tick: () => timers.forEach((fn) => fn()),
+    leftMemory: () => leftMemory,
     expireFixDeadline: () => deadlines.forEach((fn) => fn()),
     timerCount: () => timers.size,
     deadlineCount: () => deadlines.size,
@@ -660,5 +666,70 @@ describe('being on somebody else\'s trip', () => {
     await h.trip.routeToStop()
 
     expect(h.api.memberRoute).not.toHaveBeenCalled()
+  })
+})
+
+describe('leaving a trip, and coming back', () => {
+  const asMember = () => tripWith({ youAreHost: false })
+
+  // The point of leaving: you get your own app back.
+  it('hands the app back', async () => {
+    const h = harness({ joinTrip: vi.fn(async () => ({ trip: asMember(), tripToken: 'pass-2' })) })
+    await h.trip.join('K7M2PQ4T', 'Ana')
+    expect(h.trip.isMember.value).toBe(true)
+
+    await h.trip.leave()
+
+    expect(h.trip.trip.value).toBeNull()
+    expect(h.trip.isMember.value).toBe(false)
+    expect(h.trip.route.value).toBeNull()
+    // The pass goes: the row and the position went with it on the server.
+    expect(h.store.get('K7M2PQ4T')).toBeUndefined()
+  })
+
+  it('remembers what you left, by name', async () => {
+    const h = harness({ joinTrip: vi.fn(async () => ({ trip: asMember(), tripToken: 'pass-2' })) })
+    await h.trip.join('K7M2PQ4T', 'Ana')
+
+    await h.trip.leave()
+
+    expect(h.trip.left.value).toEqual({ code: 'K7M2PQ4T', name: 'Lisbon weekend' })
+    // Across reloads, not just this page view.
+    expect(h.leftMemory()).toEqual({ code: 'K7M2PQ4T', name: 'Lisbon weekend' })
+  })
+
+  it('puts you back and clears the offer', async () => {
+    const h = harness({ joinTrip: vi.fn(async () => ({ trip: asMember(), tripToken: 'pass-2' })) })
+    await h.trip.join('K7M2PQ4T', 'Ana')
+    await h.trip.leave()
+
+    await h.trip.rejoin('Ana')
+
+    expect(h.trip.trip.value?.code).toBe('K7M2PQ4T')
+    expect(h.trip.left.value).toBeNull()
+    expect(h.leftMemory()).toBeNull()
+  })
+
+  it('lets you forget it instead', async () => {
+    const h = harness({ joinTrip: vi.fn(async () => ({ trip: asMember(), tripToken: 'pass-2' })) })
+    await h.trip.join('K7M2PQ4T', 'Ana')
+    await h.trip.leave()
+
+    h.trip.forgetLeftTrip()
+
+    expect(h.trip.left.value).toBeNull()
+    expect(h.leftMemory()).toBeNull()
+  })
+
+  // Opening the same trip by its link, rather than by the button, should also retire the offer.
+  it('retires the offer when you arrive by the link instead', async () => {
+    const h = harness({ joinTrip: vi.fn(async () => ({ trip: asMember(), tripToken: 'pass-2' })) })
+    await h.trip.join('K7M2PQ4T', 'Ana')
+    await h.trip.leave()
+    expect(h.trip.left.value).not.toBeNull()
+
+    await h.trip.join('K7M2PQ4T', 'Ana')
+
+    expect(h.trip.left.value).toBeNull()
   })
 })

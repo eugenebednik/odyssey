@@ -581,3 +581,106 @@ struct MemberViewTests {
         #expect(trips.route == nil)
     }
 }
+
+@Suite("Leaving a trip, and coming back")
+@MainActor
+struct LeavingTests {
+    private let base = URL(string: "https://api.test")!
+
+    private final class MemoryLeft: LeftTripStoring, @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: LeftTrip?
+        func left() -> LeftTrip? { lock.withLock { stored } }
+        func remember(_ trip: LeftTrip?) { lock.withLock { stored = trip } }
+    }
+
+    private let tripJSON = #"{"trip":{"code":"K7M2PQ4T","name":"Lisbon weekend","shareUrl":"https://x/t/K7M2PQ4T","expiresAt":"2099-01-01T00:00:00Z","youAreHost":false,"sharedPlan":null,"members":[{"id":"m1","displayName":"Ana","isHost":false,"isYou":true,"sharing":false,"position":null}]},"tripToken":"pass-2"}"#
+
+    private func opened(_ transport: FakeTransport, _ memory: MemoryLeft, passes: MemoryPasses) async -> TripModel {
+        let model = TripModel(
+            api: APIClient(baseURL: base, transport: transport, accountStore: InMemoryAccountTokenStore()),
+            watcher: FakeWatcher(),
+            passes: passes,
+            leftTrips: memory
+        )
+        transport.enqueueSession()
+        transport.enqueue(200, #"{"trip":{"code":"K7M2PQ4T","name":"Lisbon weekend","shareUrl":"https://x/t/K7M2PQ4T","expiresAt":"2099-01-01T00:00:00Z","youAreHost":false,"sharedPlan":null,"members":[{"id":"m1","displayName":"Ana","isHost":false,"isYou":true,"sharing":false,"position":null}]}}"#)
+        await model.open(code: "K7M2PQ4T")
+        return model
+    }
+
+    // The point of leaving: you get your own app back.
+    @Test func leavingHandsTheAppBack() async {
+        let transport = FakeTransport()
+        let memory = MemoryLeft()
+        let passes = MemoryPasses(["K7M2PQ4T": "pass-1"])
+        let model = await opened(transport, memory, passes: passes)
+        #expect(model.isMember)
+
+        transport.enqueue(200, #"{"left":true}"#)
+        await model.leave()
+
+        #expect(model.trip == nil)
+        #expect(model.isMember == false)
+        #expect(model.route == nil)
+        // The pass goes: the row and the position went with it on the server.
+        #expect(passes.pass(for: "K7M2PQ4T") == nil)
+    }
+
+    @Test func whatYouLeftIsRememberedByName() async {
+        let transport = FakeTransport()
+        let memory = MemoryLeft()
+        let model = await opened(transport, memory, passes: MemoryPasses(["K7M2PQ4T": "pass-1"]))
+
+        transport.enqueue(200, #"{"left":true}"#)
+        await model.leave()
+
+        #expect(model.left?.code == "K7M2PQ4T")
+        #expect(model.left?.name == "Lisbon weekend")
+        // Across launches, not just this one.
+        #expect(memory.left()?.code == "K7M2PQ4T")
+    }
+
+    @Test func rejoiningPutsYouBackAndClearsTheOffer() async {
+        let transport = FakeTransport()
+        let memory = MemoryLeft()
+        let model = await opened(transport, memory, passes: MemoryPasses(["K7M2PQ4T": "pass-1"]))
+        transport.enqueue(200, #"{"left":true}"#)
+        await model.leave()
+
+        transport.enqueue(201, tripJSON)
+        await model.rejoin(displayName: "Ana")
+
+        #expect(model.trip?.code == "K7M2PQ4T")
+        #expect(model.left == nil)
+        #expect(memory.left() == nil)
+    }
+
+    @Test func forgettingItIsAlsoAllowed() async {
+        let transport = FakeTransport()
+        let memory = MemoryLeft()
+        let model = await opened(transport, memory, passes: MemoryPasses(["K7M2PQ4T": "pass-1"]))
+        transport.enqueue(200, #"{"left":true}"#)
+        await model.leave()
+
+        model.forgetLeftTrip()
+
+        #expect(model.left == nil)
+        #expect(memory.left() == nil)
+    }
+
+    // A trip left on a previous launch is still offered: the memory is the point.
+    @Test func theOfferSurvivesALaunch() {
+        let memory = MemoryLeft()
+        memory.remember(LeftTrip(code: "K7M2PQ4T", name: "Lisbon weekend"))
+
+        let model = TripModel(
+            api: APIClient(baseURL: base, transport: FakeTransport(), accountStore: InMemoryAccountTokenStore()),
+            watcher: FakeWatcher(),
+            passes: MemoryPasses(),
+            leftTrips: memory
+        )
+
+        #expect(model.left?.name == "Lisbon weekend")
+    }
+}

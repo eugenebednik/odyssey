@@ -629,6 +629,14 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
 }
 .ody-stoppin.is-heading .ody-stoppin-index { color: #9184d9; }
 
+/* A trip you left, offered back. */
+.ody-trip-rejoin {
+  display: flex; flex-direction: column; gap: 7px;
+  padding: 9px 11px; border-radius: 10px;
+  box-shadow: inset 0 0 0 1px rgba(145, 132, 217, 0.28);
+}
+.ody-trip-rejoin strong { font-size: 13px; font-weight: 500; color: #e9e9ed; }
+
 /* — a member's own view —
    They joined somebody else's day, so the console shows the way there rather than a planner. */
 .ody-member { display: flex; flex-direction: column; gap: 10px; padding: 4px 22px 14px; min-height: 0; }
@@ -643,6 +651,7 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
 .ody-member-eta { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .ody-member-eta .ody-mono { color: #d2cefd; }
 .ody-member-due { color: #75798c !important; }
+.ody-member-leave { display: flex; flex-direction: column; gap: 6px; margin-top: auto; padding-top: 10px; }
 .ody-member-stops { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; overflow-y: auto; min-height: 0; }
 .ody-member-stops > li > button {
   display: flex; align-items: baseline; gap: 10px; width: 100%; text-align: left;

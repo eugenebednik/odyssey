@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { onScopeDispose, watch } from 'vue'
 import { ApiClient } from '~/lib/apiClient'
-import { tripPasses, watchDevicePosition } from '~/lib/browserDeps'
+import { leftTrips, tripPasses, watchDevicePosition } from '~/lib/browserDeps'
 import { createGroupTrip } from '~/lib/groupTrip'
 import { usePlannerStore } from '~/stores/planner'
 
@@ -26,6 +26,7 @@ export const useTripStore = defineStore('trip', () => {
     api,
     watchPosition: watchDevicePosition,
     passes: tripPasses,
+    leftTrips,
     here: () => (planner.loc ? { lat: planner.loc.lat, lng: planner.loc.lng } : null),
     travelMode: () => planner.travelMode,
     localTime: () => planner.localTime,
