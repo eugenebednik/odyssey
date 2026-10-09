@@ -3,6 +3,7 @@ import { importLibrary, setOptions } from '@googlemaps/js-api-loader'
 import { h, onBeforeUnmount, onMounted, ref, render, watch } from 'vue'
 import RadarOverlay from '~/components/RadarOverlay.vue'
 import MemberPin from '~/components/MemberPin.vue'
+import StopPin from '~/components/StopPin.vue'
 import UserPin from '~/components/UserPin.vue'
 import { centerAfterReveal, createCameraTracker, isAway, revealDelta, type Padding, type Point } from '~/lib/mapCamera'
 import type { VenueView } from '~/lib/planner'
@@ -18,6 +19,13 @@ import { buildPinElement, updatePinElement } from '~/utils/pin'
 const props = defineProps<{
   /** Other people in a group trip who are currently on the map. */
   members?: { id: string, displayName: string, isHost: boolean, position: { lat: number, lng: number } | null }[]
+  /**
+   * The stops of a trip's shared plan, for a member who has no venues of their own. The host
+   * sees the same places through `venues`, having picked them.
+   */
+  stops?: { name: string, lat: number, lng: number }[]
+  /** Which stop this member is heading for, drawn brighter than the rest. */
+  headingFor?: number | null
   apiKey: string
   mapId?: string
   user: Coordinates | null
@@ -62,6 +70,7 @@ let Overlay: (new (position: google.maps.LatLngLiteral, el: HTMLElement, zIndex:
 let radar: HtmlOverlay | null = null
 let userPin: HtmlOverlay | null = null
 let route: google.maps.Polyline | null = null
+
 let areaLink: google.maps.Polyline | null = null
 let planLines: google.maps.Polyline[] = []
 let planTimer: ReturnType<typeof setInterval> | undefined
@@ -225,6 +234,7 @@ function syncArea() {
  * Rebuilding them every five seconds would make the pins flicker as the trip refreshes.
  */
 const memberPins = new Map<string, HtmlOverlay>()
+const stopPins = new Map<number, HtmlOverlay>()
 
 function syncMembers() {
   if (!map || !Overlay) return
@@ -251,6 +261,41 @@ function syncMembers() {
     overlay.setPosition(member.position as google.maps.LatLngLiteral)
     render(h(MemberPin, { name: member.displayName, host: member.isHost }), overlay.el)
   }
+}
+
+/**
+ * The shared plan's stops, for somebody who joined the trip rather than planned it. They are
+ * numbered the way the itinerary numbers them, so "02" on the map is "02" in the list.
+ */
+function syncStops() {
+  if (!map || !Overlay) return
+
+  const stops = props.stops ?? []
+
+  for (const [index, overlay] of stopPins) {
+    if (index >= stops.length) {
+      overlay.setMap(null)
+      stopPins.delete(index)
+    }
+  }
+
+  const Build = Overlay
+  stops.forEach((stop, index) => {
+    let overlay = stopPins.get(index)
+    if (!overlay) {
+      const node = document.createElement('div')
+      node.style.pointerEvents = 'none'
+      overlay = new Build({ lat: stop.lat, lng: stop.lng }, node, Z.user - 2)
+      overlay.setMap(map)
+      stopPins.set(index, overlay)
+    }
+    overlay.setPosition({ lat: stop.lat, lng: stop.lng })
+    render(h(StopPin, {
+      name: stop.name,
+      index: index + 1,
+      heading: props.headingFor === index,
+    }), overlay.el)
+  })
 }
 
 function onUserChanged() {
@@ -423,6 +468,7 @@ watch(() => [props.venues, props.mobile], syncPins, { deep: false })
 watch(() => props.planPath, syncPlan)
 // Deep, because the refresh replaces positions inside the same member objects.
 watch(() => props.members, syncMembers, { deep: true })
+watch(() => [props.stops, props.headingFor], syncStops, { deep: true })
 watch(() => props.radiusMeters, fitGrownRadar)
 watch(() => props.venues.find((v) => v.selected)?.venue.id, () => syncRoute(true))
 

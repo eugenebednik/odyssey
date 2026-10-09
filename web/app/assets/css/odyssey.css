@@ -613,6 +613,49 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
   border-radius: 18px; z-index: 2;
 }
 
+/* A stop on somebody else's plan, on the map. Same numbering as the itinerary beside it. */
+.ody-stoppin {
+  display: flex; align-items: baseline; gap: 6px; transform: translate(-50%, -50%);
+  padding: 4px 9px; border-radius: 999px; white-space: nowrap;
+  background: rgba(20, 22, 35, 0.82); backdrop-filter: blur(6px);
+  box-shadow: inset 0 0 0 1px rgba(233, 233, 237, 0.14);
+  font-size: 11.5px; color: #9397ab;
+}
+.ody-stoppin-index { color: #5f6377; }
+.ody-stoppin-name { max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+.ody-stoppin.is-heading {
+  color: #e9e9ed;
+  box-shadow: inset 0 0 0 1px #9184d9, 0 0 18px rgba(145, 132, 217, 0.22);
+}
+.ody-stoppin.is-heading .ody-stoppin-index { color: #9184d9; }
+
+/* — a member's own view —
+   They joined somebody else's day, so the console shows the way there rather than a planner. */
+.ody-member { display: flex; flex-direction: column; gap: 10px; padding: 4px 22px 14px; min-height: 0; }
+.ody-member-head { display: flex; align-items: baseline; justify-content: space-between; }
+.ody-member-label { color: #75798c; }
+.ody-member-next {
+  display: flex; flex-direction: column; gap: 7px;
+  padding: 11px 13px; border-radius: 12px;
+  box-shadow: inset 0 0 0 1px rgba(145, 132, 217, 0.40), 0 0 22px rgba(145, 132, 217, 0.10);
+}
+.ody-member-next strong { font-size: 16px; font-weight: 500; color: #e9e9ed; line-height: 1.25; }
+.ody-member-eta { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.ody-member-eta .ody-mono { color: #d2cefd; }
+.ody-member-due { color: #75798c !important; }
+.ody-member-stops { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; overflow-y: auto; min-height: 0; }
+.ody-member-stops > li > button {
+  display: flex; align-items: baseline; gap: 10px; width: 100%; text-align: left;
+  padding: 8px 2px; border: 0; background: transparent; font: inherit; font-size: 12.5px;
+  color: #9397ab; cursor: pointer; border-radius: 6px;
+}
+.ody-member-stops > li > button:hover { color: #d2cefd; }
+.ody-member-stops > li.is-heading > button { color: #e9e9ed; }
+.ody-member-index { color: #5f6377; flex: none; }
+.ody-member-stops > li.is-heading .ody-member-index { color: #9184d9; }
+.ody-member-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ody-member-time { color: #5f6377; flex: none; }
+
 /* — group trip —
    Nocturne: the accent is a line and a glow, never a large fill. The one filled element is the
    sharing switch when it is on, because "am I broadcasting my position right now" is the single

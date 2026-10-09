@@ -33,6 +33,17 @@ const sharedWithTrip = computed(() => {
   return here.every((stop, i) => shared[i]?.name === stop.name)
 })
 
+/** Whose trip this is, for a member. */
+const hostName = computed(() =>
+  trips.trip?.members.find((m) => m.isHost)?.displayName ?? trips.trip?.name ?? 'the host',
+)
+
+/** A member changing walk/drive is asking for their route again, in the other mode. */
+function changeMode(mode: 'walk' | 'drive'): void {
+  planner.setTravelMode(mode)
+  void trips.routeToStop(trips.route?.stop.index)
+}
+
 function shareWithTrip(): void {
   const plan = planner.plan
   if (!plan) return
@@ -62,7 +73,7 @@ const QUICK: { label: string; prompt: string }[] = [
       <LocationPill v-if="planner.loc" :label="planner.loc.label" :coords="planner.locNamed ? null : planner.loc" :source="planner.locSource" mobile style="min-width: 0" @change="planner.changeLocation()" />
       <TimeSetter :local-time="planner.localTime" :overridden="planner.timeOverridden" :format="planner.timeFormat" mobile style="flex: none" @set="planner.setTime" @now="planner.useNow" @format="planner.setTimeFormat" />
     </div>
-    <form style="position: relative" @submit.prevent="planner.submitPrompt()">
+    <form v-if="!trips.isMember" style="position: relative" @submit.prevent="planner.submitPrompt()">
       <input
         v-model="planner.prompt" class="ody-in" placeholder="What do you feel like?" aria-label="What do you feel like?"
         autocomplete="off" data-1p-ignore data-lpignore="true" data-form-type="other" enterkeyhint="search" maxlength="200"
@@ -70,7 +81,7 @@ const QUICK: { label: string; prompt: string }[] = [
       >
       <button type="submit" class="ody-glowbtn" aria-label="Plan" :disabled="planner.thinking" style="position: absolute; right: 6px; top: 6px; width: 40px; height: 40px; padding: 0; border-radius: 11px">→</button>
     </form>
-    <div v-if="planner.idle" style="display: flex; gap: 6px; flex-wrap: wrap">
+    <div v-if="planner.idle && !trips.isMember" style="display: flex; gap: 6px; flex-wrap: wrap">
       <button v-for="q in QUICK" :key="q.label" type="button" class="ody-chip2 is-solid" style="min-height: 36px" @click="planner.submitPrompt(q.prompt)">{{ q.label }}</button>
     </div>
   </div>
@@ -117,6 +128,15 @@ const QUICK: { label: string; prompt: string }[] = [
       <p style="font-size: 13px; color: #9397ab; line-height: 1.5">
         Tell me what you feel like doing and I’ll show what’s open around you today. Not where you actually are (VPN)? Tap Change.
       </p>
+      <MemberTripView
+        v-if="trips.isMember"
+        :host-name="hostName" :trip-name="trips.trip?.sharedPlan?.title ?? trips.trip?.name ?? ''"
+        :stops="trips.sharedStops" :route="trips.route" :routing="trips.routing"
+        :mode="planner.travelMode" :unit="planner.radius.unit"
+        style="padding-left: 0; padding-right: 0"
+        @go-to="trips.routeToStop" @change-mode="changeMode"
+      />
+
       <!-- Idle only: in the results and plan states the sheet belongs to the list. -->
       <div class="ody-hair" style="opacity: 0.35; margin-top: 12px" />
       <GroupTripPanel

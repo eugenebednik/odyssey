@@ -187,6 +187,7 @@ it('exposes no routes beyond the contract', function () {
         'POST v1/travel-times',
         'POST v1/trips',
         'POST v1/trips/{code}/join',
+        'POST v1/trips/{code}/me/route',
         'POST v1/venues/search',
         'PUT v1/trips/{code}/me/position',
         'PUT v1/trips/{code}/plan',

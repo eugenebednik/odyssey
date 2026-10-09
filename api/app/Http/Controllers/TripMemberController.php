@@ -2,14 +2,18 @@
 
 namespace App\Http\Controllers;
 
+use App\Domain\Coordinates;
 use App\Http\Requests\JoinTripRequest;
+use App\Http\Requests\MemberRouteRequest;
 use App\Http\Requests\TripPositionRequest;
 use App\Models\Trip;
 use App\Models\TripMember;
 use App\Models\User;
 use App\Services\AccountService;
 use App\Services\TokenService;
+use App\Services\TripRouteService;
 use App\Services\TripService;
+use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -19,7 +23,30 @@ class TripMemberController extends Controller
         private readonly TripService $trips,
         private readonly TokenService $tokens,
         private readonly AccountService $accounts,
+        private readonly TripRouteService $routes,
     ) {}
+
+    /**
+     * Your own way to where the group is going.
+     *
+     * The trip's plan is a loop from whoever made it. Handing that geometry to somebody standing
+     * across town would draw them a path they are not on, from a place they are not at.
+     */
+    public function route(MemberRouteRequest $request): JsonResponse
+    {
+        /** @var Trip $trip */
+        $trip = $request->attributes->get('trip');
+
+        $index = $request->input('stopIndex');
+
+        return response()->json($this->routes->toNextStop(
+            $trip,
+            new Coordinates((float) $request->input('origin.lat'), (float) $request->input('origin.lng')),
+            (string) $request->input('mode'),
+            CarbonImmutable::parse((string) $request->input('localTime')),
+            $index === null ? null : (int) $index,
+        ));
+    }
 
     /**
      * Open the link, give a name, and you are in the list. No account needed, and nothing is

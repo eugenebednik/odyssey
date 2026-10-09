@@ -40,6 +40,17 @@ function shareWithTrip(): void {
 }
 
 const QUICK = ['I want to bike today', 'Show me museums', "I'm here and hungry", 'Just exploring']
+
+/** Whose trip this is, for a member. Falls back to the trip's name when the host has no name. */
+const hostName = computed(() =>
+  trips.trip?.members.find((m) => m.isHost)?.displayName ?? trips.trip?.name ?? 'the host',
+)
+
+/** A member changing walk/drive is asking for their route again, in the other mode. */
+function changeMode(mode: 'walk' | 'drive'): void {
+  planner.setTravelMode(mode)
+  void trips.routeToStop(trips.route?.stop.index)
+}
 </script>
 
 <template>
@@ -59,6 +70,17 @@ const QUICK = ['I want to bike today', 'Show me museums', "I'm here and hungry",
       <TimeSetter :local-time="planner.localTime" :overridden="planner.timeOverridden" :format="planner.timeFormat" style="margin-left: auto" @set="planner.setTime" @now="planner.useNow" @format="planner.setTimeFormat" />
     </header>
 
+    <!-- On somebody else's trip the planner is not yours to use. What replaces it is the
+         question a member actually has: where am I supposed to be, and how do I get there. -->
+    <MemberTripView
+      v-if="trips.isMember"
+      :host-name="hostName" :trip-name="trips.trip?.sharedPlan?.title ?? trips.trip?.name ?? ''"
+      :stops="trips.sharedStops" :route="trips.route" :routing="trips.routing"
+      :mode="planner.travelMode" :unit="planner.radius.unit"
+      @go-to="trips.routeToStop" @change-mode="changeMode"
+    />
+
+    <template v-else>
     <div style="padding: 4px 22px 14px">
       <form style="position: relative" @submit.prevent="planner.submitPrompt()">
         <input
@@ -111,6 +133,8 @@ const QUICK = ['I want to bike today', 'Show me museums', "I'm here and hungry",
         <PlanButton v-if="planner.venues.length" :count="planner.pickedCount" :ready="planner.canPlan" style="flex: 1" @plan="planner.planDay()" />
         <button type="button" class="btn btn-secondary" @click="planner.reset()">New request</button>
       </div>
+    </template>
+
     </template>
 
     <div class="ody-hair" style="opacity: 0.35; margin-top: auto" />

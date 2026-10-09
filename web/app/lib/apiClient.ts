@@ -4,6 +4,7 @@ import type {
   ContextResponse,
   Coordinates,
   LocationSearchResponse,
+  MemberRoute,
   PlanPdfRequest,
   PlanRequest,
   PlanResponse,
@@ -275,6 +276,19 @@ export class ApiClient {
   /** Puts the day plan on the trip, where everyone in it sees the same one. */
   sharePlan(code: string, pass: string, title: string, plan: SavedPlanPayload): Promise<{ trip: Trip }> {
     return this.withPass(`/v1/trips/${encodeURIComponent(code)}/plan`, { title, plan }, pass, 'PUT')
+  }
+
+  /**
+   * Your own way to where the group is going. The server picks the stop from the plan's
+   * timetable unless one is named, so three clients cannot disagree about where the group is.
+   */
+  memberRoute(code: string, pass: string, body: {
+    origin: { lat: number, lng: number }
+    mode: 'walk' | 'drive'
+    localTime: string
+    stopIndex?: number
+  }): Promise<MemberRoute> {
+    return this.withPass(`/v1/trips/${encodeURIComponent(code)}/me/route`, body, pass, 'POST')
   }
 
   unsharePlan(code: string, pass: string): Promise<{ trip: Trip }> {
