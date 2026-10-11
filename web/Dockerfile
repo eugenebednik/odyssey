@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ---- deps: full install (dev deps are needed to build and to test) ----------------------
-FROM node:24-alpine AS deps
+FROM node:25-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 # postinstall runs `nuxt prepare`, which needs the sources — run it in the next stage instead.
@@ -22,7 +22,7 @@ FROM source AS build
 RUN npm run build
 
 # ---- runtime (default target): self-contained Nitro server, no node_modules, non-root ---
-FROM node:24-alpine AS runtime
+FROM node:25-alpine AS runtime
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000
 WORKDIR /app
 COPY --from=build --chown=node:node /app/.output ./.output
