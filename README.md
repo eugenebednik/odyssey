@@ -40,7 +40,7 @@ the time you choose, on a live Google Map.
 
 | Path | What |
 |---|---|
-| `api/` | Laravel 13 API (PHP 8.4, Pest). Stateless; providers behind interfaces with mocks. |
+| `api/` | Laravel 13 API (PHP 8.5, Pest). Stateless; providers behind interfaces with mocks. |
 | `web/` | Nuxt 4 single-page app (Vue 3, TypeScript, Vitest). Desktop + mobile web. |
 | `ios/` | SwiftUI iPhone app + `OdysseyKit` Swift package (logic and tests). |
 | `docs/api-contract.md` | The API contract all three implement. **Change it first.** |
