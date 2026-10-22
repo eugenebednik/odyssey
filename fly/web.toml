@@ -1,5 +1,6 @@
 # Odyssey web app on Fly.io — the Nuxt runtime image (default target of web/Dockerfile).
-# Deploy:  flyctl deploy -c fly/web.toml
+# Deploy (from the repository root):  flyctl deploy ./web -c "$PWD/fly/web.toml"
+# The config path must be absolute: flyctl resolves a relative -c inside the build directory (./web).
 #
 # NUXT_PUBLIC_* are read at container start, so the API URL and the browser Maps key are
 # set with `flyctl secrets set` and picked up on the next boot — nothing is baked into the
@@ -10,7 +11,7 @@ app = 'odyssey-web'
 primary_region = 'yyz'
 
 [build]
-  # Deployed with `flyctl deploy ./web -c fly/web.toml`.
+  # Deployed with `flyctl deploy ./web -c "$PWD/fly/web.toml"`.
   dockerfile = '../web/Dockerfile'
 
 [env]

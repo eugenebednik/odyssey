@@ -1,12 +1,13 @@
 # Odyssey API on Fly.io — nginx + php-fpm in one machine (the `fly` target of api/Dockerfile).
-# Deploy:  flyctl deploy -c fly/api.toml
+# Deploy (from the repository root):  flyctl deploy ./api -c "$PWD/fly/api.toml"
+# The config path must be absolute: flyctl resolves a relative -c inside the build directory (./api).
 # Secrets are set with `flyctl secrets set` and never live in this file; see docs/deploy-fly.md.
 
 app = 'odyssey-planner-api'
 primary_region = 'yyz'
 
 [build]
-  # Deployed with `flyctl deploy ./api -c fly/api.toml`: the build context is the api/
+  # Deployed with `flyctl deploy ./api -c "$PWD/fly/api.toml"`: the build context is the api/
   # directory, so this path — and every COPY in the Dockerfile — is relative to it.
   # Path is relative to this config file; the build context is the working directory
   # passed to flyctl, so every COPY inside the Dockerfile resolves against api/.
