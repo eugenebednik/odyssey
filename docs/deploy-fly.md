@@ -87,14 +87,14 @@ Sign-in needs its own configuration: see `docs/sign-in-setup.md`.
 ## 4. Deploy
 
 ```sh
-flyctl deploy ./api -c fly/api.toml
+flyctl deploy ./api -c "$PWD/fly/api.toml"
 curl https://odyssey-planner-api.fly.dev/healthz          # {"status":"ok"}
 
 flyctl secrets set -a odyssey-web \
   NUXT_PUBLIC_API_BASE='https://odyssey-planner-api.fly.dev' \
   NUXT_PUBLIC_GOOGLE_MAPS_KEY='<browser key>'
 
-flyctl deploy ./web -c fly/web.toml
+flyctl deploy ./web -c "$PWD/fly/web.toml"
 ```
 
 ## 5. Re-restrict the Google browser key
