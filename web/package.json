@@ -18,7 +18,7 @@
   "dependencies": {
     "@googlemaps/js-api-loader": "^2.1.1",
     "@pinia/nuxt": "^1.0.2",
-    "nuxt": "^4.5.2",
+    "nuxt": "^4.6.2",
     "pinia": "^4.0.3",
     "vue": "^3.5.43",
     "vue-router": "^5.3.1"
