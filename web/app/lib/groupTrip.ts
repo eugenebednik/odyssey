@@ -56,6 +56,26 @@ export const REFRESH_INTERVAL_MS = 5_000
 export const FIRST_FIX_DEADLINE_MS = 20_000
 
 /**
+ * What a browser says when it has no position to give, by the number it gives each answer
+ * (`GeolocationPositionError.code`). Only the first is final.
+ */
+const POSITION_DENIED = 1
+const POSITION_UNAVAILABLE = 2
+const POSITION_TIMED_OUT = 3
+
+function positionErrorCode(err: unknown): number | null {
+  if (typeof err !== 'object' || err === null) return null
+  const code = (err as { code?: unknown }).code
+
+  return typeof code === 'number' ? code : null
+}
+
+// Each says what happened and what to do about it. None of them is a fault in Odyssey.
+const LOCATION_NOT_ALLOWED = 'Odyssey is not allowed to use this device’s location, so nothing was shared. Allow location for this site in the browser’s settings, then try again.'
+const LOCATION_NOT_SUPPORTED = 'This browser cannot give Odyssey a position, so nothing was shared.'
+const NO_POSITION_IN_TIME = 'Could not get a position from this device, so nothing was shared. Check that location is switched on for this browser in the device’s settings, then try again.'
+
+/**
  * The stops as a trip stores them: order, names and where they are, which is all a group needs
  * from someone else's plan.
  *
@@ -476,7 +496,25 @@ export function createGroupTrip(deps: TripDeps) {
         if (awaitingFix.value) void flush()
       },
       (err) => {
-        fail(err)
+        const code = positionErrorCode(err)
+
+        // "Not within my time limit" is an answer, not the end of the watch: the browser keeps
+        // it running and reports as soon as the device has something. Giving up on a first
+        // fix is the deadline's job below, in words that say what happened. Once there is a
+        // fix, a device with nothing new to say has not moved.
+        if (code === POSITION_TIMED_OUT) return
+
+        // "Cannot tell right now": a tunnel, a lift, a phone between masts. The watch carries
+        // on, but the last fix is no longer one to keep sending as though it were current.
+        if (code === POSITION_UNAVAILABLE) {
+          latest = null
+          return
+        }
+
+        // A refusal, or a browser with no way to ask. Nothing more will come, so say which.
+        // Neither is a fault in Odyssey, and "something went wrong, reload" would send the
+        // person round the same loop.
+        error.value = code === POSITION_DENIED ? LOCATION_NOT_ALLOWED : LOCATION_NOT_SUPPORTED
         void stopSharing()
       },
     )
@@ -490,7 +528,7 @@ export function createGroupTrip(deps: TripDeps) {
     fixDeadline = deps.setTimeout(() => {
       if (!awaitingFix.value) return
       stopWatching()
-      error.value = 'Could not get a position from this device, so nothing was shared.'
+      error.value = NO_POSITION_IN_TIME
     }, FIRST_FIX_DEADLINE_MS)
   }
 

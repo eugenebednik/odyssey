@@ -13,6 +13,14 @@ export function getDevicePosition(): Promise<Coordinates> {
       reject(new Error('Geolocation unavailable'))
       return
     }
+    // A watch that is running already knows. Asking the browser again gets no answer until it
+    // has a new position (see `deviceWatch`): with a watch running whose last report was 64 s
+    // old, this same request timed out in Chrome.
+    const known = deviceWatch?.latest
+    if (known) {
+      resolve({ lat: known.lat, lng: known.lng })
+      return
+    }
     // The API's own `timeout` does not run while the browser's permission prompt is open, so an
     // ignored prompt would leave the app "locating" forever. This deadline covers that too.
     const deadline = setTimeout(() => reject(new Error('Geolocation timed out')), DEVICE_FIX_DEADLINE_MS)
@@ -81,15 +89,45 @@ export function saveFile(blob: Blob, filename: string): void {
 
 const TRIP_PASS_PREFIX = 'odyssey.trip.'
 
+type DeviceFix = { lat: number, lng: number, accuracyM?: number }
+type DeviceWatch = {
+  id: number
+  listeners: Set<{ onFix: (fix: DeviceFix) => void, onError: (err: unknown) => void }>
+  /** What the watch last reported. Null before a first fix, and once the device has lost it. */
+  latest: DeviceFix | null
+}
+
+/** GeolocationPositionError.code, by number: the class itself does not exist outside a browser. */
+const PERMISSION_DENIED = 1
+const POSITION_UNAVAILABLE = 2
+
 /**
- * A continuous fix, for sharing your position inside a group trip. Returns the stopper.
+ * The one watch this page holds, whoever is listening: the planner moving the "You" pin, a
+ * group trip sharing a position, or both.
+ *
+ * One, because a browser reports a position to a page once. It reports when it has a new one,
+ * to every watch on the page together, and a watch started after that hears nothing until the
+ * next. On a laptop on a desk the next can be a long way off. The trip's own watch, started
+ * while the planner's was running, waited out its 15 seconds and failed, on a device that knew
+ * where it was (measured in Chrome 158 on macOS: the first watch had a fix in 5 ms, and a
+ * second one started 1.5 s later got "Timeout expired" and no fix in 22 s).
+ */
+let deviceWatch: DeviceWatch | null = null
+
+/**
+ * A continuous fix: for the "You" pin, and for sharing a position inside a group trip. Returns
+ * the stopper.
+ *
+ * Every caller listens to the same watch (see `deviceWatch`). One that joins a watch already
+ * running is told at once what it last reported. That is not a stale position: the watch has
+ * been running since, and would have said if the device had moved.
  *
  * `enableHighAccuracy` is on because the point is telling a group which end of the street you
  * are on, and `maximumAge: 0` because a cached fix from ten minutes ago is exactly the stale
  * pin the trip view is designed not to show.
  */
 export function watchDevicePosition(
-  onFix: (fix: { lat: number, lng: number, accuracyM?: number }) => void,
+  onFix: (fix: DeviceFix) => void,
   onError: (err: unknown) => void,
 ): () => void {
   if (typeof navigator === 'undefined' || !navigator.geolocation) {
@@ -97,17 +135,58 @@ export function watchDevicePosition(
     return () => {}
   }
 
-  const id = navigator.geolocation.watchPosition(
-    (pos) => onFix({
-      lat: pos.coords.latitude,
-      lng: pos.coords.longitude,
-      accuracyM: Number.isFinite(pos.coords.accuracy) ? Math.round(pos.coords.accuracy) : undefined,
-    }),
-    onError,
+  const listener = { onFix, onError }
+  const watch = deviceWatch ?? startDeviceWatch(navigator.geolocation)
+  const known = watch.latest
+  watch.listeners.add(listener)
+
+  // On the next turn, as a browser would: the caller does not hold its stopper yet.
+  if (known) {
+    queueMicrotask(() => {
+      if (watch.listeners.has(listener)) onFix(known)
+    })
+  }
+
+  return () => {
+    watch.listeners.delete(listener)
+    if (watch.listeners.size === 0) endDeviceWatch(watch)
+  }
+}
+
+function startDeviceWatch(geolocation: Geolocation): DeviceWatch {
+  const watch: DeviceWatch = { id: 0, listeners: new Set(), latest: null }
+  deviceWatch = watch
+
+  watch.id = geolocation.watchPosition(
+    (pos) => {
+      const fix: DeviceFix = {
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+        accuracyM: Number.isFinite(pos.coords.accuracy) ? Math.round(pos.coords.accuracy) : undefined,
+      }
+      watch.latest = fix
+      for (const listener of [...watch.listeners]) listener.onFix(fix)
+    },
+    (err) => {
+      const code = (err as { code?: unknown } | null)?.code
+      // The device no longer knows where it is, so its last answer is not one to hand to
+      // whoever joins next. The watch itself carries on.
+      if (code === POSITION_UNAVAILABLE) watch.latest = null
+      for (const listener of [...watch.listeners]) listener.onError(err)
+      // A refusal ends the watch in the browser, so it ends here too: the next caller starts
+      // a new one and gets its own answer, not silence from a dead one.
+      if (code === PERMISSION_DENIED) endDeviceWatch(watch)
+    },
     { enableHighAccuracy: true, maximumAge: 0, timeout: 15_000 },
   )
 
-  return () => navigator.geolocation.clearWatch(id)
+  return watch
+}
+
+function endDeviceWatch(watch: DeviceWatch): void {
+  if (deviceWatch !== watch) return
+  deviceWatch = null
+  navigator.geolocation.clearWatch(watch.id)
 }
 
 /**
