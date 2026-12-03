@@ -8,7 +8,7 @@ and both suspend when idle, so a test deployment costs close to nothing.
 | App | Hostname | Image |
 |---|---|---|
 | `odyssey-planner-api` | `https://odyssey-planner-api.fly.dev` | `api/Dockerfile`, target `fly` |
-| `odyssey-web` | `https://odyssey-web.fly.dev` | `web/Dockerfile`, default target |
+| `odyssey-web` | `https://odyssey.eugenebednik.com` (also `https://odyssey-web.fly.dev`) | `web/Dockerfile`, default target |
 
 ## 1. Sign in and create the apps
 
@@ -39,7 +39,7 @@ flyctl secrets set -a odyssey-planner-api \
   APP_KEY="base64:$(openssl rand -base64 32)" \
   ODYSSEY_SESSION_SECRET="$(openssl rand -base64 48)" \
   REDIS_URL='<from step 2>' \
-  CORS_ALLOWED_ORIGINS='https://odyssey-web.fly.dev' \
+  CORS_ALLOWED_ORIGINS='https://odyssey.eugenebednik.com,https://odyssey-web.fly.dev' \
   GOOGLE_MAPS_API_KEY='<server key>' \
   ANTHROPIC_API_KEY='<claude key>'
 ```
@@ -103,6 +103,7 @@ flyctl deploy ./web -c "$PWD/fly/web.toml"
 `http://localhost:3000/*`; in the Cloud console add:
 
 ```
+https://odyssey.eugenebednik.com/*
 https://odyssey-web.fly.dev/*
 ```
 
