@@ -258,15 +258,110 @@ describe('sharing where you are', () => {
     expect(h.stopFix).toHaveBeenCalled()
   })
 
-  it('gives up sharing when the browser refuses a fix', async () => {
+  it('gives up sharing when the browser refuses a fix, and says that is what happened', async () => {
     const h = harness()
     await h.trip.create('Lisbon weekend')
     await h.trip.startSharing()
 
-    h.failFix(new Error('Permission denied'))
+    h.failFix({ code: 1, message: 'User denied Geolocation' })
     await Promise.resolve()
 
     expect(h.trip.sharing.value).toBe(false)
+    expect(h.trip.error.value).toContain('not allowed')
+    expect(h.trip.error.value).not.toContain('unexpected')
+    expect(h.api.stopSharing).toHaveBeenCalledTimes(1)
+  })
+
+  it('says so when the browser has no way to give a position', async () => {
+    const h = harness()
+    await h.trip.create('Lisbon weekend')
+    await h.trip.startSharing()
+
+    h.failFix(new Error('Geolocation unavailable'))
+    await Promise.resolve()
+
+    expect(h.trip.sharing.value).toBe(false)
+    expect(h.trip.error.value).toContain('cannot give Odyssey a position')
+  })
+
+  // What a browser does 15 seconds into a watch with no fix: it reports a timeout and keeps the
+  // watch running. That used to end the attempt as "an unexpected problem".
+  it('keeps waiting when the browser\'s own time limit passes before a first fix', async () => {
+    const h = harness()
+    await h.trip.create('Lisbon weekend')
+    await h.trip.startSharing()
+
+    h.failFix({ code: 3, message: 'Timeout expired' })
+    await Promise.resolve()
+
+    expect(h.trip.sharing.value).toBe(true)
+    expect(h.trip.awaitingFix.value).toBe(true)
+    expect(h.trip.error.value).toBeNull()
+    expect(h.stopFix).not.toHaveBeenCalled()
+    expect(h.api.stopSharing).not.toHaveBeenCalled()
+
+    h.fix({ lat: 38.71, lng: -9.13 })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(h.api.putPosition).toHaveBeenCalledTimes(1)
+    expect(h.trip.awaitingFix.value).toBe(false)
+  })
+
+  it('says what to check, not that Odyssey broke, when no position comes at all', async () => {
+    const h = harness()
+    await h.trip.create('Lisbon weekend')
+    await h.trip.startSharing()
+
+    h.failFix({ code: 3, message: 'Timeout expired' })
+    h.expireFixDeadline()
+
+    expect(h.trip.sharing.value).toBe(false)
+    expect(h.trip.error.value).toContain('Could not get a position')
+    expect(h.trip.error.value).toContain('location is switched on')
+    expect(h.api.putPosition).not.toHaveBeenCalled()
+  })
+
+  it('stays on the map through a browser timeout once it has a position', async () => {
+    const h = harness()
+    await h.trip.create('Lisbon weekend')
+    await h.trip.startSharing()
+    h.fix({ lat: 38.71, lng: -9.13 })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    h.failFix({ code: 3, message: 'Timeout expired' })
+    h.tick()
+    await Promise.resolve()
+
+    expect(h.trip.sharing.value).toBe(true)
+    expect(h.trip.error.value).toBeNull()
+    expect(h.api.putPosition).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops sending a position the device has since lost, until it has one again', async () => {
+    const h = harness()
+    await h.trip.create('Lisbon weekend')
+    await h.trip.startSharing()
+    h.fix({ lat: 38.71, lng: -9.13 })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(h.api.putPosition).toHaveBeenCalledTimes(1)
+
+    h.failFix({ code: 2, message: 'Position unavailable' })
+    h.tick()
+    await Promise.resolve()
+
+    expect(h.trip.sharing.value).toBe(true)
+    expect(h.trip.error.value).toBeNull()
+    expect(h.api.putPosition).toHaveBeenCalledTimes(1)
+
+    h.fix({ lat: 38.72, lng: -9.14 })
+    h.tick()
+    await Promise.resolve()
+
+    expect(h.api.putPosition).toHaveBeenCalledTimes(2)
+    expect(h.api.putPosition).toHaveBeenLastCalledWith('K7M2PQ4T', 'pass-1', { lat: 38.72, lng: -9.14 })
   })
 
   it('sends nothing before a first fix arrives', async () => {
