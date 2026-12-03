@@ -7,7 +7,7 @@ name: odyssey
 
 services:
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     # Pure cache: nothing is persisted to disk, entries expire, LRU when full.
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
     healthcheck:
@@ -18,7 +18,8 @@ services:
     restart: unless-stopped
 
   postgres:
-    image: postgres:17-alpine
+    # The same major version as production (Fly's postgres-flex 18).
+    image: postgres:18-alpine
     # Group trips and accounts live here. Unlike redis this one does persist: losing it would
     # lose people's trips, not just a cache.
     environment:
@@ -26,7 +27,9 @@ services:
       POSTGRES_USER: odyssey
       POSTGRES_PASSWORD: odyssey
     volumes:
-      - postgres-data:/var/lib/postgresql/data
+      # From Postgres 18 the image keeps its data in a per-version folder under this path. The
+      # volume has a new name so a Postgres 17 volume from before stays untouched on disk.
+      - postgres18-data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U odyssey -d odyssey"]
       interval: 5s
@@ -148,4 +151,4 @@ services:
       target: test
 
 volumes:
-  postgres-data:
+  postgres18-data:
