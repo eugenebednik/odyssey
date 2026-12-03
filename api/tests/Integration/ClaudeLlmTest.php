@@ -53,15 +53,18 @@ it('plans with Claude Sonnet using schema-constrained output', function () use (
     $body = json_decode((string) $request->getBody(), true);
 
     expect((string) $request->getUri())->toBe('https://api.anthropic.com/v1/messages')
-        ->and($request->getHeaderLine('x-api-key'))->toBe('sk-ant-test-key')
+        // SDK 1.x sends the key as a bearer token, and speaks API version 2026-10-21.
+        ->and($request->getHeaderLine('authorization'))->toBe('Bearer sk-ant-test-key')
+        ->and($request->hasHeader('x-api-key'))->toBeFalse()
+        ->and($request->getHeaderLine('anthropic-version'))->toBe('2026-10-21')
         ->and($body['model'])->toBe('claude-sonnet-5')
         ->and($body['max_tokens'])->toBe(2048)
         ->and($body['output_config']['effort'])->toBe('medium')
         ->and($body['output_config']['format'])->toBe(['type' => 'json_schema', 'schema' => Prompts::planSchema()])
         ->and($body['system'])->toContain('planning step')
         ->and($body['messages'][0]['content'])->toContain('<traveller_request>restaurants that serve fish</traveller_request>')
-        // no legacy / rejected parameters
-        ->and($body)->not->toHaveKeys(['temperature', 'thinking']);
+        // no legacy / rejected parameters: 2026-10-21 answers 400 to any sampling parameter
+        ->and($body)->not->toHaveKeys(['temperature', 'top_p', 'top_k', 'thinking']);
 });
 
 it('skips thinking blocks and keeps only venues it was offered', function () use ($at) {

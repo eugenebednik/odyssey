@@ -6,7 +6,7 @@ from `../design`, against `../docs/api-contract.md`.
 ## Run
 
 ```sh
-nvm use            # Node 24 (root .nvmrc)
+nvm use            # Node 26 (root .nvmrc)
 npm install
 cp .env.example .env
 npm run dev        # http://localhost:3000 — expects the API on :8080

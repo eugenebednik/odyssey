@@ -40,7 +40,7 @@ package). `docs/api-contract.md` is the source of truth — change it before any
 - API tests: `cd api && ./vendor/bin/pest` · style: `./vendor/bin/pint`
 - The suite runs on in-memory SQLite while production is Postgres, so keep schema and queries
   portable — no Postgres-only SQL, or the tests stop describing production.
-- Web: `cd web && npm test && npm run typecheck` (Node 24, see `.nvmrc`)
+- Web: `cd web && npm test && npm run typecheck` (Node 26, see `.nvmrc`)
 - iOS logic: `./ios/scripts/test.sh` (app target needs full Xcode + `xcodegen`)
 - Whole stack: `docker compose up --build` (mock providers unless keys are in root `.env`)
 - Local PHP prints a harmless `redis.so` startup warning; the app uses predis.
