@@ -90,7 +90,7 @@ clients are not synchronised, so this is a burst nobody sends in practice — bu
 thing to buy out of if the trip sizes grow, by moving to `shared-cpu-2x`.
 
 Push (WebSockets or SSE) would cut the five seconds, and does not fit this shape: a persistent
-connection per member against eight php-fpm workers, on a machine that is meant to scale to
+connection per member against eight Octane workers, on a machine that is meant to scale to
 zero, trades a cheap, stateless API for an expensive one. Halving the traffic is the cheaper
 win if it is ever needed — the position write could return the roster, making the separate
 refresh unnecessary.
@@ -119,7 +119,7 @@ Docker image driven by environment variables, talks to Postgres, and uses no Fly
 
 | Piece | Fly today | AWS |
 |---|---|---|
-| API | machine running nginx + php-fpm | **ECS Fargate** behind an ALB, or **App Runner** for less to operate |
+| API | machine running Laravel Octane on FrankenPHP | **ECS Fargate** behind an ALB, or **App Runner** for less to operate |
 | Database | postgres-flex, 1 node | **RDS Postgres**, multi-AZ, PITR |
 | Cache | file (scale-to-zero made Redis pointless) | **ElastiCache** — the code already reads `REDIS_URL` |
 | Web | Nitro server on a machine | same image on Fargate, or prerender and serve from **S3 + CloudFront** |

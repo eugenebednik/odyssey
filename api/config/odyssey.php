@@ -97,6 +97,19 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Kept connections
+    |--------------------------------------------------------------------------
+    | Under Octane a worker keeps its database connection and its HTTPS connections to
+    | Google and the model provider from one request to the next. A worker that has been
+    | idle for longer than this many seconds closes them before its next request: the Fly
+    | machine is suspended when nobody calls it, and a connection does not survive that.
+    */
+    'connections' => [
+        'max_idle_seconds' => (float) env('ODYSSEY_CONNECTION_MAX_IDLE', 30),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Providers
     |--------------------------------------------------------------------------
     | auto = live when the relevant key is present, otherwise mock.

@@ -33,14 +33,14 @@ the time you choose, on a live Google Map.
 └─────┬──────┘   └─────┬──────┘   ┌───▶│ Google Places · Geocoding    │
       └───────┬────────┘          │    │ Google Routes · Weather      │
               ▼                   │    └──────────────────────────────┘
-      ┌──────────────┐    ┌───────┴───────┐    ┌───────┐
-      │ Nginx :8080  │───▶│ Laravel (FPM) │───▶│ Redis │  15-min response cache
-      └──────────────┘    └───────────────┘    └───────┘  + rate limiting
+      ┌───────────────────────────┴───────┐    ┌───────┐
+      │ Laravel Octane (FrankenPHP) :8080 │───▶│ Redis │  15-min response cache
+      └───────────────────────────────────┘    └───────┘  + rate limiting
 ```
 
 | Path | What |
 |---|---|
-| `api/` | Laravel 13 API (PHP 8.6, Pest). Stateless; providers behind interfaces with mocks. |
+| `api/` | Laravel 13 API (PHP 8.6, Octane on FrankenPHP, Pest). Stateless; providers behind interfaces with mocks. |
 | `web/` | Nuxt 4 single-page app (Vue 3, TypeScript, Vitest). Desktop + mobile web. |
 | `ios/` | SwiftUI iPhone app + `OdysseyKit` Swift package (logic and tests). |
 | `docs/api-contract.md` | The API contract all three implement. **Change it first.** |
@@ -104,10 +104,51 @@ Everything is an environment variable; the full annotated list is in `api/.env.e
 | `ODYSSEY_RATE_LIMIT_GLOBAL` / `_SEARCH` / `_SESSION` | `120` / `12` / `10` | per IP per minute |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:3000` | browser origins allowed to call the API |
 | `TRUSTED_PROXIES` | *(none)* | proxy CIDRs whose `X-Forwarded-For` is trusted |
+| `OCTANE_WORKERS` | `8` | requests the API can have in flight; each worker holds the booted application |
+| `ODYSSEY_CONNECTION_MAX_IDLE` | `30` | seconds without a request after which a worker closes its kept connections |
 
 Cached searches never go stale on "open now": opening status and distance are recomputed on
 every request; only the expensive LLM + Places work is cached. For a hosted Redis (e.g.
 ElastiCache) set `REDIS_HOST`, or `REDIS_URL=tls://…:6379` with in-transit encryption.
+
+## Performance
+
+The API runs on [Laravel Octane](https://laravel.com/docs/octane) with
+[FrankenPHP](https://frankenphp.dev) in worker mode. One process answers HTTP itself and keeps
+the application booted in 8 workers, where Nginx and php-fpm used to load the framework again
+for every request.
+
+- **The application stays loaded.** CPU time one request costs, measured on PHP 8.5 on the
+  image under the limits of its Fly machine (1 shared CPU, 512 MB, mock providers, 8 requests
+  at once):
+
+  | Request | php-fpm | Octane |
+  |---|---|---|
+  | `GET /healthz` | 2.1 ms | 0.9 ms |
+  | `GET /v1/legal` | 6.3 ms | 1.3 ms |
+  | `POST /v1/session` | 2.6 ms | 1.4 ms |
+  | `POST /v1/context` | 2.7 ms | 1.4 ms |
+  | `POST /v1/venues/search` | 3.1 ms | 2.6 ms |
+
+- **Connections are kept.** A worker keeps its Postgres connection and its HTTPS connections
+  to Google and to the model provider from one request to the next. Laravel's HTTP client on
+  its own opens a new connection, with a new TLS handshake, for every call, so every outbound
+  call goes through one kept handler instead (`api/app/Integrations/Http`). Counted by a test
+  server standing in for the model provider: 10 searches made 20 calls on 2 connections, where
+  the php-fpm image opened 20; 24 more searches, 8 at a time, made 48 calls on 6 more
+  connections, where it opened 48.
+- **Idle connections are closed, not trusted.** The Fly machine is suspended when nobody calls
+  it, and a connection that sat through a suspension is dead at the other end. A worker that
+  has had no request for 30 seconds (`ODYSSEY_CONNECTION_MAX_IDLE`) closes its connections
+  before it handles the next one. Health checks do not count as requests.
+- **Work is not repeated.** Identical searches are answered from the cache for 15 minutes.
+  Google's access token is cached for as long as it is valid, and the sign-in providers'
+  signing keys for 24 hours.
+- **Answers are compressed** with zstd, Brotli or gzip, whichever the client takes.
+
+What this costs is memory: on PHP 8.6 the 8 workers hold 175 to 195 MB where Nginx and the
+php-fpm pool held 55 to 75 MB. What it does not change is the number of calls to Google and to the model: keeping a
+connection saves the handshake around a call, and only the cache saves the call itself.
 
 ## Tests
 
@@ -122,7 +163,7 @@ Without Docker: `cd api && composer install && cp .env.example .env && php artis
 
 ## Security model
 
-- HTTPS terminates in front of Nginx; HSTS is sent on secure requests.
+- HTTPS terminates in front of the API; HSTS is sent on secure requests.
 - Every `/v1` endpoint except `POST /v1/session` needs a short-lived signed token (HS256 JWT,
   1 h). Tokens are anonymous and never stored.
 - Strict input validation, 16 KB body limit, JSON only, per-IP rate limits, CORS allow-list,
@@ -136,6 +177,6 @@ Without Docker: `cd api && composer install && cp .env.example .env && php artis
 
 Pull requests run the full CI (API, web, iOS, Docker boot). Merging to `main` re-runs CI, bumps
 the version from Conventional Commit prefixes (`fix:` patch · `feat:` minor · `feat!:` major),
-tags it, creates a GitHub release and publishes `api`, `nginx` and `web` images to GHCR. The
+tags it, creates a GitHub release and publishes `api` and `web` images to GHCR. The
 deploy job is wired but dormant until hosting exists — set the repository variable
 `DEPLOY_ENABLED=true` and fill in the roll-out step in `.github/workflows/deploy.yml`.
