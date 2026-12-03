@@ -10,7 +10,7 @@ const planner = usePlannerStore()
 
 onMounted(() => planner.openAbout('privacy'))
 
-const url = 'https://odyssey-web.fly.dev/privacy'
+const url = 'https://odyssey.eugenebednik.com/privacy'
 
 useHead({
   title: 'Odyssey | Privacy policy',

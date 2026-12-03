@@ -10,7 +10,7 @@ const planner = usePlannerStore()
 
 onMounted(() => planner.openAbout('legal'))
 
-const url = 'https://odyssey-web.fly.dev/legal'
+const url = 'https://odyssey.eugenebednik.com/legal'
 
 useHead({
   title: 'Odyssey | Legal',

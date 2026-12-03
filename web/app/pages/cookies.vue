@@ -10,7 +10,7 @@ const planner = usePlannerStore()
 
 onMounted(() => planner.openAbout('cookies'))
 
-const url = 'https://odyssey-web.fly.dev/cookies'
+const url = 'https://odyssey.eugenebednik.com/cookies'
 
 useHead({
   title: 'Odyssey | Cookies and storage',
