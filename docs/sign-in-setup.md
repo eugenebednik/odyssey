@@ -62,7 +62,10 @@ Same Cloud project as the Maps keys.
 
 1. <https://console.cloud.google.com/apis/credentials>
 2. **Create credentials → OAuth client ID → Web application**
-   - Authorised JavaScript origins: `https://odyssey-web.fly.dev` and `http://localhost:3000`
+   - Authorised JavaScript origins: `https://odyssey.eugenebednik.com`, `https://odyssey-web.fly.dev` and
+     `http://localhost:3000`
+   - Authorised redirect URIs: the same three origins followed by `/auth/google` (the sign-in
+     window returns there; see `web/app/components/GoogleSignInButton.vue`)
 3. **Create credentials → OAuth client ID → iOS**
    - Bundle ID: `com.eugenebednik.odyssey`
 4. Configure the OAuth consent screen if prompted. Scopes: `openid`, `email`, `profile` — no

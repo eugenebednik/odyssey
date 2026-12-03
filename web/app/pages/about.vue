@@ -10,7 +10,7 @@ const planner = usePlannerStore()
 
 onMounted(() => planner.openAbout('about'))
 
-const url = 'https://odyssey-web.fly.dev/about'
+const url = 'https://odyssey.eugenebednik.com/about'
 
 useHead({
   title: 'Odyssey | About',

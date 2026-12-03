@@ -3,4 +3,4 @@ User-agent: *
 Disallow: /t/
 Allow: /
 
-Sitemap: https://odyssey-web.fly.dev/sitemap.xml
+Sitemap: https://odyssey.eugenebednik.com/sitemap.xml
