@@ -9,7 +9,7 @@ const KEYWORDS = [
   'what is open near me', 'opening hours', 'things to do nearby', 'walking and driving times',
 ].join(', ')
 
-const SITE_URL = (process.env.NUXT_PUBLIC_SITE_URL || 'https://odyssey-web.fly.dev').replace(/\/$/, '')
+const SITE_URL = (process.env.NUXT_PUBLIC_SITE_URL || 'https://odyssey.eugenebednik.com').replace(/\/$/, '')
 const DESCRIPTION =
   'Odyssey finds what is open around you right now and plans the most efficient route between the '
   + 'places you pick — a single loop out and back, ordered to cut travel time and reach each stop '
