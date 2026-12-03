@@ -1,11 +1,49 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DEVICE_FIX_DEADLINE_MS, getDevicePosition, plannerPrefs } from '~/lib/browserDeps'
+import { DEVICE_FIX_DEADLINE_MS, getDevicePosition, plannerPrefs, watchDevicePosition } from '~/lib/browserDeps'
 
 function stubGeolocation(impl: Geolocation['getCurrentPosition'] | null) {
   vi.stubGlobal('navigator', impl ? { geolocation: { getCurrentPosition: impl } } : {})
 }
 
+/**
+ * A browser's side of a watch: it reports to whoever called `watchPosition`, when the test says
+ * so. Like a real one, it tells a watch nothing it was not asked to.
+ */
+function stubWatching() {
+  const watches = new Map<number, { ok: PositionCallback, fail: PositionErrorCallback | null | undefined }>()
+  let nextId = 1
+  const watchPosition = vi.fn((ok: PositionCallback, fail?: PositionErrorCallback | null) => {
+    watches.set(nextId, { ok, fail })
+    return nextId++
+  })
+  const clearWatch = vi.fn((id: number) => void watches.delete(id))
+  const getCurrentPosition = vi.fn()
+  vi.stubGlobal('navigator', { geolocation: { watchPosition, clearWatch, getCurrentPosition } })
+
+  return {
+    watchPosition,
+    clearWatch,
+    getCurrentPosition,
+    running: () => watches.size,
+    report: (lat: number, lng: number) => watches.forEach((w) => w.ok({ coords: { latitude: lat, longitude: lng, accuracy: 40.4 } } as GeolocationPosition)),
+    refuse: (code: number, message: string) => watches.forEach((w) => w.fail?.({ code, message } as GeolocationPositionError)),
+  }
+}
+
+/** Everything a test started listening with, so that no watch outlives the test that made it. */
+const stoppers: (() => void)[] = []
+
+function listen() {
+  const onFix = vi.fn()
+  const onError = vi.fn()
+  const stop = watchDevicePosition(onFix, onError)
+  stoppers.push(stop)
+
+  return { onFix, onError, stop }
+}
+
 afterEach(() => {
+  stoppers.splice(0).forEach((stop) => stop())
   vi.unstubAllGlobals()
   vi.useRealTimers()
   localStorage.clear()
@@ -31,6 +69,153 @@ describe('getDevicePosition', () => {
     const outcome = expect(pending).rejects.toThrow('timed out')
     await vi.advanceTimersByTimeAsync(DEVICE_FIX_DEADLINE_MS)
     await outcome
+  })
+})
+
+describe('watchDevicePosition', () => {
+  it('reports each fix, with the accuracy in whole metres', () => {
+    const browser = stubWatching()
+    const you = listen()
+
+    browser.report(38.7, -9.1)
+
+    expect(you.onFix).toHaveBeenCalledWith({ lat: 38.7, lng: -9.1, accuracyM: 40 })
+  })
+
+  it('holds one watch, however many are listening', () => {
+    const browser = stubWatching()
+    const pin = listen()
+    const trip = listen()
+
+    browser.report(38.7, -9.1)
+
+    expect(browser.watchPosition).toHaveBeenCalledTimes(1)
+    expect(pin.onFix).toHaveBeenCalledTimes(1)
+    expect(trip.onFix).toHaveBeenCalledTimes(1)
+  })
+
+  // The failure this exists for: a browser reports a position once, so a second watch on a
+  // device that is not moving heard nothing and timed out.
+  it('tells a late listener at once what the running watch last reported', async () => {
+    const browser = stubWatching()
+    listen()
+    browser.report(38.7, -9.1)
+
+    const trip = listen()
+    expect(trip.onFix).not.toHaveBeenCalled()
+    await Promise.resolve()
+
+    expect(trip.onFix).toHaveBeenCalledWith({ lat: 38.7, lng: -9.1, accuracyM: 40 })
+    expect(browser.watchPosition).toHaveBeenCalledTimes(1)
+  })
+
+  it('tells a late listener nothing if it has already stopped', async () => {
+    const browser = stubWatching()
+    listen()
+    browser.report(38.7, -9.1)
+
+    const trip = listen()
+    trip.stop()
+    await Promise.resolve()
+
+    expect(trip.onFix).not.toHaveBeenCalled()
+  })
+
+  it('keeps the watch while anyone is listening, and ends it with the last', () => {
+    const browser = stubWatching()
+    const pin = listen()
+    const trip = listen()
+
+    pin.stop()
+    pin.stop()
+    expect(browser.clearWatch).not.toHaveBeenCalled()
+    browser.report(38.7, -9.1)
+    expect(pin.onFix).not.toHaveBeenCalled()
+    expect(trip.onFix).toHaveBeenCalledTimes(1)
+
+    trip.stop()
+    expect(browser.clearWatch).toHaveBeenCalledTimes(1)
+    expect(browser.running()).toBe(0)
+  })
+
+  it('starts afresh after the last listener has gone, with nothing remembered', async () => {
+    const browser = stubWatching()
+    const before = listen()
+    browser.report(38.7, -9.1)
+    before.stop()
+
+    const after = listen()
+    await Promise.resolve()
+
+    expect(browser.watchPosition).toHaveBeenCalledTimes(2)
+    expect(after.onFix).not.toHaveBeenCalled()
+  })
+
+  it('passes the browser\'s timeout to everyone and keeps the watch', () => {
+    const browser = stubWatching()
+    const pin = listen()
+    const trip = listen()
+
+    browser.refuse(3, 'Timeout expired')
+
+    expect(pin.onError).toHaveBeenCalledWith({ code: 3, message: 'Timeout expired' })
+    expect(trip.onError).toHaveBeenCalledWith({ code: 3, message: 'Timeout expired' })
+    expect(browser.clearWatch).not.toHaveBeenCalled()
+  })
+
+  it('does not hand a newcomer a position the device has since lost', async () => {
+    const browser = stubWatching()
+    listen()
+    browser.report(38.7, -9.1)
+    browser.refuse(2, 'Position unavailable')
+
+    const trip = listen()
+    await Promise.resolve()
+    expect(trip.onFix).not.toHaveBeenCalled()
+
+    browser.report(38.8, -9.2)
+    expect(trip.onFix).toHaveBeenCalledWith({ lat: 38.8, lng: -9.2, accuracyM: 40 })
+  })
+
+  it('ends the watch on a refusal, so the next listener gets its own answer', () => {
+    const browser = stubWatching()
+    const pin = listen()
+
+    browser.refuse(1, 'User denied Geolocation')
+
+    expect(pin.onError).toHaveBeenCalledTimes(1)
+    expect(browser.clearWatch).toHaveBeenCalledTimes(1)
+
+    listen()
+    expect(browser.watchPosition).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports that it cannot, where there is no geolocation at all', () => {
+    vi.stubGlobal('navigator', {})
+    const you = listen()
+
+    expect(you.onError).toHaveBeenCalledTimes(1)
+    expect(String(you.onError.mock.calls[0]?.[0])).toContain('unavailable')
+  })
+})
+
+describe('getDevicePosition, while a watch is running', () => {
+  it('answers from the watch instead of asking the browser again', async () => {
+    const browser = stubWatching()
+    listen()
+    browser.report(38.7, -9.1)
+
+    await expect(getDevicePosition()).resolves.toEqual({ lat: 38.7, lng: -9.1 })
+    expect(browser.getCurrentPosition).not.toHaveBeenCalled()
+  })
+
+  it('asks the browser when the watch has nothing yet', async () => {
+    const browser = stubWatching()
+    browser.getCurrentPosition.mockImplementation((ok: PositionCallback) => ok({ coords: { latitude: 41.1, longitude: -8.6 } } as GeolocationPosition))
+    listen()
+
+    await expect(getDevicePosition()).resolves.toEqual({ lat: 41.1, lng: -8.6 })
+    expect(browser.getCurrentPosition).toHaveBeenCalledTimes(1)
   })
 })
 
