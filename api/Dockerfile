@@ -6,14 +6,16 @@
 #   test    — dev dependencies + Pest: `docker compose run --rm api-test`
 
 # ---- PHP base ------------------------------------------------------------------
-FROM php:8.5-fpm-alpine AS base
+FROM php:8.6-fpm-alpine AS base
 # libpq is the Postgres client library; its headers are only needed to build pdo_pgsql, so they
 # are removed again rather than shipped. Without this extension the app has PDO but no way to
 # reach Postgres, and every group-trip request fails at the connection.
+# mbstring is no longer built into the official image from PHP 8.6, and Laravel cannot start
+# without it; oniguruma is the regex library it links against.
 # OPcache is part of PHP itself from 8.5 (no longer a separate extension to install); its php.ini settings still apply.
-RUN apk add --no-cache fcgi libpq \
-    && apk add --no-cache --virtual .build-deps postgresql-dev \
-    && docker-php-ext-install pdo_pgsql \
+RUN apk add --no-cache fcgi libpq oniguruma \
+    && apk add --no-cache --virtual .build-deps postgresql-dev oniguruma-dev \
+    && docker-php-ext-install pdo_pgsql mbstring \
     && apk del .build-deps
 WORKDIR /app
 
