@@ -7,12 +7,12 @@
     "license": "MIT",
     "require": {
         "php": "^8.3",
-        "anthropic-ai/sdk": "^0.50.0",
+        "anthropic-ai/sdk": "^1.17",
         "dompdf/dompdf": "^3.1",
         "firebase/php-jwt": "^7.1",
         "laravel/framework": "^13.17",
         "laravel/tinker": "^3.0",
-        "predis/predis": "*"
+        "predis/predis": "^3.8"
     },
     "require-dev": {
         "fakerphp/faker": "^1.23",
