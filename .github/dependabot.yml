@@ -10,6 +10,11 @@ updates:
     schedule: { interval: weekly }
     groups:
       js: { patterns: ["*"] }
+    ignore:
+      # vue-tsc 3 needs TypeScript below 7 and cannot find the compiler in it. Remove this
+      # when a vue-tsc release accepts TypeScript 7.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: docker
     directories: [/api, /web]
     schedule: { interval: weekly }
