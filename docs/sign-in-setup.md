@@ -37,8 +37,9 @@ including it keeps App Store review clean.
 3. **+** → **Services IDs** → describe it, e.g. `com.eugenebednik.odyssey.web`.
    - Enable **Sign in with Apple** → **Configure**:
      - Primary App ID: the App ID above.
-     - Domains: `odyssey-web.fly.dev`
-     - Return URLs: `https://odyssey-web.fly.dev/` (Apple rejects bare domains here.)
+     - Domains: `odyssey.eugenebednik.com` and `odyssey-web.fly.dev`
+     - Return URLs: `https://odyssey.eugenebednik.com/` and `https://odyssey-web.fly.dev/` (Apple
+       rejects bare domains here.)
 4. In Xcode, add the **Sign in with Apple** capability to the Odyssey target.
 
 ```
@@ -91,7 +92,7 @@ On Fly:
 flyctl secrets set -a odyssey-planner-api \
   APPLE_CLIENT_IDS='com.eugenebednik.odyssey,com.eugenebednik.odyssey.web' \
   GOOGLE_OAUTH_CLIENT_IDS='<web>,<ios>' \
-  ODYSSEY_WEB_URL='https://odyssey-web.fly.dev'
+  ODYSSEY_WEB_URL='https://odyssey.eugenebednik.com'
 ```
 
 `ODYSSEY_WEB_URL` is what a trip's share link points at, so it must be the web app's public

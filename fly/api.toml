@@ -38,8 +38,9 @@ primary_region = 'yyz'
   OCTANE_WORKERS = '8'
   # Where a group trip's share link points. Not a secret — it is in every link we hand out —
   # and getting it wrong produces links that go nowhere, so it lives here in version control
-  # rather than in a secret nobody can read back.
-  ODYSSEY_WEB_URL = 'https://odyssey-web.fly.dev'
+  # rather than in a secret nobody can read back. It is the web app's public address; the
+  # fly.dev address still answers, so links handed out before keep working.
+  ODYSSEY_WEB_URL = 'https://odyssey.eugenebednik.com'
 
 [http_service]
   internal_port = 8080

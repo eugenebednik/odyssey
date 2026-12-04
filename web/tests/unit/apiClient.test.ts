@@ -113,6 +113,92 @@ describe('ApiClient', () => {
   })
 })
 
+describe('which sign-in providers the deployment has', () => {
+  const withProviders = (token = 'tok-1') =>
+    json(201, { token, tokenType: 'Bearer', expiresAt: '2026-09-20T15:20:00Z', signInProviders: ['google'] })
+
+  /** A client whose visit starts signed in: the token of an earlier visit is in the store. */
+  function signedIn(responses: Response[]) {
+    const calls: Call[] = []
+    const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init ?? {} })
+      const next = responses.shift()
+      if (!next) throw new Error('unexpected fetch')
+      return next
+    })
+    let stored: string | null = 'account-token'
+    const client = new ApiClient({
+      baseUrl: 'http://api.test/',
+      fetch: fetchMock as unknown as typeof fetch,
+      now: () => Date.parse('2026-09-20T14:20:00Z'),
+      store: { read: () => stored, write: (token) => { stored = token } },
+    })
+    return { client, calls }
+  }
+
+  const paths = (calls: Call[]) => calls.map((c) => c.url.replace('http://api.test', ''))
+
+  it('learns them from the session of an ordinary visit', async () => {
+    const { client, calls } = setup([withProviders(), json(200, { results: [] })])
+    expect(client.signInProviders).toEqual([])
+
+    await client.searchLocations('Lisbon')
+
+    expect(client.signInProviders).toEqual(['google'])
+    // Already known: asking again costs no request.
+    expect(await client.loadSignInProviders()).toEqual(['google'])
+    expect(paths(calls)).toEqual(['/v1/session', '/v1/locations/search'])
+  })
+
+  // The bug this guards: signed in, every call carries the account token and no session is ever
+  // asked for, so the list stayed empty and signing out said that signing in is not set up.
+  it('a visit that starts signed in never learns them from its own calls', async () => {
+    const { client, calls } = signedIn([json(200, { trips: [] })])
+
+    await client.myTrips()
+
+    expect(paths(calls)).toEqual(['/v1/trips'])
+    expect(auth(calls[0]!)).toBe('Bearer account-token')
+    expect(client.signInProviders).toEqual([])
+  })
+
+  it('asks for them when the visit starts signed in, and stays signed in', async () => {
+    const { client, calls } = signedIn([withProviders('anonymous'), json(200, { trips: [] })])
+
+    expect(await client.loadSignInProviders()).toEqual(['google'])
+    expect(client.signInProviders).toEqual(['google'])
+    expect(client.isSignedIn).toBe(true)
+
+    // The session request carries no token, and later calls still carry the account's.
+    await client.myTrips()
+    expect(paths(calls)).toEqual(['/v1/session', '/v1/trips'])
+    expect(auth(calls[0]!)).toBeUndefined()
+    expect(auth(calls[1]!)).toBe('Bearer account-token')
+  })
+
+  it('asks once, and signing out afterwards reuses that session', async () => {
+    const { client, calls } = signedIn([withProviders('anonymous'), json(200, { results: [] })])
+
+    await Promise.all([client.loadSignInProviders(), client.loadSignInProviders()])
+    await client.loadSignInProviders()
+    client.signOut()
+    await client.searchLocations('Lisbon')
+
+    expect(client.signInProviders).toEqual(['google'])
+    expect(paths(calls)).toEqual(['/v1/session', '/v1/locations/search'])
+    expect(auth(calls[1]!)).toBe('Bearer anonymous')
+  })
+
+  it('a deployment with no sign-in is asked once too', async () => {
+    const { client, calls } = signedIn([session('anonymous')])
+
+    expect(await client.loadSignInProviders()).toEqual([])
+    expect(await client.loadSignInProviders()).toEqual([])
+
+    expect(paths(calls)).toEqual(['/v1/session'])
+  })
+})
+
 describe('plans', () => {
   const pdf = (headers: Record<string, string> = {}) => new Response(new Blob(['%PDF-1.7 fake'], { type: 'application/pdf' }), { status: 200, headers: { 'Content-Type': 'application/pdf', ...headers } })
 

@@ -112,6 +112,8 @@ public actor APIClient: OdysseyAPI {
     /// Empty until the first session — the honest answer, and better than offering a button
     /// that can only fail.
     private var providers: [String] = []
+    /// Whether a session response has been read yet: only that says which providers exist.
+    private var providersKnown = false
 
     public init(
         baseURL: URL = APIClient.defaultBaseURL,
@@ -129,6 +131,15 @@ public actor APIClient: OdysseyAPI {
     public var isSignedIn: Bool { accountToken != nil }
 
     public var signInProviders: [String] { providers }
+
+    /// The same list, asked for when no session response has been read yet. A launch that starts
+    /// signed in sends its account token with every call and never asks for a session, so the list
+    /// would still be empty at the one moment it is needed: right after signing out, when the
+    /// trip screen would then say that signing in is not set up.
+    public func loadSignInProviders() async throws -> [String] {
+        if providersKnown { return providers }
+        return try await freshSession().signInProviders
+    }
 
     // MARK: Accounts
 
@@ -371,9 +382,13 @@ public actor APIClient: OdysseyAPI {
         if let session, session.expiresAt.timeIntervalSince(now()) > Self.expiryLeeway {
             return session.token
         }
-        // Concurrent callers share one in-flight session request.
+        return try await freshSession().token
+    }
+
+    /// Asks for an anonymous session and keeps it. Concurrent callers share one in-flight request.
+    private func freshSession() async throws -> Session {
         if let sessionTask {
-            return try await sessionTask.value.token
+            return try await sessionTask.value
         }
         let task = Task { try await self.requestSession() }
         sessionTask = task
@@ -381,7 +396,8 @@ public actor APIClient: OdysseyAPI {
         let fresh = try await task.value
         session = fresh
         providers = fresh.signInProviders
-        return fresh.token
+        providersKnown = true
+        return fresh
     }
 
     private func requestSession() async throws -> Session {

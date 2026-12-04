@@ -313,7 +313,7 @@ Request: `{ "name": "Lisbon weekend" }`
 Response `201`:
 ```json
 { "trip": { "code": "K7M2PQ4T", "name": "Lisbon weekend",
-            "shareUrl": "https://odyssey-web.fly.dev/t/K7M2PQ4T",
+            "shareUrl": "https://odyssey.eugenebednik.com/t/K7M2PQ4T",
             "expiresAt": "2026-10-25T15:20:00Z", "youAreHost": true,
             "members": [ { "id": "…", "displayName": "Roman", "isHost": true, "isYou": true,
                            "sharing": false, "position": null } ] },
