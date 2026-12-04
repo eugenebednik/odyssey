@@ -16,8 +16,11 @@ final class LegalContent
 {
     public const AUTHORS = ['Roman Javadyan', 'Eugene Bednik'];
 
-    /** Where privacy requests and GDPR rights requests go. */
-    public const CONTACT_EMAIL = 'removed@example.com';
+    /**
+     * Where privacy requests and GDPR rights requests go: the owner's contact form, so that the
+     * policy, the apps and this repository publish no email address.
+     */
+    public const CONTACT_URL = 'https://eugenebednik.com/#contact';
 
     /** @return array<string, mixed> */
     public static function toArray(): array
@@ -30,7 +33,7 @@ final class LegalContent
             'authors' => self::AUTHORS,
             'year' => $year,
             'copyright' => sprintf('© %d %s. All rights reserved.', $year, self::authorList()),
-            'contactEmail' => self::CONTACT_EMAIL,
+            'contactUrl' => self::CONTACT_URL,
             'about' => self::about(),
             'privacy' => self::privacy(),
             'cookies' => self::cookies(),
@@ -105,7 +108,7 @@ final class LegalContent
                 ],
                 [
                     'heading' => 'Your rights',
-                    'body' => 'Under the GDPR and similar laws you may ask for access to, correction of, or erasure of your personal data, and may object to its processing or ask for it to be restricted or ported. You can do the important ones yourself, immediately and without asking us: turn sharing off, leave a trip, delete a saved plan, or delete your account — which erases the account, every trip you host, everyone\'s position inside those trips, and your saved plans, and cannot be undone. For anything else, write to '.self::CONTACT_EMAIL.'. You may also complain to your local data protection authority.',
+                    'body' => 'Under the GDPR and similar laws you may ask for access to, correction of, or erasure of your personal data, and may object to its processing or ask for it to be restricted or ported. You can do the important ones yourself, immediately and without asking us: turn sharing off, leave a trip, delete a saved plan, or delete your account — which erases the account, every trip you host, everyone\'s position inside those trips, and your saved plans, and cannot be undone. For anything else, write to us through the contact form at '.self::CONTACT_URL.'. You may also complain to your local data protection authority.',
                 ],
                 [
                     'heading' => 'Children',
@@ -113,7 +116,7 @@ final class LegalContent
                 ],
                 [
                     'heading' => 'Changes and contact',
-                    'body' => 'If this policy changes, the version here changes with it — it is served live rather than bundled, so what you are reading is current. For any privacy question, or to exercise any of the rights above, write to '.self::CONTACT_EMAIL.'. We will answer within one month, as the GDPR requires.',
+                    'body' => 'If this policy changes, the version here changes with it — it is served live rather than bundled, so what you are reading is current. For any privacy question, or to exercise any of the rights above, write to us through the contact form at '.self::CONTACT_URL.'. We will answer within one month, as the GDPR requires.',
                 ],
             ],
         ];

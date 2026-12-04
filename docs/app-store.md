@@ -102,8 +102,8 @@ group trip stores each member's *current* position only — overwritten, never a
   the iPad sidebar.
 - **Description, keywords, subtitle** — the web app's SEO copy in `web/nuxt.config.ts` is a
   reasonable starting point.
-- **Support URL** — required. A page that exists and can receive mail: the contact address is
-  already `removed@example.com`.
+- **Support URL** — required. A page that exists and can receive messages: the contact form at
+  <https://eugenebednik.com/#contact>, which the privacy policy already names.
 - **Privacy policy URL** — <https://odyssey.eugenebednik.com/privacy>.
 - **Age rating** — a questionnaire. Odyssey has no objectionable content; location sharing
   between consenting people does not change the rating.

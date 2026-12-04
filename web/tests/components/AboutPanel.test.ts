@@ -16,7 +16,7 @@ const CONTENT: LegalContent = {
     items: [{ name: 'odyssey.prefs', kind: 'Local storage · first-party', purpose: 'Your display choices.', retention: 'Until you clear your browser data.' }],
   },
   about: ['Odyssey is a travel companion.', 'Pick a few and it plans the day.'],
-  contactEmail: 'privacy@example.com',
+  contactUrl: 'https://example.com/contact',
   privacy: { summary: ['No accounts.'], sections: [{ heading: 'Your rights', body: 'Nothing identifies you.' }] },
   disclaimer: [
     { heading: 'No warranty', body: 'Provided as is.' },
@@ -163,15 +163,20 @@ describe('footer links', () => {
   })
 })
 
-it('links the contact address so a rights request is one tap away', () => {
+it('links the contact form so a rights request is one tap away', () => {
   const content = {
     ...CONTENT,
-    privacy: { summary: ['x'], sections: [{ heading: 'Your rights', body: `Write to ${CONTENT.contactEmail} about it.` }] },
+    privacy: { summary: ['x'], sections: [{ heading: 'Your rights', body: `Write through ${CONTENT.contactUrl} about it.` }] },
   }
   const w = mount(AboutPanel, { props: { content, section: 'privacy' } })
-  const mail = w.get('.ody-about-mail')
+  const link = w.get('.ody-about-contact')
 
-  expect(mail.attributes('href')).toBe(`mailto:${CONTENT.contactEmail}`)
+  // The form is on another site: it opens in a new tab and is told nothing about this one.
+  expect(link.attributes('href')).toBe(CONTENT.contactUrl)
+  expect(link.attributes('target')).toBe('_blank')
+  expect(link.attributes('rel')).toBe('noopener noreferrer')
   // The heading shares the block, so check the paragraph: the address must read once, intact.
-  expect(w.get('[data-test=privacy-section] p').text()).toBe(`Write to ${CONTENT.contactEmail} about it.`)
+  expect(w.get('[data-test=privacy-section] p').text()).toBe(`Write through ${CONTENT.contactUrl} about it.`)
+  // No mail link is left anywhere in the panel.
+  expect(w.html()).not.toContain('mailto:')
 })

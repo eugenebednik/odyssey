@@ -13,7 +13,7 @@ const CONTENT: LegalContent = {
     items: [{ name: 'odyssey.prefs', kind: 'Local storage · first-party', purpose: 'Display choices.', retention: 'Until cleared.' }],
   },
   about: ['About one.', 'About two.'],
-  contactEmail: 'privacy@example.com',
+  contactUrl: 'https://example.com/contact',
   privacy: { summary: ['No accounts.'], sections: [{ heading: 'Your rights', body: 'Nothing identifies you.' }] },
   disclaimer: [{ heading: 'No warranty', body: 'As is.' }],
   attributions: [{ name: 'Google Maps Platform', detail: 'Maps and places.' }],
@@ -126,6 +126,16 @@ describe('content validation and browser storage', () => {
     expect(isLegalContent({ ...CONTENT, disclaimer: [{ heading: 'x' }] })).toBe(false)
     expect(isLegalContent({ ...CONTENT, attributions: 'none' })).toBe(false)
     expect(isLegalContent({ ...CONTENT, year: '2026' })).toBe(false)
+  })
+
+  it('takes a contact link only when it is a plain https address', () => {
+    // It ends up as a link's href, and the payload may come from storage or the network.
+    expect(isLegalContent({ ...CONTENT, contactUrl: 'https://eugenebednik.com/#contact' })).toBe(true)
+    expect(isLegalContent({ ...CONTENT, contactUrl: 'javascript:alert(1)' })).toBe(false)
+    expect(isLegalContent({ ...CONTENT, contactUrl: 'mailto:someone@example.com' })).toBe(false)
+    expect(isLegalContent({ ...CONTENT, contactUrl: 'http://example.com/contact' })).toBe(false)
+    expect(isLegalContent({ ...CONTENT, contactUrl: 'https://example.com/" onclick="x' })).toBe(false)
+    expect(isLegalContent({ ...CONTENT, contactUrl: undefined })).toBe(false)
   })
 
   it('round-trips through localStorage and survives junk', () => {
