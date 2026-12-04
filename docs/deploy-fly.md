@@ -97,6 +97,27 @@ flyctl secrets set -a odyssey-web \
 flyctl deploy ./web -c "$PWD/fly/web.toml"
 ```
 
+The commands above are for the first deploy, and they build the images on Fly.io. After that
+the pipeline deploys: see the next section.
+
+## 4b. Deploys from GitHub
+
+Every merge to `main` that passes CI is released (a version tag, a GitHub release, the `api` and
+`web` images on GHCR), and `.github/workflows/deploy.yml` then puts those images on the two
+apps: the API first, then the web app. It needs three things in the repository, set once:
+
+```sh
+# one deploy token per app; each can change that app and nothing else in the account
+flyctl tokens create deploy -a odyssey-planner-api | gh secret set FLY_API_TOKEN_API
+flyctl tokens create deploy -a odyssey-web         | gh secret set FLY_API_TOKEN_WEB
+gh variable set DEPLOY_ENABLED --body true          # the switch for deploying by itself
+```
+
+To roll back, or to deploy by hand: Actions, Deploy, Run workflow, and give a released version
+(`1.4.2`, without the `v`). It takes the Fly.io settings from that version's tag, so an older
+version comes back with the settings it shipped with. Secrets set with `flyctl secrets set` are
+not part of a version and stay as they are.
+
 ## 5. Re-restrict the Google browser key
 
 **The map will be blank until you do this.** The browser key is restricted to
