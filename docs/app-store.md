@@ -28,13 +28,13 @@ Expect a day or two for approval.
 The bundle id is already `com.eugenebednik.odyssey`. Open it and enable:
 
 - **Sign in with Apple** — see ⚠ A below; it is not optional for us
-- **Associated Domains** — so `https://odyssey-web.fly.dev/t/CODE` opens the app instead of
+- **Associated Domains** — so `https://odyssey.eugenebednik.com/t/CODE` opens the app instead of
   Safari. Without it the `odyssey://` scheme still works, but a link someone texts will not.
 
 Then finish `docs/sign-in-setup.md` §1 — the Services ID and the App ID capability — and set
 `APPLE_CLIENT_IDS` on Fly.
 
-For Associated Domains you also need to serve, at `https://odyssey-web.fly.dev/.well-known/apple-app-site-association`,
+For Associated Domains you also need to serve, at `https://odyssey.eugenebednik.com/.well-known/apple-app-site-association`,
 a JSON file naming `TEAMID.com.eugenebednik.odyssey` with the `/t/*` path. It must be served as
 `application/json` with no redirect. That is a small change to `web/public` plus the entitlement.
 
@@ -84,7 +84,7 @@ missing it fails automated validation on upload. It must declare:
 ## 5. App privacy answers
 
 App Store Connect asks the same questions again in a form. Answer them consistently with the
-manifest and with `docs/` — the privacy policy at <https://odyssey-web.fly.dev/privacy> is the
+manifest and with `docs/` — the privacy policy at <https://odyssey.eugenebednik.com/privacy> is the
 thing to keep them honest against:
 
 - **Precise location** — collected, linked to the user, App Functionality. Not used for tracking.
@@ -104,7 +104,7 @@ group trip stores each member's *current* position only — overwritten, never a
   reasonable starting point.
 - **Support URL** — required. A page that exists and can receive mail: the contact address is
   already `removed@example.com`.
-- **Privacy policy URL** — <https://odyssey-web.fly.dev/privacy>.
+- **Privacy policy URL** — <https://odyssey.eugenebednik.com/privacy>.
 - **Age rating** — a questionnaire. Odyssey has no objectionable content; location sharing
   between consenting people does not change the rating.
 - **Category** — Travel, with Navigation as secondary.

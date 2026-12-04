@@ -303,4 +303,79 @@ struct APIClientTests {
         #expect(transport.paths.filter { $0 == "/v1/session" }.count == 1)
         #expect(transport.paths.count == 6)
     }
+
+    // MARK: Which sign-in providers the deployment has
+
+    private let sessionWithGoogle = #"{"token":"anonymous","tokenType":"Bearer","expiresAt":"2099-01-01T00:00:00Z","signInProviders":["google"]}"#
+
+    /// A client whose launch starts signed in: the token of an earlier launch is in the store.
+    private func signedIn(_ transport: FakeTransport) -> APIClient {
+        APIClient(
+            baseURL: base, transport: transport, now: { Date(timeIntervalSince1970: 0) },
+            accountStore: InMemoryAccountTokenStore(token: "account-token")
+        )
+    }
+
+    // The bug this guards: signed in, every call carries the account token and no session is ever
+    // asked for, so the list stayed empty and signing out said that signing in is not set up.
+    @Test func aLaunchThatStartsSignedInNeverLearnsThemFromItsOwnCalls() async throws {
+        let transport = FakeTransport()
+        transport.enqueue(200, #"{"trips":[]}"#)
+        let api = signedIn(transport)
+
+        _ = try await api.myTrips()
+
+        #expect(transport.paths == ["/v1/trips"])
+        #expect(transport.requests[0].value(forHTTPHeaderField: "Authorization") == "Bearer account-token")
+        let known = await api.signInProviders
+        #expect(known.isEmpty)
+    }
+
+    @Test func asksForThemWhenTheLaunchStartsSignedInAndStaysSignedIn() async throws {
+        let transport = FakeTransport()
+        transport.enqueue(201, sessionWithGoogle)
+        transport.enqueue(200, #"{"trips":[]}"#)
+        let api = signedIn(transport)
+
+        let providers = try await api.loadSignInProviders()
+        #expect(providers == ["google"])
+        let stillSignedIn = await api.isSignedIn
+        #expect(stillSignedIn)
+
+        // The session request carries no token, and later calls still carry the account's.
+        _ = try await api.myTrips()
+        #expect(transport.paths == ["/v1/session", "/v1/trips"])
+        #expect(transport.requests[0].value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(transport.requests[1].value(forHTTPHeaderField: "Authorization") == "Bearer account-token")
+    }
+
+    @Test func asksOnceAndSigningOutAfterwardsReusesThatSession() async throws {
+        let transport = FakeTransport()
+        transport.enqueue(201, sessionWithGoogle)
+        transport.enqueue(200, locationsBody)
+        let api = signedIn(transport)
+
+        _ = try await api.loadSignInProviders()
+        _ = try await api.loadSignInProviders()
+        await api.signOut()
+        _ = try await api.searchLocations(query: "Lisbon")
+
+        let known = await api.signInProviders
+        #expect(known == ["google"])
+        #expect(transport.paths == ["/v1/session", "/v1/locations/search"])
+        #expect(transport.requests[1].value(forHTTPHeaderField: "Authorization") == "Bearer anonymous")
+    }
+
+    @Test func aDeploymentWithNoSignInIsAskedOnceToo() async throws {
+        let transport = FakeTransport()
+        transport.enqueueSession(token: "anonymous")
+        let api = signedIn(transport)
+
+        let first = try await api.loadSignInProviders()
+        let second = try await api.loadSignInProviders()
+
+        #expect(first.isEmpty)
+        #expect(second.isEmpty)
+        #expect(transport.paths == ["/v1/session"])
+    }
 }

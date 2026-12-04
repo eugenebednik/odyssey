@@ -21,7 +21,7 @@ import { decodePolyline } from './polyline'
 
 export interface TripDeps {
   api: Pick<ApiClient,
-    'signIn' | 'signOut' | 'me' | 'deleteAccount' | 'isSignedIn' | 'signInProviders' |
+    'signIn' | 'signOut' | 'me' | 'deleteAccount' | 'isSignedIn' | 'signInProviders' | 'loadSignInProviders' |
     'createTrip' | 'myTrips' | 'joinTrip' | 'trip' | 'putPosition' | 'stopSharing' | 'leaveTrip' | 'endTrip' |
     'sharePlan' | 'unsharePlan' | 'memberRoute'>
   /** Starts a continuous fix; returns a function that stops it. */
@@ -193,13 +193,14 @@ export function createGroupTrip(deps: TripDeps) {
 
   /** Picks up a session kept from a previous visit, quietly — a failure just means signed out. */
   async function restore(): Promise<void> {
-    // Any call establishes a session, which is where the provider list comes from.
+    // The provider list comes with an anonymous session. A visit that starts signed in never asks
+    // for one by itself, so it is asked for here: otherwise signing out would find the list empty
+    // and the panel would say that signing in is not set up on this deployment.
     try {
-      await deps.api.myTrips()
+      providers.value = await deps.api.loadSignInProviders()
     } catch {
-      // Signed out: expected, and the session still happened.
+      // The API cannot be reached: no buttons for now, which is the honest answer.
     }
-    providers.value = deps.api.signInProviders
 
     if (!deps.api.isSignedIn) return
     try {
@@ -214,6 +215,8 @@ export function createGroupTrip(deps: TripDeps) {
     deps.api.signOut()
     account.value = null
     myTrips.value = []
+    // The buttons are about to be shown again: take what the client knows by now.
+    providers.value = deps.api.signInProviders
   }
 
   async function deleteAccount(): Promise<void> {

@@ -186,6 +186,8 @@ export class ApiClient {
   /** Set while signed in; used in place of the anonymous session token. */
   private accountToken: string | null = null
   private providers: ('apple' | 'google')[] = []
+  /** Whether a session response has been read yet: only that says which providers exist. */
+  private providersKnown = false
 
   constructor(options: ApiClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '')
@@ -206,6 +208,17 @@ export class ApiClient {
    * buttons for a moment than one that can only fail.
    */
   get signInProviders(): ('apple' | 'google')[] {
+    return this.providers
+  }
+
+  /**
+   * The same list, asked for when no session response has been read yet. A visit that starts
+   * signed in sends its account token with every call and never asks for a session, so the list
+   * would still be empty at the one moment it is needed: right after signing out, when the page
+   * would then say that signing in is not set up.
+   */
+  async loadSignInProviders(): Promise<('apple' | 'google')[]> {
+    if (!this.providersKnown) await this.requestSession()
     return this.providers
   }
 
@@ -363,11 +376,16 @@ export class ApiClient {
     // Signed in: that token stands in for the session and lasts 30 days.
     if (this.accountToken) return Promise.resolve(this.accountToken)
     if (this.token && this.now() < this.tokenExpiresAt - this.skew) return Promise.resolve(this.token)
-    // Single-flight: concurrent calls share one session request.
+    return this.requestSession()
+  }
+
+  /** Asks for an anonymous session and keeps it. Single-flight: concurrent calls share one request. */
+  private requestSession(): Promise<string> {
     this.pendingSession ??= this.send<SessionResponse>('/v1/session', { client: 'web' }, null)
       .then((session) => {
         this.token = session.token
         this.providers = Array.isArray(session.signInProviders) ? session.signInProviders : []
+        this.providersKnown = true
         const expires = Date.parse(session.expiresAt)
         this.tokenExpiresAt = Number.isNaN(expires) ? this.now() + 5 * 60_000 : expires
         return session.token

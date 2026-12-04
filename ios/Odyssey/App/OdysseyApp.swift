@@ -50,7 +50,7 @@ struct OdysseyApp: App {
 
     /// A trip code out of either shape of link.
     ///
-    /// `https://odyssey-web.fly.dev/t/CODE` is what the apps hand out, and it reaches here only
+    /// `https://odyssey.eugenebednik.com/t/CODE` is what the apps hand out, and it reaches here only
     /// with Associated Domains — an entitlement that needs a paid developer enrolment. Until
     /// then `odyssey://t/CODE` is the route that works, so both are accepted.
     static func tripCode(from url: URL) -> String? {
