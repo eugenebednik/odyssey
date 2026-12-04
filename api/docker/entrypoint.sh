@@ -1,11 +1,11 @@
 #!/bin/sh
+# One process runs in the container: FrankenPHP, started by Laravel Octane. It answers HTTP and
+# keeps the application booted in its workers.
 set -e
 
-# Local convenience only: production must be given a stable APP_KEY, because
-# session tokens are signed with a secret derived from it.
 if [ -z "$APP_KEY" ]; then
     if [ "$APP_ENV" = "production" ]; then
-        echo "APP_KEY is required in production." >&2
+        echo "APP_KEY is required: session tokens are signed with a secret derived from it." >&2
         exit 1
     fi
     APP_KEY="base64:$(head -c 32 /dev/urandom | base64)"
@@ -17,11 +17,28 @@ php artisan package:discover --ansi >/dev/null
 php artisan config:cache >/dev/null
 php artisan route:cache >/dev/null
 
-# Group trips need a schema. A failure here is reported but does not stop the app: searching and
-# planning never touch a database, and serving those beats serving nothing.
+# Bring the schema up to date before serving. A failure here must not stop the app starting:
+# searching and planning never touch a database, and serving those beats serving nothing.
 if [ -n "$DATABASE_URL" ] || [ -n "$DB_HOST" ]; then
-    php artisan migrate --force --no-interaction \
-        || echo "odyssey: MIGRATIONS FAILED — starting anyway; group trips and accounts will not work" >&2
+    if php artisan migrate --force --no-interaction; then
+        echo "odyssey: schema is up to date" >&2
+    else
+        echo "odyssey: MIGRATIONS FAILED — starting anyway; group trips and accounts will not work" >&2
+    fi
 fi
 
-exec "$@"
+# One worker serves one request at a time, and most requests here spend their time waiting on
+# a language model or on Google, so the number of workers is the number of requests the API
+# can have in flight.
+#
+# A worker is restarted after OCTANE_MAX_REQUESTS requests, which bounds whatever memory a
+# long-lived process might hold on to.
+exec php artisan octane:frankenphp \
+    --host=0.0.0.0 \
+    --port=8080 \
+    --admin-host=127.0.0.1 \
+    --admin-port=2019 \
+    --workers="${OCTANE_WORKERS:-8}" \
+    --max-requests="${OCTANE_MAX_REQUESTS:-500}" \
+    --caddyfile=/etc/frankenphp/Caddyfile \
+    --log-level="${OCTANE_LOG_LEVEL:-warn}"

@@ -45,7 +45,7 @@ jobs:
       - name: Verify the images for this version exist
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          for image in api nginx web; do
+          for image in api web; do
             docker manifest inspect "$REGISTRY/$image:$VERSION" > /dev/null
             echo "found $REGISTRY/$image:$VERSION"
           done
@@ -56,9 +56,8 @@ jobs:
           # AWS (ECS Fargate + ElastiCache) sketch:
           #   - uses: aws-actions/configure-aws-credentials@v4
           #     with: { role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}, aws-region: ${{ vars.AWS_REGION }} }
-          #   - render the task definitions with $REGISTRY/{api,nginx,web}:$VERSION
-          #     (api + nginx share one task; set PHP_FPM_UPSTREAM=127.0.0.1:9000,
-          #      CACHE_STORE=redis, REDIS_URL=tls://<elasticache-endpoint>:6379,
+          #   - render the task definitions with $REGISTRY/{api,web}:$VERSION
+          #     (set CACHE_STORE=redis, REDIS_URL=tls://<elasticache-endpoint>:6379,
           #      TRUSTED_PROXIES=<ALB subnets>, secrets from SSM/Secrets Manager)
           #   - uses: aws-actions/amazon-ecs-deploy-task-definition@v2  (wait-for-service-stability: true)
           #   - smoke test: curl --fail https://api.<domain>/healthz

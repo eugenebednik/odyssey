@@ -37,6 +37,7 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # Laravel Octane on FrankenPHP: one process that answers HTTP itself.
   api:
     build:
       context: ./api
@@ -100,23 +101,12 @@ services:
       OPENAI_REASONING_EFFORT: ${OPENAI_REASONING_EFFORT:-medium}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
+    ports:
+      - "${API_PORT:-8080}:8080"
     depends_on:
       redis:
         condition: service_healthy
       postgres:
-        condition: service_healthy
-    restart: unless-stopped
-
-  nginx:
-    build:
-      context: ./api
-      target: nginx
-    environment:
-      PHP_FPM_UPSTREAM: api:9000
-    ports:
-      - "${API_PORT:-8080}:8080"
-    depends_on:
-      api:
         condition: service_healthy
     restart: unless-stopped
 
@@ -133,7 +123,7 @@ services:
     ports:
       - "${WEB_PORT:-3000}:3000"
     depends_on:
-      nginx:
+      api:
         condition: service_healthy
     restart: unless-stopped
 
