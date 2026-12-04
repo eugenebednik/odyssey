@@ -1,13 +1,13 @@
 # Deploying Odyssey to Fly.io
 
-Two apps and a managed Redis. The API runs nginx + php-fpm together in one machine (the `fly`
-target of `api/Dockerfile`), because Fly gives each app a single image; the web app runs the
-same Nuxt image that `docker compose` uses. Both get HTTPS and a `*.fly.dev` hostname for free,
+Two apps and a managed Redis. The API is Laravel Octane on FrankenPHP, one process in one
+machine (the `runtime` target of `api/Dockerfile`), and the web app is the Nuxt image; both are
+the images `docker compose` uses. Both get HTTPS and a `*.fly.dev` hostname for free,
 and both suspend when idle, so a test deployment costs close to nothing.
 
 | App | Hostname | Image |
 |---|---|---|
-| `odyssey-planner-api` | `https://odyssey-planner-api.fly.dev` | `api/Dockerfile`, target `fly` |
+| `odyssey-planner-api` | `https://odyssey-planner-api.fly.dev` | `api/Dockerfile`, target `runtime` |
 | `odyssey-web` | `https://odyssey.eugenebednik.com` (also `https://odyssey-web.fly.dev`) | `web/Dockerfile`, default target |
 
 ## 1. Sign in and create the apps

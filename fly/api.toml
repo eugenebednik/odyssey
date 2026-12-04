@@ -1,4 +1,5 @@
-# Odyssey API on Fly.io — nginx + php-fpm in one machine (the `fly` target of api/Dockerfile).
+# Odyssey API on Fly.io — Laravel Octane on FrankenPHP, one process in one machine (the
+# `runtime` target of api/Dockerfile).
 # Deploy (from the repository root):  flyctl deploy ./api -c "$PWD/fly/api.toml"
 # The config path must be absolute: flyctl resolves a relative -c inside the build directory (./api).
 # Secrets are set with `flyctl secrets set` and never live in this file; see docs/deploy-fly.md.
@@ -12,7 +13,7 @@ primary_region = 'yyz'
   # Path is relative to this config file; the build context is the working directory
   # passed to flyctl, so every COPY inside the Dockerfile resolves against api/.
   dockerfile = '../api/Dockerfile'
-  build-target = 'fly'
+  build-target = 'runtime'
 
 [env]
   APP_ENV = 'production'
@@ -32,7 +33,9 @@ primary_region = 'yyz'
   # Measured: the wait is dominated by generating the curation JSON (~1.2k output tokens),
   # not by reasoning depth, so 'low' costs little in quality and less per search.
   ANTHROPIC_EFFORT = 'low'
-  PHP_FPM_MAX_CHILDREN = '8'
+  # One worker answers one request at a time, and a search waits on a language model, so this
+  # is how many requests can be in flight. 8 workers hold about 160 MB of the machine's 512.
+  OCTANE_WORKERS = '8'
   # Where a group trip's share link points. Not a secret — it is in every link we hand out —
   # and getting it wrong produces links that go nowhere, so it lives here in version control
   # rather than in a secret nobody can read back.

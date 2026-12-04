@@ -62,7 +62,6 @@ jobs:
       matrix:
         include:
           - { name: api, context: ./api, target: runtime }
-          - { name: nginx, context: ./api, target: nginx }
           - { name: web, context: ./web, target: "" }
     steps:
       - uses: actions/checkout@v7

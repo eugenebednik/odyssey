@@ -18,6 +18,8 @@ use App\Integrations\Google\GoogleGeocoder;
 use App\Integrations\Google\GooglePlaces;
 use App\Integrations\Google\GoogleRoutes;
 use App\Integrations\Google\GoogleWeather;
+use App\Integrations\Http\KeepAliveHttpFactory;
+use App\Integrations\Http\OutboundConnections;
 use App\Integrations\Identity\OidcVerifier;
 use App\Integrations\Mock\EstimatedTravel;
 use App\Integrations\Mock\HeuristicLlm;
@@ -37,8 +39,10 @@ use App\Services\TripRouteService;
 use App\Services\TripService;
 use App\Services\VenueSearchService;
 use GuzzleHttp\Client as GuzzleClient;
+use GuzzleHttp\HandlerStack;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Contracts\Cache\Factory as CacheFactory;
+use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Http\Client\Factory as Http;
 use Illuminate\Http\Middleware\TrustProxies;
@@ -52,6 +56,18 @@ class AppServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
+        // Every outbound HTTP call (Google, the model provider, the sign-in keys) goes through
+        // one kept handler, so that a worker reuses its connections instead of opening a new
+        // one per call. See OutboundConnections.
+        $this->app->singleton(OutboundConnections::class, fn () => new OutboundConnections(
+            (float) config('odyssey.connections.max_idle_seconds', 30),
+        ));
+
+        $this->app->singleton(Http::class, fn (Application $app) => new KeepAliveHttpFactory(
+            $app->make(OutboundConnections::class),
+            $app->make(Dispatcher::class),
+        ));
+
         $this->app->singleton(TokenService::class, function (): TokenService {
             $config = config('odyssey.session');
             $secret = (string) ($config['secret'] ?: hash_hmac('sha256', 'odyssey-session-tokens', (string) config('app.key')));
@@ -221,8 +237,10 @@ class AppServiceProvider extends ServiceProvider
                             'maxRetries' => 1,
                             // An org-level key is rejected without this; a workspace-scoped key needs no header.
                             'extraHeaders' => array_filter(['anthropic-workspace-id' => config('odyssey.anthropic.workspace_id')]),
-                            // The SDK leaves enforcing timeouts to the HTTP client.
+                            // The SDK leaves enforcing timeouts to the HTTP client. The client
+                            // is its own, on the connections every other call shares.
                             'transporter' => new GuzzleClient([
+                                'handler' => HandlerStack::create($app->make(OutboundConnections::class)),
                                 'timeout' => (float) config('odyssey.anthropic.timeout'),
                                 'connect_timeout' => 5,
                             ]),
