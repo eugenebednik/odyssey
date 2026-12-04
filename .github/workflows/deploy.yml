@@ -1,15 +1,20 @@
 name: Deploy
 
-# Called by release.yml after images are published, or run by hand to roll
-# forward/back to any released version. The hosting target is not chosen yet,
-# so the last step is the single place to fill in (see the AWS sketch below).
+# Puts a released version on Fly.io: the API (fly/api.toml) and the web app (fly/web.toml).
+#
+# Called by release.yml once the images of a new version are published, so a merge to main that
+# passes CI goes live by itself; or run by hand with any released version, to roll forward or back.
+#
+# It deploys the published images, not a new build: the release names exactly what runs.
+#
+# Each app has its own Fly.io deploy token, kept as a repository secret. A deploy token can change
+# its one app and nothing else in the account:
+#   FLY_API_TOKEN_API   fly tokens create deploy -a odyssey-planner-api
+#   FLY_API_TOKEN_WEB   fly tokens create deploy -a odyssey-web
 on:
   workflow_call:
     inputs:
       version:
-        required: true
-        type: string
-      environment:
         required: true
         type: string
   workflow_dispatch:
@@ -18,48 +23,109 @@ on:
         description: Released version to deploy (e.g. 1.4.2)
         required: true
         type: string
-      environment:
-        description: Target environment
-        required: true
-        default: production
-        type: choice
-        options: [production, staging]
 
+# One deploy at a time, in the order they were started.
 concurrency:
-  group: deploy-${{ inputs.environment }}
+  group: deploy-production
   cancel-in-progress: false
 
-# release.yml grants its deploy job the same three: a caller has to, or neither workflow starts.
+# release.yml grants its deploy job the same two: a caller has to, or neither workflow starts.
 permissions:
   contents: read
-  id-token: write # OIDC to the cloud provider — no long-lived keys in secrets
-  packages: read # the first step checks the published images, which are private to this repository
+  packages: read # the images are checked in the registry before anything is changed
 
 jobs:
   deploy:
+    name: Deploy to Fly.io
     runs-on: ubuntu-latest
-    # Protect this environment in repo settings to require approval if wanted.
-    environment: ${{ inputs.environment }}
+    timeout-minutes: 20
+    environment:
+      name: production
+      url: https://odyssey.eugenebednik.com
     env:
       REGISTRY: ghcr.io/${{ github.repository }}
       VERSION: ${{ inputs.version }}
     steps:
-      - name: Verify the images for this version exist
+      - name: Check the version and the deploy tokens
+        env:
+          API_TOKEN: ${{ secrets.FLY_API_TOKEN_API }}
+          WEB_TOKEN: ${{ secrets.FLY_API_TOKEN_WEB }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          if ! [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::\"$VERSION\" is not a released version. Give it as 1.4.2, without the v."
+            exit 1
+          fi
+          missing=0
+          if [ -z "$API_TOKEN" ]; then
+            echo "::error::The repository secret FLY_API_TOKEN_API is not set (fly tokens create deploy -a odyssey-planner-api)."
+            missing=1
+          fi
+          if [ -z "$WEB_TOKEN" ]; then
+            echo "::error::The repository secret FLY_API_TOKEN_WEB is not set (fly tokens create deploy -a odyssey-web)."
+            missing=1
+          fi
+          exit "$missing"
+
+      # The Fly.io settings of the version being deployed, not of whatever main holds now: a
+      # roll-back gets the settings that version shipped with.
+      - uses: actions/checkout@v7
+        with:
+          ref: v${{ inputs.version }}
+
+      - name: Verify the images for this version exist
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: |
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
           for image in api web; do
             docker manifest inspect "$REGISTRY/$image:$VERSION" > /dev/null
             echo "found $REGISTRY/$image:$VERSION"
           done
 
-      - name: Roll out
+      - name: Install flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@1
+
+      # The API first: a new web app may call an endpoint that only the new API has. flyctl waits
+      # for the machine's health check (/healthz) and fails the job when it does not pass, and
+      # then the web app is left as it was.
+      - name: Deploy the API
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_API }}
+        run: flyctl deploy --config fly/api.toml --image "$REGISTRY/api:$VERSION"
+
+      - name: Deploy the web app
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_WEB }}
+        run: flyctl deploy --config fly/web.toml --image "$REGISTRY/web:$VERSION"
+
+      # Asked at the apps' own fly.dev addresses: the public address sits behind Cloudflare, which
+      # may challenge a request from a build machine. Both apps suspend when idle, so the first
+      # request also wakes them.
+      - name: Check the live apps
         run: |
-          echo "::notice::Deploy target not configured yet — images for $VERSION are published and verified."
-          # AWS (ECS Fargate + ElastiCache) sketch:
-          #   - uses: aws-actions/configure-aws-credentials@v4
-          #     with: { role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}, aws-region: ${{ vars.AWS_REGION }} }
-          #   - render the task definitions with $REGISTRY/{api,web}:$VERSION
-          #     (set CACHE_STORE=redis, REDIS_URL=tls://<elasticache-endpoint>:6379,
-          #      TRUSTED_PROXIES=<ALB subnets>, secrets from SSM/Secrets Manager)
-          #   - uses: aws-actions/amazon-ecs-deploy-task-definition@v2  (wait-for-service-stability: true)
-          #   - smoke test: curl --fail https://api.<domain>/healthz
+          app() { sed -nE "s/^app = '(.*)'/\1/p" "$1"; }
+          answers() {  # answers <label> <url> [text the body must contain]
+            local body
+            for attempt in 1 2 3 4 5 6; do
+              if body=$(curl --silent --fail --max-time 30 "$2") && { [ -z "${3:-}" ] || grep -qF "$3" <<< "$body"; }; then
+                echo "ok    $1"
+                return 0
+              fi
+              sleep 5
+            done
+            echo "::error::$1 did not answer as expected ($2)."
+            return 1
+          }
+          api="https://$(app fly/api.toml).fly.dev"
+          web="https://$(app fly/web.toml).fly.dev"
+          answers "API /healthz" "$api/healthz" '"status":"ok"'
+          answers "web app /" "$web/"
+          {
+            echo "## Deployed $VERSION"
+            echo
+            echo "| App | Image | Answers at |"
+            echo "|---|---|---|"
+            echo "| API | \`$REGISTRY/api:$VERSION\` | $api/healthz |"
+            echo "| Web | \`$REGISTRY/web:$VERSION\` | $web/ |"
+          } >> "$GITHUB_STEP_SUMMARY"

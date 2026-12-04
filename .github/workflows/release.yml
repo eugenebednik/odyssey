@@ -102,18 +102,16 @@ jobs:
   deploy:
     name: Deploy
     needs: [tag, images]
-    # Flip on with a repository variable once hosting exists: DEPLOY_ENABLED=true
+    # The switch for deploying by itself: the repository variable DEPLOY_ENABLED=true. Without it
+    # a merge still tags, releases and publishes images, and Deploy can be run by hand.
     if: vars.DEPLOY_ENABLED == 'true'
     # A called workflow cannot hold a permission its caller does not grant, and GitHub checks that
-    # before anything runs: without these lines the whole Release workflow failed at startup on
-    # every push, even with this job switched off. deploy.yml signs in to the cloud with OIDC
-    # (id-token) and reads the images this run published (packages).
+    # before anything runs: get this wrong and the whole Release workflow fails at startup on
+    # every push, even with this job switched off. deploy.yml reads the images this run published.
     permissions:
       contents: read
-      id-token: write
       packages: read
     uses: ./.github/workflows/deploy.yml
     with:
       version: ${{ needs.tag.outputs.version }}
-      environment: production
     secrets: inherit
