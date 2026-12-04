@@ -70,6 +70,7 @@ Response `200`:
   "authors": ["Roman Javadyan", "Eugene Bednik"],
   "year": 2026,
   "copyright": "© 2026 Roman Javadyan and Eugene Bednik. All rights reserved.",
+  "contactUrl": "https://eugenebednik.com/#contact",
   "about": ["…paragraph…"],
   "privacy": ["…paragraph…"],
   "disclaimer": [ { "heading": "No warranty", "body": "…" } ],
@@ -77,6 +78,8 @@ Response `200`:
 }
 ```
 `year` and `copyright` are computed per request, so the notice stays current on its own.
+`contactUrl` is the contact form privacy requests go to. The policy names it in its text and
+clients link it; no email address is published.
 
 ## `POST /v1/locations/search`
 Manual location entry (State A — location gate).

@@ -54,10 +54,15 @@ it('states the privacy basics plainly', function () {
         ->toContain('withdraw it by turning sharing off')
         ->toContain('delete your account');
 
-    // A policy with no contact route is not a policy: the address appears where rights are claimed.
-    expect(LegalContent::toArray()['contactEmail'])->toBe('zaedra.eve@gmail.com');
-    expect(collect($privacy['sections'])->firstWhere('heading', 'Your rights')['body'])->toContain('zaedra.eve@gmail.com');
-    expect(collect($privacy['sections'])->firstWhere('heading', 'Changes and contact')['body'])->toContain('zaedra.eve@gmail.com');
+    // A policy with no contact route is not a policy: the contact form appears where rights are claimed.
+    expect(LegalContent::toArray()['contactUrl'])->toBe('https://eugenebednik.com/#contact');
+    expect(collect($privacy['sections'])->firstWhere('heading', 'Your rights')['body'])->toContain('https://eugenebednik.com/#contact');
+    expect(collect($privacy['sections'])->firstWhere('heading', 'Changes and contact')['body'])->toContain('https://eugenebednik.com/#contact');
+
+    // The route is a form, not a mailbox: nothing the API serves here holds an email address.
+    expect(json_encode(LegalContent::toArray(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE))
+        ->not->toMatch('/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}/')
+        ->not->toContain('mailto:');
 
     expect($all)->toContain('GDPR')
         ->toContain('data protection authority')

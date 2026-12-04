@@ -17,8 +17,8 @@ private let payload = """
 """
 
 private let nestedPayload = #"""
-{"app":"Odyssey","tagline":"t","year":2026,"copyright":"c","contactEmail":"a@b.c",
- "privacy":{"summary":["No accounts."],"sections":[{"heading":"Your rights","body":"Write to a@b.c."}]},
+{"app":"Odyssey","tagline":"t","year":2026,"copyright":"c","contactUrl":"https://a.example/contact",
+ "privacy":{"summary":["No accounts."],"sections":[{"heading":"Your rights","body":"Write through https://a.example/contact."}]},
  "cookies":{"summary":["No cookies."],"items":[{"name":"odyssey.prefs","kind":"Local storage","purpose":"Choices.","retention":"Until cleared."}]}}
 """#
 
@@ -45,13 +45,13 @@ struct LegalContentTests {
 
     @Test func nestedPoliciesDecode() throws {
         let json = #"""
-        {"app":"Odyssey","tagline":"t","year":2026,"copyright":"c","contactEmail":"a@b.c",
-         "privacy":{"summary":["No accounts."],"sections":[{"heading":"Your rights","body":"Write to a@b.c."}]},
+        {"app":"Odyssey","tagline":"t","year":2026,"copyright":"c","contactUrl":"https://a.example/contact",
+         "privacy":{"summary":["No accounts."],"sections":[{"heading":"Your rights","body":"Write through https://a.example/contact."}]},
          "cookies":{"summary":["No cookies."],"items":[{"name":"odyssey.prefs","kind":"Local storage","purpose":"Choices.","retention":"Until cleared."}]}}
         """#
         let content = try APIClient.decode(LegalContent.self, from: Data(json.utf8))
 
-        #expect(content.contactEmail == "a@b.c")
+        #expect(content.contactUrl == "https://a.example/contact")
         #expect(content.privacy.summary == ["No accounts."])
         #expect(content.privacy.detail.first?.heading == "Your rights")
         #expect(content.cookies.detail.first?.name == "odyssey.prefs")
@@ -129,9 +129,11 @@ struct LegalContentTests {
         #expect(bundled.privacy.detail.allSatisfy { !$0.heading.isEmpty && !$0.body.isEmpty })
         #expect(!bundled.cookies.isEmpty)
         #expect(bundled.cookies.detail.contains { $0.name == "odyssey.prefs" })
-        #expect(bundled.contactEmail.contains("@"))
+        #expect(bundled.contactUrl.hasPrefix("https://"))
         // The policy has to say where a rights request goes.
-        #expect(bundled.privacy.detail.contains { $0.body.contains(bundled.contactEmail) })
+        #expect(bundled.privacy.detail.contains { $0.body.contains(bundled.contactUrl) })
+        // That route is a contact form: the compiled-in copy carries no email address.
+        #expect(!LegalContent.bundledJSON.contains("@"))
         #expect(bundled.disclaimer.count >= 4)
         #expect(bundled.disclaimer.allSatisfy { !$0.heading.isEmpty && !$0.body.isEmpty })
         #expect(bundled.attributions.contains { $0.name == "Google Maps Platform" })

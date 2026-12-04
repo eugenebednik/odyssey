@@ -600,8 +600,8 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
 /* A storage key is a literal name: .ody-mono uppercases, which would print the key as
    ODYSSEY.PREFS and misname the thing the notice is describing. iOS renders it as-is too. */
 .ody-about-key { color: #d2cefd; text-transform: none; }
-.ody-about-mail { color: #9184d9; text-decoration: none; border-bottom: 1px solid rgba(145, 132, 217, 0.4); }
-.ody-about-mail:hover { color: #b5abfc; }
+.ody-about-contact { color: #9184d9; text-decoration: none; border-bottom: 1px solid rgba(145, 132, 217, 0.4); }
+.ody-about-contact:hover { color: #b5abfc; }
 
 /* The group's own panel, right of the map. Bounded by the viewport rather than by its contents,
    so a long roster scrolls inside it instead of pushing the bottom of the panel off screen. It

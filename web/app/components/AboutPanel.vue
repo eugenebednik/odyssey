@@ -84,10 +84,10 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown, true))
         <p v-for="(para, i) in content.privacy.summary" :key="`p${i}`" class="ody-about-p" data-test="privacy-para">{{ para }}</p>
         <div v-for="(block, i) in content.privacy.sections" :key="`ps${i}`" data-test="privacy-section">
           <h3 class="ody-about-sub">{{ block.heading }}</h3>
-          <!-- The address is the only thing linked: split on it so the rest stays plain text. -->
+          <!-- The contact form's address is the only thing linked: split on it so the rest stays plain text. -->
           <p class="ody-about-p">
-            <template v-for="(part, j) in block.body.split(content.contactEmail)" :key="j">
-              <span v-if="j > 0"><a class="ody-about-mail" :href="`mailto:${content.contactEmail}`">{{ content.contactEmail }}</a></span>{{ part }}
+            <template v-for="(part, j) in block.body.split(content.contactUrl)" :key="j">
+              <span v-if="j > 0"><a class="ody-about-contact" :href="content.contactUrl" target="_blank" rel="noopener noreferrer">{{ content.contactUrl }}</a></span>{{ part }}
             </template>
           </p>
         </div>

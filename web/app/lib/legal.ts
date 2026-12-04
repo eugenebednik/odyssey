@@ -11,7 +11,8 @@ export interface LegalContent {
   year: number
   copyright: string
   about: string[]
-  contactEmail: string
+  /** The contact form privacy requests go to; an https address, linked wherever the text names it. */
+  contactUrl: string
   privacy: { summary: string[]; sections: { heading: string; body: string }[] }
   cookies: { summary: string[]; items: { name: string; kind: string; purpose: string; retention: string }[] }
   disclaimer: { heading: string; body: string }[]
@@ -62,7 +63,8 @@ export function isLegalContent(value: unknown): value is LegalContent {
     typeof c.copyright === 'string' &&
     typeof c.year === 'number' &&
     strings(c.about) &&
-    typeof c.contactEmail === 'string' &&
+    // It becomes a link's href, so it has to be a plain https address and nothing else.
+    typeof c.contactUrl === 'string' && /^https:\/\/[^\s"'<>]+$/.test(c.contactUrl) &&
     !!c.privacy && strings(c.privacy.summary) &&
     Array.isArray(c.privacy.sections) &&
     c.privacy.sections.every((x) => typeof x?.heading === 'string' && typeof x?.body === 'string') &&

@@ -66,7 +66,7 @@ public struct LegalContent: Codable, Sendable, Equatable {
     /// Computed per request server-side, so the notice stays current on its own.
     public var copyright: String
     /// Where a privacy or GDPR rights request goes.
-    public var contactEmail: String
+    public var contactUrl: String
     public var about: [String]
     public var privacy: LegalPolicy<LegalSection>
     public var cookies: LegalPolicy<LegalStorageItem>
@@ -75,7 +75,7 @@ public struct LegalContent: Codable, Sendable, Equatable {
 
     public init(
         app: String, tagline: String, authors: [String] = [], year: Int, copyright: String,
-        contactEmail: String = "", about: [String] = [], privacy: LegalPolicy<LegalSection> = .init(),
+        contactUrl: String = "", about: [String] = [], privacy: LegalPolicy<LegalSection> = .init(),
         cookies: LegalPolicy<LegalStorageItem> = .init(), disclaimer: [LegalSection] = [],
         attributions: [LegalAttribution] = []
     ) {
@@ -84,7 +84,7 @@ public struct LegalContent: Codable, Sendable, Equatable {
         self.authors = authors
         self.year = year
         self.copyright = copyright
-        self.contactEmail = contactEmail
+        self.contactUrl = contactUrl
         self.about = about
         self.privacy = privacy
         self.cookies = cookies
@@ -95,7 +95,7 @@ public struct LegalContent: Codable, Sendable, Equatable {
     /// Spelled out rather than synthesised: the nested policies are decoded by hand below,
     /// which needs these keys to be nameable.
     enum CodingKeys: String, CodingKey {
-        case app, tagline, authors, year, copyright, contactEmail, about, privacy, cookies, disclaimer, attributions
+        case app, tagline, authors, year, copyright, contactUrl, about, privacy, cookies, disclaimer, attributions
     }
 
     /// Lists may be absent on an older payload — empty, not a decoding failure.
@@ -106,7 +106,7 @@ public struct LegalContent: Codable, Sendable, Equatable {
         authors = try container.decodeIfPresent([String].self, forKey: .authors) ?? []
         year = try container.decodeIfPresent(Int.self, forKey: .year) ?? Calendar(identifier: .gregorian).component(.year, from: Date())
         copyright = try container.decodeIfPresent(String.self, forKey: .copyright) ?? ""
-        contactEmail = try container.decodeIfPresent(String.self, forKey: .contactEmail) ?? ""
+        contactUrl = try container.decodeIfPresent(String.self, forKey: .contactUrl) ?? ""
         about = try container.decodeIfPresent([String].self, forKey: .about) ?? []
         privacy = Self.policy(container, CodingKeys.privacy, itemsKey: "sections")
         cookies = Self.policy(container, CodingKeys.cookies, itemsKey: "items")
@@ -127,7 +127,7 @@ public struct LegalContent: Codable, Sendable, Equatable {
         try container.encode(authors, forKey: .authors)
         try container.encode(year, forKey: .year)
         try container.encode(copyright, forKey: .copyright)
-        try container.encode(contactEmail, forKey: .contactEmail)
+        try container.encode(contactUrl, forKey: .contactUrl)
         try container.encode(about, forKey: .about)
         try Self.encodePolicy(privacy, into: &container, forKey: .privacy, itemsKey: "sections")
         try Self.encodePolicy(cookies, into: &container, forKey: .cookies, itemsKey: "items")
@@ -196,7 +196,7 @@ public struct LegalContent: Codable, Sendable, Equatable {
       ],
       "year": 2026,
       "copyright": "© 2026 Roman Javadyan and Eugene Bednik. All rights reserved.",
-      "contactEmail": "zaedra.eve@gmail.com",
+      "contactUrl": "https://eugenebednik.com/#contact",
       "about": [
         "Odyssey is a travel companion. Tell it what you feel like doing — museums, a bike ride, somewhere to eat — and it works out where you are, what is actually open at the time you choose, and where those places sit on the map.",
         "Pick a few and it plans the day: a single loop out from where you are and back again, ordered to keep the travelling short and to reach each place while it is still open. You can export the result as a PDF to carry with you.",
@@ -244,7 +244,7 @@ public struct LegalContent: Codable, Sendable, Equatable {
           },
           {
             "heading": "Your rights",
-            "body": "Under the GDPR and similar laws you may ask for access to, correction of, or erasure of your personal data, and may object to its processing or ask for it to be restricted or ported. You can do the important ones yourself, immediately and without asking us: turn sharing off, leave a trip, delete a saved plan, or delete your account — which erases the account, every trip you host, everyone's position inside those trips, and your saved plans, and cannot be undone. For anything else, write to zaedra.eve@gmail.com. You may also complain to your local data protection authority."
+            "body": "Under the GDPR and similar laws you may ask for access to, correction of, or erasure of your personal data, and may object to its processing or ask for it to be restricted or ported. You can do the important ones yourself, immediately and without asking us: turn sharing off, leave a trip, delete a saved plan, or delete your account — which erases the account, every trip you host, everyone's position inside those trips, and your saved plans, and cannot be undone. For anything else, write to us through the contact form at https://eugenebednik.com/#contact. You may also complain to your local data protection authority."
           },
           {
             "heading": "Children",
@@ -252,7 +252,7 @@ public struct LegalContent: Codable, Sendable, Equatable {
           },
           {
             "heading": "Changes and contact",
-            "body": "If this policy changes, the version here changes with it — it is served live rather than bundled, so what you are reading is current. For any privacy question, or to exercise any of the rights above, write to zaedra.eve@gmail.com. We will answer within one month, as the GDPR requires."
+            "body": "If this policy changes, the version here changes with it — it is served live rather than bundled, so what you are reading is current. For any privacy question, or to exercise any of the rights above, write to us through the contact form at https://eugenebednik.com/#contact. We will answer within one month, as the GDPR requires."
           }
         ]
       },

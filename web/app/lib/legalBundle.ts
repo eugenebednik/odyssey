@@ -14,7 +14,7 @@ export const BUNDLED_LEGAL: LegalContent = {
   ],
   "year": 2026,
   "copyright": "© 2026 Roman Javadyan and Eugene Bednik. All rights reserved.",
-  "contactEmail": "zaedra.eve@gmail.com",
+  "contactUrl": "https://eugenebednik.com/#contact",
   "about": [
     "Odyssey is a travel companion. Tell it what you feel like doing — museums, a bike ride, somewhere to eat — and it works out where you are, what is actually open at the time you choose, and where those places sit on the map.",
     "Pick a few and it plans the day: a single loop out from where you are and back again, ordered to keep the travelling short and to reach each place while it is still open. You can export the result as a PDF to carry with you.",
@@ -62,7 +62,7 @@ export const BUNDLED_LEGAL: LegalContent = {
       },
       {
         "heading": "Your rights",
-        "body": "Under the GDPR and similar laws you may ask for access to, correction of, or erasure of your personal data, and may object to its processing or ask for it to be restricted or ported. You can do the important ones yourself, immediately and without asking us: turn sharing off, leave a trip, delete a saved plan, or delete your account — which erases the account, every trip you host, everyone's position inside those trips, and your saved plans, and cannot be undone. For anything else, write to zaedra.eve@gmail.com. You may also complain to your local data protection authority."
+        "body": "Under the GDPR and similar laws you may ask for access to, correction of, or erasure of your personal data, and may object to its processing or ask for it to be restricted or ported. You can do the important ones yourself, immediately and without asking us: turn sharing off, leave a trip, delete a saved plan, or delete your account — which erases the account, every trip you host, everyone's position inside those trips, and your saved plans, and cannot be undone. For anything else, write to us through the contact form at https://eugenebednik.com/#contact. You may also complain to your local data protection authority."
       },
       {
         "heading": "Children",
@@ -70,7 +70,7 @@ export const BUNDLED_LEGAL: LegalContent = {
       },
       {
         "heading": "Changes and contact",
-        "body": "If this policy changes, the version here changes with it — it is served live rather than bundled, so what you are reading is current. For any privacy question, or to exercise any of the rights above, write to zaedra.eve@gmail.com. We will answer within one month, as the GDPR requires."
+        "body": "If this policy changes, the version here changes with it — it is served live rather than bundled, so what you are reading is current. For any privacy question, or to exercise any of the rights above, write to us through the contact form at https://eugenebednik.com/#contact. We will answer within one month, as the GDPR requires."
       }
     ]
   },
