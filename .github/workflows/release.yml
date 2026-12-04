@@ -93,6 +93,14 @@ jobs:
     needs: [tag, images]
     # Flip on with a repository variable once hosting exists: DEPLOY_ENABLED=true
     if: vars.DEPLOY_ENABLED == 'true'
+    # A called workflow cannot hold a permission its caller does not grant, and GitHub checks that
+    # before anything runs: without these lines the whole Release workflow failed at startup on
+    # every push, even with this job switched off. deploy.yml signs in to the cloud with OIDC
+    # (id-token) and reads the images this run published (packages).
+    permissions:
+      contents: read
+      id-token: write
+      packages: read
     uses: ./.github/workflows/deploy.yml
     with:
       version: ${{ needs.tag.outputs.version }}

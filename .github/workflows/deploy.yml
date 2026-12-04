@@ -29,9 +29,11 @@ concurrency:
   group: deploy-${{ inputs.environment }}
   cancel-in-progress: false
 
+# release.yml grants its deploy job the same three: a caller has to, or neither workflow starts.
 permissions:
   contents: read
   id-token: write # OIDC to the cloud provider — no long-lived keys in secrets
+  packages: read # the first step checks the published images, which are private to this repository
 
 jobs:
   deploy:
