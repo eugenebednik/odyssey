@@ -177,6 +177,10 @@ Without Docker: `cd api && composer install && cp .env.example .env && php artis
 
 Pull requests run the full CI (API, web, iOS, Docker boot). Merging to `main` re-runs CI, bumps
 the version from Conventional Commit prefixes (`fix:` patch · `feat:` minor · `feat!:` major),
-tags it, creates a GitHub release and publishes `api` and `web` images to GHCR. The
-deploy job is wired but dormant until hosting exists — set the repository variable
-`DEPLOY_ENABLED=true` and fill in the roll-out step in `.github/workflows/deploy.yml`.
+tags it, creates a GitHub release and publishes `api` and `web` images to GHCR. With the
+repository variable `DEPLOY_ENABLED=true` the same run then deploys those two images to Fly.io
+(`.github/workflows/deploy.yml`): the API first, then the web app, each with its own deploy
+token, and it ends by asking both live apps for an answer. The Deploy workflow can also be run
+by hand with any released version, which is how a roll-back is done.
+
+`main` is protected: a change reaches it only through a pull request with all four checks green.
