@@ -38,6 +38,16 @@ jobs:
         with:
           fetch-depth: 0
 
+      # The first release is 1.0.0 (the owner's choice). With no earlier tag to count from, the tag
+      # action would start below 1.0, so it is handed a fixed version while the repository has no
+      # version tag. Once v1.0.0 exists this step sets nothing and every later version is a bump.
+      - name: Start at 1.0.0 when there is no version tag yet
+        id: first
+        run: |
+          if [ -z "$(git tag --list 'v[0-9]*')" ]; then
+            echo "version=1.0.0" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Work out the next version and push the tag
         id: version
         uses: mathieudutour/github-tag-action@v7
@@ -45,6 +55,7 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           default_bump: patch
           tag_prefix: v
+          custom_tag: ${{ steps.first.outputs.version }}
 
       - name: Create the GitHub release
         env:
