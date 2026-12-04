@@ -7,7 +7,7 @@ function tripWith(overrides: Partial<Trip> = {}): Trip {
   return {
     code: 'K7M2PQ4T',
     name: 'Lisbon weekend',
-    shareUrl: 'https://odyssey-web.fly.dev/t/K7M2PQ4T',
+    shareUrl: 'https://odyssey.eugenebednik.com/t/K7M2PQ4T',
     expiresAt: '2026-10-25T15:20:00Z',
     youAreHost: true,
     sharedPlan: null,
@@ -32,6 +32,8 @@ function harness(apiOverrides: Partial<TripDeps['api']> = {}) {
   const api = {
     isSignedIn: false,
     signInProviders: ['apple', 'google'] as ('apple' | 'google')[],
+    // The real client asks for an anonymous session here when it has not read one yet.
+    loadSignInProviders: vi.fn(async (): Promise<('apple' | 'google')[]> => api.signInProviders),
     signIn: vi.fn(async () => ({ id: 'u1', displayName: 'Roman', email: null, provider: 'apple' as const })),
     signOut: vi.fn(),
     me: vi.fn(async () => ({ account: { id: 'u1', displayName: 'Roman', email: null, provider: 'apple' as const } })),
@@ -552,6 +554,40 @@ describe('which sign-in buttons to show', () => {
     await h.trip.restore()
 
     expect(h.trip.providers.value).toEqual([])
+  })
+
+  // The client learns the providers from an anonymous session, and a visit that starts signed in
+  // never asks for one by itself. Signing out then showed "Signing in is not set up on this
+  // deployment yet" on a deployment where it is.
+  it('still offers them after signing out of a visit that started signed in', async () => {
+    const h = harness({ isSignedIn: true, signInProviders: [] } as never)
+    h.api.loadSignInProviders = vi.fn(async () => {
+      h.api.signInProviders = ['google']
+      return h.api.signInProviders
+    })
+
+    await h.trip.restore()
+    expect(h.trip.isSignedIn.value).toBe(true)
+    expect(h.trip.providers.value).toEqual(['google'])
+
+    h.trip.signOut()
+
+    expect(h.trip.isSignedIn.value).toBe(false)
+    expect(h.trip.providers.value).toEqual(['google'])
+  })
+
+  it('takes what the client knows by the time of signing out', async () => {
+    // The API could not be reached when the page opened, and answered later.
+    const h = harness({ isSignedIn: true, signInProviders: [] } as never)
+    h.api.loadSignInProviders = vi.fn(async () => { throw new Error('offline') })
+
+    await h.trip.restore()
+    expect(h.trip.providers.value).toEqual([])
+
+    h.api.signInProviders = ['google']
+    h.trip.signOut()
+
+    expect(h.trip.providers.value).toEqual(['google'])
   })
 })
 

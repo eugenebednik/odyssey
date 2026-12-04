@@ -6,7 +6,7 @@ import type { Trip } from '~/types/api'
 const trip = (overrides: Partial<Trip> = {}): Trip => ({
   code: 'K7M2PQ4T',
   name: 'Lisbon weekend',
-  shareUrl: 'https://odyssey-web.fly.dev/t/K7M2PQ4T',
+  shareUrl: 'https://odyssey.eugenebednik.com/t/K7M2PQ4T',
   expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
   youAreHost: true,
   sharedPlan: null,
@@ -96,7 +96,7 @@ describe('what the panel tells you', () => {
     expect(w.get('[data-test=trip-code]').text()).toBe('K7M2PQ4T')
     expect(w.get('[data-test=trip-copy]').text()).toContain('Copy invite link')
     // The URL is a title, not a wall of characters in the middle of the panel.
-    expect(w.get('[data-test=trip-link]').attributes('title')).toBe('https://odyssey-web.fly.dev/t/K7M2PQ4T')
+    expect(w.get('[data-test=trip-link]').attributes('title')).toBe('https://odyssey.eugenebednik.com/t/K7M2PQ4T')
   })
 
   it('counts who is actually on the map, not just who joined', () => {

@@ -170,9 +170,10 @@ public final class TripModel {
     // MARK: Account
 
     public func restore() async {
-        // Any call establishes a session, which is where the provider list comes from.
-        _ = try? await api.myTrips()
-        providers = await api.signInProviders
+        // The provider list comes with an anonymous session. A launch that starts signed in never
+        // asks for one by itself, so it is asked for here: otherwise signing out would find the
+        // list empty and the screen would say that signing in is not set up.
+        providers = (try? await api.loadSignInProviders()) ?? []
 
         guard await api.isSignedIn else { return }
         do {
@@ -201,6 +202,8 @@ public final class TripModel {
         await api.signOut()
         account = nil
         myTrips = []
+        // The buttons are about to be shown again: take what the client knows by now.
+        providers = await api.signInProviders
     }
 
     public func deleteAccount() async {

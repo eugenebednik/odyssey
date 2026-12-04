@@ -582,6 +582,64 @@ struct MemberViewTests {
     }
 }
 
+@Suite("Which sign-in buttons to show")
+@MainActor
+struct SignInProviderTests {
+    private let base = URL(string: "https://api.test")!
+    private let sessionWithGoogle = #"{"token":"anonymous","tokenType":"Bearer","expiresAt":"2099-01-01T00:00:00Z","signInProviders":["google"]}"#
+    private let account = #"{"account":{"id":"u1","displayName":"Roman","email":null,"provider":"google"}}"#
+
+    private func model(_ transport: FakeTransport, token: String?) -> TripModel {
+        TripModel(
+            api: APIClient(baseURL: base, transport: transport, accountStore: InMemoryAccountTokenStore(token: token)),
+            watcher: FakeWatcher(),
+            passes: MemoryPasses()
+        )
+    }
+
+    @Test func aSignedOutLaunchLearnsThemFromItsSession() async {
+        let transport = FakeTransport()
+        transport.enqueue(201, sessionWithGoogle)
+        let model = model(transport, token: nil)
+
+        await model.restore()
+
+        #expect(model.providers == ["google"])
+        #expect(!model.isSignedIn)
+        #expect(transport.paths == ["/v1/session"])
+    }
+
+    // A launch that starts signed in never asks for a session by itself, and the provider list
+    // comes with one. Signing out then showed "signing in is not set up" where it is.
+    @Test func signingOutOfALaunchThatStartedSignedInStillOffersThem() async {
+        let transport = FakeTransport()
+        transport.enqueue(201, sessionWithGoogle)
+        transport.enqueue(200, account)
+        transport.enqueue(200, #"{"trips":[]}"#)
+        let model = model(transport, token: "account-token")
+
+        await model.restore()
+        #expect(model.isSignedIn)
+        #expect(model.providers == ["google"])
+        #expect(transport.paths == ["/v1/session", "/v1/me", "/v1/trips"])
+
+        await model.signOut()
+
+        #expect(!model.isSignedIn)
+        #expect(model.providers == ["google"])
+    }
+
+    @Test func aDeploymentWithNoSignInOffersNone() async {
+        let transport = FakeTransport()
+        transport.enqueueSession()
+        let model = model(transport, token: nil)
+
+        await model.restore()
+
+        #expect(model.providers.isEmpty)
+    }
+}
+
 @Suite("Leaving a trip, and coming back")
 @MainActor
 struct LeavingTests {
