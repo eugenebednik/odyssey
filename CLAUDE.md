@@ -30,6 +30,17 @@ package). `docs/api-contract.md` is the source of truth — change it before any
   order; never let model output set geometry or times directly. The PDF is rendered from
   validated, escaped client data with remote fetching disabled.
 - Only `App\Integrations` may make HTTP calls; controllers never touch providers directly.
+- **The API runs under Octane, so nothing may outlive a request by accident.** A worker boots
+  the application once and answers hundreds of requests with it. A value kept in a static
+  property, a `static` variable, `once()`, or on a service that is built before the first
+  request is still there for the next visitor: code that was safe under php-fpm can now show
+  one request's data in another. Keep per-request values on objects the container builds
+  during the request, or in the cache store. The only long-lived service of ours is
+  `OutboundConnections` (the kept HTTPS connections; it holds no headers, tokens or cookies).
+  `tests/Feature/OctaneStateTest.php` fails on the common ways to break this. It does not
+  prove a change safe: review anything that adds a singleton, resolves a service in a
+  provider's `boot()`, or touches the `warm` list in `config/octane.php`. A change made by
+  hand on the machine (config, cache) shows only after a restart.
 - Google Geocoding/Weather put the key in the URL: never include URLs or chained HTTP
   exceptions in `UpstreamException` messages.
 - Design is Nocturne (see `design/README.md`): accent as lines/glow, never large fills. The time
