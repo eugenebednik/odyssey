@@ -2,6 +2,10 @@ name: Release
 
 # Every merge to main: CI → version tag → GitHub release → container images → deploy.
 #
+# A merge that touches nothing but documentation (the paths below) is not released. The deploy at
+# the end runs while the repository variable DEPLOY_ENABLED is 'true': deploy.yml then puts the two
+# images this run published on Fly.io, the API first.
+#
 # The version bump follows Conventional Commits in the merged commits:
 #   fix: …      → patch      feat: …  → minor      feat!: … / "BREAKING CHANGE:" → major
 # Anything else (docs, chore, …) still ships as a patch so main is always released.
