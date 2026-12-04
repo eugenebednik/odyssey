@@ -1,0 +1,59 @@
+# Known vulnerabilities in the API's and the web app's locked packages: `composer audit` (Packagist's
+# advisories) and `npm audit` (GitHub's advisory database, through npm). Dependabot raises alerts here, but on
+# the owner's private sites it showed none while `composer audit` found dozens (12 November and 3 December
+# 2026), so every repository that runs PHP also checks itself. It runs every night as well as on every push to
+# main: advisories are published without anyone pushing. A finding fails this workflow and GitHub emails the
+# failure. Releases don't wait for it (release.yml), so an urgent fix can still ship while an advisory is open.
+# In a public repository GitHub pauses the nightly run after 60 days without a commit (it emails first).
+name: Audit
+
+on:
+  schedule:
+    - cron: '53 5 * * *'
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  composer:
+    name: Composer packages (API)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: api
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.6'
+          coverage: none
+          tools: composer:v2
+
+      # The lock file is what production installs, so no install is needed.
+      - run: composer audit --locked --no-interaction
+
+  npm:
+    name: npm packages (web)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      # Reads package-lock.json, so it covers the build and test tools as well as what the web app ships.
+      - run: npm audit
