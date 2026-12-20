@@ -2,22 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CFBundleDevelopmentRegion</key>
-	<string>en</string>
-	<key>CFBundleDisplayName</key>
-	<string>Odyssey</string>
-	<key>CFBundleExecutable</key>
-	<string>$(EXECUTABLE_NAME)</string>
-	<key>CFBundleIdentifier</key>
-	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
-	<key>CFBundleInfoDictionaryVersion</key>
-	<string>6.0</string>
-	<key>CFBundleName</key>
-	<string>$(PRODUCT_NAME)</string>
-	<key>CFBundlePackageType</key>
-	<string>APPL</string>
-	<key>CFBundleShortVersionString</key>
-	<string>$(MARKETING_VERSION)</string>
+	<!-- Xcode generates most of Info.plist from the INFOPLIST_KEY_* settings in project.yml
+	     (display name, category, location text, orientations…), so Xcode's General tab shows
+	     and edits them there. This file holds only the keys that have no build setting, and
+	     Xcode merges it in. A key belongs in one place or the other, never both. -->
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -29,25 +17,17 @@
 				<string>$(GOOGLE_REVERSED_CLIENT_ID)</string>
 				<!-- odyssey://t/CODE opens a group trip. The share links we hand out are https,
 				     which would need Associated Domains to reach the app — and that entitlement
-				     needs a paid developer enrolment. This is the route that works without one. -->
+				     is not set up yet. This is the route that works without it. -->
 				<string>odyssey</string>
 			</array>
 		</dict>
 	</array>
-	<key>CFBundleVersion</key>
-	<string>$(CURRENT_PROJECT_VERSION)</string>
-	<key>LSRequiresIPhoneOS</key>
-	<true/>
 	<key>APIBaseURL</key>
 	<string>$(API_BASE_URL)</string>
 	<key>GoogleClientID</key>
 	<string>$(GOOGLE_CLIENT_ID)</string>
 	<key>GMSApiKey</key>
 	<string>$(GMS_API_KEY)</string>
-	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Odyssey uses your location once to show what is open around you right now. It is never stored.</string>
-	<key>ITSAppUsesNonExemptEncryption</key>
-	<false/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -58,25 +38,5 @@
 		<key>UIColorName</key>
 		<string>LaunchBackground</string>
 	</dict>
-	<key>UIUserInterfaceStyle</key>
-	<string>Dark</string>
-	<!-- An iPad is held every which way, and is expected to say so: all four, including
-	     upside-down, which a phone has no use for. Multitasking is left on, so the layout
-	     decides from the width it is actually given rather than from the orientation. -->
-	<key>UISupportedInterfaceOrientations~ipad</key>
-	<array>
-		<string>UIInterfaceOrientationPortrait</string>
-		<string>UIInterfaceOrientationPortraitUpsideDown</string>
-		<string>UIInterfaceOrientationLandscapeLeft</string>
-		<string>UIInterfaceOrientationLandscapeRight</string>
-	</array>
-	<key>UISupportedInterfaceOrientations</key>
-	<array>
-		<string>UIInterfaceOrientationPortrait</string>
-		<!-- Landscape moves the sheet to a sidebar, which is the right shape for a map held
-		     sideways. Upside-down stays off: a phone has nothing to gain from it. -->
-		<string>UIInterfaceOrientationLandscapeLeft</string>
-		<string>UIInterfaceOrientationLandscapeRight</string>
-	</array>
 </dict>
 </plist>

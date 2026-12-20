@@ -1,7 +1,8 @@
 # Getting Odyssey onto the App Store
 
-Written against the app as it stands on 2026-10-05. Three things in here are **code we have not
-written yet** and will fail review on their own; they are marked ⚠ and listed again at the end.
+Written against the app as it stands on 2026-10-05, updated 2026-12-20. Two things in here are
+**code we have not written yet** and will fail review on their own; they are marked ⚠ and listed
+again at the end.
 
 Order matters: the enrolment unblocks everything else, and the three code gaps are worth closing
 before the first upload rather than after a rejection.
@@ -9,6 +10,8 @@ before the first upload rather than after a rejection.
 ---
 
 ## 1. Enrol in the Apple Developer Program — $99/year
+
+**Done 2026-12-20** (individual, team `22NA7AQ45D`).
 
 <https://developer.apple.com/programs/enroll/>
 
@@ -70,16 +73,21 @@ everyone's positions inside them and its saved plans. **Neither client exposes i
 the plumbing (`deleteAccount`); both need the button, with a confirmation and plain words about
 what goes.
 
-### ⚠ C. A privacy manifest is required
+### C. A privacy manifest is required — done
 
-`PrivacyInfo.xcprivacy` does not exist in the project. Since May 2024 it is required, and
-missing it fails automated validation on upload. It must declare:
+`ios/Odyssey/Resources/PrivacyInfo.xcprivacy`, added 2026-12-20. Without it an upload fails
+automated validation (the app uses UserDefaults). It declares:
 
-- **UserDefaults** — reason `CA92.1` (app's own data). We use it for preferences and trip passes.
-- **Location** — collected, linked to identity (a trip member's position sits beside their name),
-  used for App Functionality, not for tracking.
-- **Email address** and **Name** — collected when signing in, linked to identity, App Functionality.
+- **UserDefaults** — reason `CA92.1` (app's own data): preferences, trip passes, the legal text.
+- **Precise location** — collected, linked to identity (a trip member's position sits beside
+  their name), App Functionality, not tracking.
+- **Name**, **Email address**, **User ID** (the sign-in provider's account id) — collected when
+  signing in, linked, App Functionality.
+- **Other user content** — saved plans, trip names, a trip's shared day plan. Linked, App
+  Functionality.
 - **No tracking**: `NSPrivacyTracking` is `false` and there are no tracking domains.
+
+The Google Maps SDK ships its own manifest inside its bundle; Xcode merges the two.
 
 ## 5. App privacy answers
 
@@ -88,7 +96,13 @@ manifest and with `docs/` — the privacy policy at <https://odyssey.eugenebedni
 thing to keep them honest against:
 
 - **Precise location** — collected, linked to the user, App Functionality. Not used for tracking.
-- **Email, name** — collected on sign-in, linked, App Functionality.
+- **Email, name, user ID** — collected on sign-in, linked, App Functionality.
+- **Other user content** — saved plans and trip names, linked, App Functionality.
+- **What the Google Maps SDK collects** — the form covers third-party SDKs too. Its own manifest
+  (`GoogleMaps.bundle/PrivacyInfo.xcprivacy` in the built app) declares, for Analytics: crash
+  data, performance data and product interaction (not linked), and a device ID and "other data"
+  (linked; the device ID also for App Functionality). None of it is tracking. Re-read that file
+  when the SDK is updated, and see Xcode → Organizer → the archive → *Generate Privacy Report*.
 - **Not collected**: contacts, photos, browsing history, advertising identifiers, purchases.
 - **Tracking**: no.
 
@@ -163,6 +177,7 @@ Expect 24–48 hours. Common rejections for an app like this:
 
 1. **Sign in with Apple** on iOS — the API half is done.
 2. **Delete account** in both clients — the API half is done; neither UI exposes it.
-3. **`PrivacyInfo.xcprivacy`** — does not exist.
+
+(The privacy manifest, once the third item here, was added on 2026-12-20.)
 
 Everything else on this page is account setup, metadata and paperwork.

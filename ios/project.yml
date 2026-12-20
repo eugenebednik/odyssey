@@ -50,7 +50,23 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2" # iPhone and iPad
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
-        GENERATE_INFOPLIST_FILE: NO
+        # Info.plist is generated from the INFOPLIST_KEY_* settings below, which are what
+        # Xcode's General and Info tabs show and edit, and merged with Resources/Info*.plist,
+        # which keeps only the keys that have no build setting. Change these here, not in
+        # Xcode: the project is regenerated from this file.
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Odyssey
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.travel
+        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: "Odyssey uses your location to find what is open around you, and searches do not keep it. In a group trip, the other members see where you are only while you have sharing turned on."
+        # HTTPS only, which is exempt: no export compliance question on each upload.
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+        INFOPLIST_KEY_UIUserInterfaceStyle: Dark
+        # Landscape moves the sheet to a sidebar, which is the right shape for a map held
+        # sideways. Upside-down stays off on a phone, which has nothing to gain from it.
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        # An iPad is held every which way, and is expected to say so: all four. Multitasking
+        # is left on, so the layout decides from the width it is given, not the orientation.
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         ENABLE_USER_SCRIPT_SANDBOXING: YES
       configs:
         # Debug alone may talk plain HTTP to the local API; Release keeps ATS fully on.
