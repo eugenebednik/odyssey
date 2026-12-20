@@ -10,9 +10,11 @@ import SwiftUI
 struct MemberTripView: View {
     let model: PlannerModel
     @Bindable var trips: TripModel
+    /// The trip sheet: who is here, the invite to pass on.
+    let onOpenTrip: () -> Void
 
     /// Leaving is not a thing to do by brushing a button, and not a thing to hide either: it is
-    /// how somebody gets their own app back. One tap arms it, the second does it.
+    /// how somebody gets their own app back. It asks first, and says what happens.
     @State private var confirmingLeave = false
 
     private var hostName: String {
@@ -39,17 +41,17 @@ struct MemberTripView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("On \(hostName)'s trip").odyMono(Theme.mutedDeep)
+            Text("On \(hostName)’s trip").odyMono()
 
             if let route = trips.route {
                 // The one thing a member wants: where to go now, and how long it takes them.
                 VStack(alignment: .leading, spacing: 7) {
-                    Text("Head for").odyMono(Theme.mutedDeep)
+                    Text("Head for").odyMono()
                     Text(route.stop.name).odyFont(16).foregroundStyle(Theme.text)
                     HStack(spacing: 10) {
                         if let eta { Text(eta).odyMono(Theme.accentText) }
                         if let arrive = route.stop.arrive {
-                            Text("group there \(arrive)").odyMono(Theme.mutedDeep)
+                            Text("group there \(arrive)").odyMono()
                         }
                         Spacer(minLength: 0)
                     }
@@ -72,7 +74,7 @@ struct MemberTripView: View {
                     .padding(.vertical, 6).padding(.horizontal, 10)
                     .background(RoundedRectangle(cornerRadius: 8).stroke(Theme.warning.opacity(0.35), lineWidth: 1))
             } else if trips.routing {
-                Text("Working out your way there…").odyFont(11).foregroundStyle(Theme.textTertiary)
+                Text("Working out your way there…").odyFont(12).foregroundStyle(Theme.muted)
             } else if trips.sharedStops.isEmpty {
                 Text("\(hostName) has not shared a plan yet. You will see it here, and everyone's pins on the map.")
                     .odyFont(12.5).foregroundStyle(Theme.textSecondary)
@@ -81,16 +83,20 @@ struct MemberTripView: View {
                 Text(model.location == nil
                     ? "Odyssey needs to know where you are before it can show you the way there."
                     : "Could not work out your way there. It will try again in a moment.")
-                    .odyFont(11).foregroundStyle(Theme.textTertiary)
+                    .odyFont(12).foregroundStyle(Theme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            // Joining shared nothing; this is where a member chooses to be seen. Without it the
+            // host's map shows a name with no pin and nobody on this phone can say why.
+            TripShareToggle(trips: trips)
+
             if !trips.sharedStops.isEmpty {
                 HStack {
-                    Text(title).odyMono(Theme.mutedDeep)
+                    Text(title).odyMono()
                     Spacer()
                     Text("\(trips.sharedStops.count) \(trips.sharedStops.count == 1 ? "stop" : "stops")")
-                        .odyMono(Theme.mutedDeep)
+                        .odyMono()
                 }
                 .padding(.top, 2)
 
@@ -102,13 +108,13 @@ struct MemberTripView: View {
                     } label: {
                         HStack(spacing: 10) {
                             Text(String(format: "%02d", index + 1))
-                                .odyMono(trips.route?.stop.index == index ? Theme.accent : Theme.mutedDeep)
+                                .odyMono(trips.route?.stop.index == index ? Theme.accent : Theme.mutedDim)
                             Text(stop.name)
                                 .odyFont(12.5)
                                 .foregroundStyle(trips.route?.stop.index == index ? Theme.text : Theme.textTertiary)
                                 .lineLimit(1)
                             Spacer(minLength: 0)
-                            if let arrive = stop.arrive { Text(arrive).odyMono(Theme.mutedDeep) }
+                            if let arrive = stop.arrive { Text(arrive).odyMono() }
                         }
                         .padding(.vertical, 6)
                         .contentShape(Rectangle())
@@ -119,32 +125,27 @@ struct MemberTripView: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Button {
-                    if confirmingLeave {
-                        Task { await trips.leave() }
-                    } else {
-                        confirmingLeave = true
-                    }
-                } label: {
-                    Text(confirmingLeave ? "Tap again to leave" : "Leave trip")
-                        .odyFont(12)
-                        .foregroundStyle(confirmingLeave ? Theme.warning : Theme.textTertiary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .frame(minHeight: Theme.hitTarget)
+            // Who else is here and the invite to pass on live in the trip sheet.
+            TripEntryRow(trips: trips, action: onOpenTrip)
+                .padding(.top, 4)
 
-                if confirmingLeave {
-                    Text("Your pin and your name go. The trip carries on without you, and you can rejoin from here.")
-                        .odyFont(11)
-                        .foregroundStyle(Theme.textTertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            Button {
+                confirmingLeave = true
+            } label: {
+                Text("Leave trip")
+                    .odyFont(14)
+                    .foregroundStyle(Theme.warning)
+                    .frame(maxWidth: .infinity, minHeight: Theme.hitTarget, alignment: .leading)
+                    .contentShape(Rectangle())
             }
-            .padding(.top, 4)
-            .overlay(alignment: .top) { Theme.hairline(0.08).frame(height: 1) }
+            .buttonStyle(.plain)
+            .disabled(trips.busy)
+            .confirmationDialog("Leave this trip?", isPresented: $confirmingLeave, titleVisibility: .visible) {
+                Button("Leave trip", role: .destructive) { Task { await trips.leave() } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Your pin and your name go. The trip carries on without you, and you can rejoin from this phone.")
+            }
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)

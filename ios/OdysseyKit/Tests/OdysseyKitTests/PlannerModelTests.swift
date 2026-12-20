@@ -78,7 +78,7 @@ struct PlannerModelTests {
 
     @Test(arguments: [
         (LocationError.denied, "Location access is off"),
-        (LocationError.timedOut, "GPS fix in time"),
+        (LocationError.timedOut, "find where you are in time"),
         (LocationError.unavailable, "couldn’t get your location"),
     ])
     func deviceFailureStaysAtTheGateWithAMessage(failure: LocationError, fragment: String) async {
@@ -148,7 +148,7 @@ struct PlannerModelTests {
 
     @Test func locatingMessageDistinguishesGpsFromLookup() async {
         let model = makeModel()
-        #expect(model.locatingMessage == "Acquiring GPS fix…")
+        #expect(model.locatingMessage == "Finding where you are…")
         await model.pickLocation("Porto")
         #expect(model.locatingMessage == "Finding Porto…")
     }
@@ -328,14 +328,49 @@ struct PlannerModelTests {
         #expect(model.sheetHeight == 440)
     }
 
-    @Test func sheetDoesNotExpandWithoutResults() async {
+    // What sits under the prompt can be taller than the idle sheet (somebody else's trip, larger
+    // text). A sheet that cannot be pulled up hid it, with a handle that did nothing.
+    @Test func theIdleSheetCanBePulledUp() async {
         let model = makeModel()
         await model.useDeviceLocation()
+        #expect(model.canResizeSheet)
 
         model.toggleSheet()
+        #expect(model.sheetHeight == 640)
 
-        #expect(model.sheet == .half)
+        model.toggleSheet()
         #expect(model.sheetHeight == 210)
+    }
+
+    @Test func aSearchFromAPulledUpIdleSheetStillArrivesAtHalfHeight() async {
+        let model = makeModel()
+        await model.useDeviceLocation()
+        model.setSheet(.full)
+
+        model.prompt = "Show me museums"
+        await model.submit()
+
+        #expect(model.phase == .results)
+        #expect(model.sheetHeight == 320)
+    }
+
+    @Test func theGateHasNoSheetToPullUp() {
+        let model = makeModel()
+        #expect(!model.canResizeSheet)
+        model.toggleSheet()
+        #expect(model.sheetHeight == 0)
+    }
+
+    // iOS asks once. After that only Settings can turn location back on, and the gate has to
+    // know that to offer the button that works instead of one that silently does nothing.
+    @Test func aRefusalIsRememberedAsARefusal() async {
+        let refused = makeModel(locator: FakeLocator(result: .failure(LocationError.denied)))
+        await refused.useDeviceLocation()
+        #expect(refused.locationDenied)
+
+        let timedOut = makeModel(locator: FakeLocator(result: .failure(LocationError.timedOut)))
+        await timedOut.useDeviceLocation()
+        #expect(!timedOut.locationDenied)
     }
 
     @Test func sheetHeightsMatchTheDesign() {

@@ -74,13 +74,13 @@ private key and an authorization-code exchange, which is a client secret Odyssey
 far. Deleting the account erases everything on our side either way; the person can also remove
 Odyssey under Settings → Apple ID → Sign in with Apple.
 
-### ⚠ B. The app must let people delete their account
+### B. The app must let people delete their account — done on the iPhone
 
 Guideline **5.1.1(v)**. An app that creates an account must offer deletion *inside the app* —
-not a web page, not an email. `DELETE /v1/me` exists and erases the account, its trips,
-everyone's positions inside them and its saved plans. **Neither client exposes it.** Both have
-the plumbing (`deleteAccount`); both need the button, with a confirmation and plain words about
-what goes.
+not a web page, not an email. `DELETE /v1/me` erases the account, its trips, everyone's
+positions inside them and its saved plans. On the iPhone it is in the trip sheet: the account
+button by "Done" → **Delete account…**, which asks first and says what goes. That is what
+review checks. The website does not have it yet; it is worth adding, but review does not need it.
 
 ### C. A privacy manifest is required — done
 
@@ -209,8 +209,8 @@ Expect 24–48 hours. Common rejections for an app like this:
 
 ## The short version of what is still code
 
-1. **Sign in with Apple** — built on iOS; switch it on with `APPLE_CLIENT_IDS` on Fly.
-2. **Delete account** in both clients — the API half is done; neither UI exposes it.
+1. **Sign in with Apple** — built on iOS and switched on (`APPLE_CLIENT_IDS` on Fly, 2026-12-20).
+2. **Delete account** — on the iPhone (design pass, 2026-12-20). The website still lacks it.
 
 (The privacy manifest, once the third item here, was added on 2026-12-20.)
 

@@ -23,7 +23,7 @@ settings:
     STRING_CATALOG_GENERATE_SYMBOLS: YES
     MARKETING_VERSION: "0.1.0"
     # Every upload to App Store Connect needs a higher build number than the last.
-    CURRENT_PROJECT_VERSION: "2"
+    CURRENT_PROJECT_VERSION: "3"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
 
 packages:
