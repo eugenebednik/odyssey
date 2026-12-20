@@ -1,8 +1,8 @@
 # Getting Odyssey onto the App Store
 
-Written against the app as it stands on 2026-10-05, updated 2026-12-20. Two things in here are
-**code we have not written yet** and will fail review on their own; they are marked ⚠ and listed
-again at the end.
+Written against the app as it stands on 2026-10-05, updated 2026-12-20. One thing in here is
+**code we have not written yet** and will fail review on its own; it is marked ⚠ and listed
+again at the end, with Sign in with Apple, which is built but not yet switched on.
 
 Order matters: the enrolment unblocks everything else, and the three code gaps are worth closing
 before the first upload rather than after a rejection.
@@ -58,12 +58,21 @@ If "Odyssey" is taken, the store name can differ from the name on the home scree
 
 ## 4. The three things that will fail review
 
-### ⚠ A. Sign in with Apple is mandatory
+### A. Sign in with Apple is mandatory — built, needs switching on
 
 Guideline **4.8**. An app offering a third-party sign-in — we offer Google — must also offer
-Sign in with Apple. The code path exists: the API verifies Apple tokens already, and both
-clients hide a provider the deployment has not configured. What is missing is the iOS client
-flow (`ASAuthorizationAppleIDProvider`) and the configuration in §2.
+Sign in with Apple. The iPhone app has it (added 2026-12-20): the system button, above Google's
+and the same size, shown when the API lists Apple. The API verifies Apple tokens already.
+
+Still to do: set `APPLE_CLIENT_IDS=com.eugenebednik.odyssey` on Fly (`docs/sign-in-setup.md` §3),
+after the web build that hides its mock Apple button is deployed. Until then the button does not
+appear, and a reviewer would see Google alone.
+
+One open question for later: since 2022 Apple asks apps that delete a Sign in with Apple account
+to also revoke the person's Apple tokens through its REST API. That needs a Sign in with Apple
+private key and an authorization-code exchange, which is a client secret Odyssey has avoided so
+far. Deleting the account erases everything on our side either way; the person can also remove
+Odyssey under Settings → Apple ID → Sign in with Apple.
 
 ### ⚠ B. The app must let people delete their account
 
@@ -175,7 +184,7 @@ Expect 24–48 hours. Common rejections for an app like this:
 
 ## The short version of what is still code
 
-1. **Sign in with Apple** on iOS — the API half is done.
+1. **Sign in with Apple** — built on iOS; switch it on with `APPLE_CLIENT_IDS` on Fly.
 2. **Delete account** in both clients — the API half is done; neither UI exposes it.
 
 (The privacy manifest, once the third item here, was added on 2026-12-20.)

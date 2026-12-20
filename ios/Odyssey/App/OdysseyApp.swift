@@ -51,8 +51,8 @@ struct OdysseyApp: App {
     /// A trip code out of either shape of link.
     ///
     /// `https://odyssey.eugenebednik.com/t/CODE` is what the apps hand out, and it reaches here only
-    /// with Associated Domains — an entitlement that needs a paid developer enrolment. Until
-    /// then `odyssey://t/CODE` is the route that works, so both are accepted.
+    /// with Associated Domains — an entitlement not set up yet. Until then `odyssey://t/CODE` is
+    /// the route that works, so both are accepted.
     static func tripCode(from url: URL) -> String? {
         if url.scheme == "odyssey" {
             // odyssey://t/CODE puts "t" in the host and the code in the path.
@@ -66,16 +66,25 @@ struct OdysseyApp: App {
         return parts[1]
     }
 
-    private func signIn() {
-        Task {
-            do {
-                let idToken = try await google.signIn(presentingFrom: nil)
-                await trips.signIn(provider: "google", idToken: idToken, name: nil)
-            } catch GoogleSignIn.Failure.cancelled {
-                // Backing out of the sheet is not an error worth shouting about.
-            } catch {
-                trips.reportSignInProblem()
+    private func signIn(_ choice: SignInChoice) {
+        switch choice {
+        case .google:
+            Task {
+                do {
+                    let idToken = try await google.signIn(presentingFrom: nil)
+                    await trips.signIn(provider: "google", idToken: idToken, name: nil)
+                } catch GoogleSignIn.Failure.cancelled {
+                    // Backing out of the sheet is not an error worth shouting about.
+                } catch {
+                    trips.reportSignInProblem()
+                }
             }
+        case .apple(.signedIn(let idToken, let name)):
+            Task { await trips.signIn(provider: "apple", idToken: idToken, name: name) }
+        case .apple(.cancelled):
+            break
+        case .apple(.failed):
+            trips.reportSignInProblem("Could not sign in with Apple. Try again.")
         }
     }
 }

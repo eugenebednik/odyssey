@@ -201,3 +201,28 @@ describe('a trip you left', () => {
     expect(w.find('[data-test=trip-rejoin]').exists()).toBe(false)
   })
 })
+
+describe('signing in', () => {
+  const signedOut = (providers: ('apple' | 'google')[]) =>
+    mount(GroupTripPanel, {
+      props: { ...base, providers, googleClientId: 'web-client.apps.googleusercontent.com' },
+      global: { stubs: { GoogleSignInButton: true } },
+    })
+
+  // The API lists Apple once the iPhone app can use it, but the web has no Apple flow of its
+  // own yet: outside development its button could only fail, so it is not offered.
+  it('does not offer Apple on the web outside development', () => {
+    const w = signedOut(['apple', 'google'])
+
+    expect(w.find('[data-test=sign-in-apple]').exists()).toBe(false)
+    expect(w.findComponent({ name: 'GoogleSignInButton' }).exists()).toBe(true)
+    expect(w.find('[data-test=no-providers]').exists()).toBe(false)
+  })
+
+  it('says signing in is not set up when Apple is all there is', () => {
+    const w = signedOut(['apple'])
+
+    expect(w.find('[data-test=sign-in-apple]').exists()).toBe(false)
+    expect(w.find('[data-test=no-providers]').exists()).toBe(true)
+  })
+})

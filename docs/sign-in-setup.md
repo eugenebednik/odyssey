@@ -40,7 +40,9 @@ including it keeps App Store review clean.
      - Domains: `odyssey.eugenebednik.com` and `odyssey-web.fly.dev`
      - Return URLs: `https://odyssey.eugenebednik.com/` and `https://odyssey-web.fly.dev/` (Apple
        rejects bare domains here.)
-4. In Xcode, add the **Sign in with Apple** capability to the Odyssey target.
+4. The Odyssey target already asks for the capability (`ios/Odyssey/Resources/Odyssey.entitlements`).
+   Automatic signing turns it on for the App ID the first time a build needs it, so step 2 is
+   only a check.
 
 ```
 APPLE_CLIENT_IDS=com.eugenebednik.odyssey,com.eugenebednik.odyssey.web
@@ -48,6 +50,18 @@ APPLE_CLIENT_IDS=com.eugenebednik.odyssey,com.eugenebednik.odyssey.web
 
 The iPhone app sends the bundle id as its audience; the web app sends the Services ID. Both must
 be listed or one of the two platforms will be rejected.
+
+**Today only the iPhone app has a real Apple flow** (`ios/Odyssey/Services/AppleSignIn.swift`,
+the system's Sign in with Apple button). The web's Apple button reaches only the local mock
+verifier, so outside development it is hidden even when the API lists Apple. Until the web flow
+exists, step 3 can wait and the bundle id alone is enough:
+
+```
+APPLE_CLIENT_IDS=com.eugenebednik.odyssey
+```
+
+Set it only once a web build that hides its mock Apple button is deployed; otherwise the live
+site shows a button that can only fail.
 
 **Apple sends a name once.** On the very first authorisation, and never again. The client passes
 it along as `name` and we use it only when the token itself carries none. If you wipe the
@@ -90,7 +104,7 @@ On Fly:
 
 ```sh
 flyctl secrets set -a odyssey-planner-api \
-  APPLE_CLIENT_IDS='com.eugenebednik.odyssey,com.eugenebednik.odyssey.web' \
+  APPLE_CLIENT_IDS='com.eugenebednik.odyssey' \
   GOOGLE_OAUTH_CLIENT_IDS='<web>,<ios>' \
   ODYSSEY_WEB_URL='https://odyssey.eugenebednik.com'
 ```

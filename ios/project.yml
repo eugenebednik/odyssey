@@ -16,7 +16,8 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    # Every upload to App Store Connect needs a higher build number than the last.
+    CURRENT_PROJECT_VERSION: "2"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
 
 packages:
@@ -42,9 +43,10 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.eugenebednik.odyssey
         # Running on a real device needs a team. Automatic signing plus a DEVELOPMENT_TEAM
-        # in Config.xcconfig is enough — a free Apple ID's Personal Team works, with the
-        # usual 7-day limit on the installed build. The simulator needs neither.
+        # in Config.xcconfig is enough. It must be a paid team: a free Personal Team cannot
+        # sign the Sign in with Apple entitlement. The simulator needs neither.
         CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: Odyssey/Resources/Odyssey.entitlements
         DEVELOPMENT_TEAM: $(DEVELOPMENT_TEAM)
         PRODUCT_NAME: Odyssey
         TARGETED_DEVICE_FAMILY: "1,2" # iPhone and iPad

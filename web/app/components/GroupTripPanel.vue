@@ -47,6 +47,13 @@ const emit = defineEmits<{
 }>()
 
 const available = computed(() => props.providers ?? [])
+/**
+ * The web has no real Sign in with Apple flow yet (it needs an Apple Services ID), so its Apple
+ * button only ever reached the local mock verifier. The API now lists Apple whenever the iPhone
+ * app can use it, so outside development the button would be one that can only fail: hidden.
+ */
+const offersApple = computed(() => import.meta.dev && available.value.includes('apple'))
+const offersGoogle = computed(() => available.value.includes('google') && !!props.googleClientId)
 /** A problem getting as far as Google — a blocked pop-up, say — rather than an API error. */
 const signInProblem = ref<string | null>(null)
 
@@ -316,20 +323,20 @@ function confirmDestructive(action: 'end' | 'leave'): void {
     <!-- 4. Signed out. Everything else in Odyssey works without this. -->
     <div v-else class="ody-trip-body" data-test="trip-signed-out">
       <p class="ody-trip-copy">Planning works without an account. Sign in to start a group trip and see where everyone is.</p>
-      <div v-if="available.length" class="ody-trip-row">
+      <div v-if="offersApple || offersGoogle" class="ody-trip-row">
         <button
-          v-if="available.includes('apple')" type="button" class="ody-chip2 ody-trip-provider"
+          v-if="offersApple" type="button" class="ody-chip2 ody-trip-provider"
           :disabled="busy" data-test="sign-in-apple" @click="emit('sign-in', 'apple')"
         >
            Sign in with Apple
         </button>
         <GoogleSignInButton
-          v-if="available.includes('google') && googleClientId"
+          v-if="offersGoogle && googleClientId"
           :client-id="googleClientId" :disabled="busy"
           @credential="emit('google-credential', $event)" @failed="signInProblem = $event"
         />
       </div>
-      <p v-if="available.length" class="ody-trip-note">No password. We keep your name, and your email if the provider gives us one.</p>
+      <p v-if="offersApple || offersGoogle" class="ody-trip-note">No password. We keep your name, and your email if the provider gives us one.</p>
       <p v-else class="ody-trip-note" data-test="no-providers">Signing in is not set up on this deployment yet, so group trips are unavailable. Everything else works as usual.</p>
     </div>
   </section>
