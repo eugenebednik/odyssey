@@ -108,6 +108,8 @@ dependencies {
     implementation(libs.activity.compose)
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.lifecycle.process)
+    implementation(libs.lifecycle.viewmodel.compose)
+    implementation(libs.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.play.services)
 
@@ -118,5 +120,6 @@ dependencies {
     implementation(libs.play.services.location)
     implementation(libs.browser)
 
-    testImplementation(kotlin("test"))
+    // JUnit 4: the runner Android's unit-test tasks use without extra set-up.
+    testImplementation(kotlin("test-junit"))
 }

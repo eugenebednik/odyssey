@@ -1,6 +1,8 @@
 package com.eugenebednik.odyssey.core
 
+import java.time.Instant
 import java.time.LocalDateTime
+import java.time.ZoneId
 import java.util.Locale
 
 /**
@@ -34,12 +36,19 @@ data class WallClock(
         null
     }
 
+    /** The moment this wall-clock time names in [zone]. */
+    fun toInstant(zone: ZoneId = ZoneId.systemDefault()): Instant? = toLocalDateTime()?.atZone(zone)?.toInstant()
+
     override fun compareTo(other: WallClock): Int =
         compareValuesBy(this, other, { it.year }, { it.month }, { it.day }, { it.hour }, { it.minute })
 
     companion object {
         fun of(dateTime: LocalDateTime) =
             WallClock(dateTime.year, dateTime.monthValue, dateTime.dayOfMonth, dateTime.hour, dateTime.minute)
+
+        /** What the clocks in [zone] read at [instant]. */
+        fun of(instant: Instant, zone: ZoneId = ZoneId.systemDefault()): WallClock =
+            of(LocalDateTime.ofInstant(instant, zone))
 
         fun now(): WallClock = of(LocalDateTime.now())
 

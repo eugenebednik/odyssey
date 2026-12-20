@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Release builds talk HTTPS only. The debug build adds the emulator's and the Mac's local
+     addresses (src/debug/res/xml), for a local API. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>

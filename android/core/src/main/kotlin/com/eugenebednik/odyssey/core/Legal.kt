@@ -149,9 +149,16 @@ data class LegalContent(
          * wins whenever one has been fetched.
          */
         val bundled: LegalContent by lazy {
-            val text = LegalContent::class.java.getResourceAsStream("legal-bundled.json")
+            bundledJson.takeIf { it.isNotEmpty() }
+                ?.let { runCatching { OdysseyJson.decodeFromString(Serializer, it) }.getOrNull() }
+                ?: fallback
+        }
+
+        /** The compiled-in JSON itself; empty if the resource is missing from the build. */
+        internal val bundledJson: String by lazy {
+            LegalContent::class.java.getResourceAsStream("legal-bundled.json")
                 ?.use { it.readBytes().decodeToString() }
-            text?.let { runCatching { OdysseyJson.decodeFromString(Serializer, it) }.getOrNull() } ?: fallback
+                ?: ""
         }
     }
 }

@@ -2,13 +2,27 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- While the app is open only. There is no ACCESS_BACKGROUND_LOCATION and no foreground
+         service: the privacy policy promises position sharing stops when Odyssey leaves the
+         screen, and this is what makes that true. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
 
     <application
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"
         android:theme="@style/Theme.Odyssey">
+
+        <!-- Empty in a build without a key: the app then draws its placeholder map. -->
+        <meta-data
+            android:name="com.google.android.geo.API_KEY"
+            android:value="${mapsApiKey}" />
 
         <activity
             android:name=".MainActivity"
@@ -18,6 +32,27 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- App Links: a trip invite (/t/CODE) or a shared plan (/p/ID) opens here once
+                 the website's /.well-known/assetlinks.json names this app's signing key.
+                 Until then Android offers the browser, which shows the same thing. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="odyssey.eugenebednik.com" />
+                <data android:pathPrefix="/t/" />
+                <data android:pathPrefix="/p/" />
+            </intent-filter>
+
+            <!-- odyssey://t/CODE and odyssey://p/ID, as on the iPhone. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="odyssey" />
             </intent-filter>
         </activity>
     </application>
