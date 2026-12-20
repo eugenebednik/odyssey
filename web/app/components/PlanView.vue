@@ -20,7 +20,7 @@ const props = withDefaults(
   }>(),
   { timeFormat: '24h' },
 )
-defineEmits<{ export: []; back: []; reset: []; replan: []; focus: [id: string]; share: [] }>()
+defineEmits<{ export: []; back: []; replan: []; focus: [id: string]; share: [] }>()
 
 const verb = computed(() => (props.plan.mode === 'drive' ? 'Drive' : 'Walk'))
 const leg = (minutes: number, meters: number) => `${verb.value} ${formatWalk(minutes)} · ${formatDistance(meters, props.unit)}`
@@ -42,6 +42,11 @@ const n2 = (n: number) => String(n).padStart(2, '0')
 <template>
   <section class="ody-fx" data-test="plan" aria-label="Your day" style="display: flex; flex-direction: column; min-height: 0; flex: 1">
     <div class="ody-scroll" style="flex: 1; min-height: 0; padding: 0 12px 12px">
+      <!-- Back sits where back is expected: top left, before the thing it leaves. It used to be
+           the third of four buttons crowded into the footer. -->
+      <button type="button" class="btn btn-ghost ody-plan-back" data-test="back" aria-label="Back to results" @click="$emit('back')">
+        ‹ Results
+      </button>
       <div style="display: flex; align-items: center; gap: 10px; padding: 2px 10px 10px">
         <span class="ody-mono" style="color: #9184d9" data-test="plan-title">Your day · {{ formatPlanDate(plan.date) }}</span>
         <span style="flex: 1; height: 1px; background: linear-gradient(to right, rgba(145, 132, 217, 0.5), transparent)" />
@@ -103,7 +108,9 @@ const n2 = (n: number) => String(n).padStart(2, '0')
       </ol>
     </div>
 
-    <div style="padding: 10px 22px 14px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
+    <!-- Two actions, one of them primary: keep the plan, or hand it to the group. Starting over is
+         one step back, on the results, where it belongs. -->
+    <div class="ody-plan-footer">
       <button type="button" class="ody-glowbtn" data-test="export" style="flex: 1; min-height: 40px; white-space: nowrap" :disabled="exporting" :aria-busy="exporting" @click="$emit('export')">
         <span v-if="exporting" class="ody-spinner" aria-hidden="true" />{{ exporting ? 'Preparing PDF…' : 'Export PDF' }}
       </button>
@@ -114,7 +121,7 @@ const n2 = (n: number) => String(n).padStart(2, '0')
            teaches nobody that this exists. -->
       <button
         v-if="tripName || canStartTrip" type="button" class="btn btn-secondary" data-test="plan-share-trip"
-        style="min-height: 40px; white-space: nowrap" :disabled="sharing || sharedWithTrip"
+        style="flex: 1; min-height: 40px; white-space: nowrap" :disabled="sharing || sharedWithTrip"
         :title="tripName ? `Everyone in ${tripName} sees this plan` : 'Start a group trip around this plan'"
         @click="$emit('share')"
       >
@@ -124,8 +131,9 @@ const n2 = (n: number) => String(n).padStart(2, '0')
             ? 'Sharing…'
             : tripName ? 'Add to group trip' : 'Start a group trip' }}
       </button>
-      <button type="button" class="btn btn-secondary" data-test="back" style="min-height: 40px; white-space: nowrap" @click="$emit('back')">Back to results</button>
-      <button type="button" class="btn btn-ghost" data-test="plan-reset" style="font-size: 12px; white-space: nowrap" @click="$emit('reset')">New request</button>
     </div>
+    <!-- What starting or adding to a trip produced (the invite, or what went wrong), where the
+         button was pressed. -->
+    <slot name="after-actions" />
   </section>
 </template>

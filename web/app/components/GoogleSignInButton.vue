@@ -54,15 +54,42 @@ function nonceClaim(idToken: string): string | null {
   }
 }
 
+/**
+ * Closing Google's window sends nothing back, so the button used to wait on "Waiting for Google…"
+ * until the page was reloaded. When the person comes back to this page and that window is gone,
+ * the button is theirs again. It keeps listening, though: if the window was only behind this one
+ * and finishes later, the sign-in still goes through rather than being thrown away.
+ */
+let releaseTimer: ReturnType<typeof setTimeout> | undefined
+let deadline: ReturnType<typeof setTimeout> | undefined
+
+function release(): void {
+  clearTimeout(releaseTimer)
+  clearTimeout(deadline)
+  window.removeEventListener('focus', onReturn)
+  busy.value = false
+}
+
+function onReturn(): void {
+  clearTimeout(releaseTimer)
+  // A finished sign-in posts its message and then closes; give it a moment to arrive first.
+  releaseTimer = setTimeout(() => {
+    if (busy.value && (!popup || popup.closed)) release()
+  }, 1200)
+}
+
 function cleanUp(): void {
   if (onMessage) window.removeEventListener('message', onMessage)
   onMessage = null
   popup = null
-  busy.value = false
+  release()
 }
 
 function signIn(): void {
   if (props.disabled || busy.value || !props.clientId) return
+  // A new attempt replaces any earlier one still listening.
+  if (onMessage) window.removeEventListener('message', onMessage)
+  onMessage = null
 
   state = randomToken()
   nonce = randomToken()
@@ -88,6 +115,9 @@ function signIn(): void {
   }
 
   busy.value = true
+  window.addEventListener('focus', onReturn)
+  // However it went, nobody waits on this button for more than two minutes.
+  deadline = setTimeout(release, 120_000)
 
   onMessage = (event: MessageEvent) => {
     // Only our own callback page may speak, and only about this attempt.

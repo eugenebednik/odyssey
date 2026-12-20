@@ -24,15 +24,20 @@ export interface Padding {
 
 const CONSOLE_WIDTH = 410 + 20
 const DETAIL_WIDTH = 320 + 20
+const DOCK_WIDTH = 340 + 20
 
-/** Keeps pins out from under the panels: left console (+ detail card) on desktop, pills + sheet on mobile. */
-export function panelPadding(options: { mobile: boolean; sheetHeight: number; hasDetail: boolean; hasLocation: boolean }): Padding {
+/**
+ * Keeps pins out from under the panels: left console (+ detail card or group-trip dock) on
+ * desktop, pills + sheet on mobile. The card and the dock share the right-hand column (the dock
+ * folds away while a card is open), so the one showing is what counts.
+ */
+export function panelPadding(options: { mobile: boolean; sheetHeight: number; hasDetail: boolean; hasLocation: boolean; hasDock?: boolean }): Padding {
   if (options.mobile) {
     return { top: 190, right: 28, bottom: (options.hasLocation ? options.sheetHeight : 0) + 28, left: 28 }
   }
   return {
     top: 84,
-    right: (options.hasDetail ? DETAIL_WIDTH : 0) + 48,
+    right: (options.hasDetail ? DETAIL_WIDTH : options.hasDock ? DOCK_WIDTH : 0) + 48,
     bottom: 56,
     left: (options.hasLocation ? CONSOLE_WIDTH : 0) + 48,
   }

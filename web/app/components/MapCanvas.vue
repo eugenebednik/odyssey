@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { Padding } from '~/lib/mapCamera'
 import type { VenueView } from '~/lib/planner'
 import type { Coordinates, Radius } from '~/types/api'
@@ -53,6 +53,26 @@ function recenter() {
 const controlsStyle = computed(() =>
   props.mobile ? { right: '16px', bottom: `${props.padding.bottom - 12}px` } : { right: '20px', bottom: '20px' },
 )
+
+/**
+ * On a phone the buttons ride on top of the sheet. With the sheet pulled up (a plan, a venue,
+ * a short screen held sideways) there is no room left for them, and they used to land on the
+ * search bar's own button. Then they step aside: the map still pinches and drags.
+ */
+const TOP_CHROME = 164
+const viewportHeight = ref(Number.POSITIVE_INFINITY)
+const syncViewport = () => (viewportHeight.value = window.innerHeight)
+onMounted(() => {
+  syncViewport()
+  window.addEventListener('resize', syncViewport)
+})
+onBeforeUnmount(() => window.removeEventListener('resize', syncViewport))
+const controlsFit = computed(() => {
+  if (!props.mobile) return true
+  const buttons = panned.value || props.areaMoved ? 3 : 2
+  const stack = buttons * 44 + (buttons - 1) * 6
+  return props.padding.bottom - 12 + stack <= viewportHeight.value - TOP_CHROME
+})
 </script>
 
 <template>
@@ -74,7 +94,7 @@ const controlsStyle = computed(() =>
     />
   </div>
 
-  <div v-if="user" class="ody-mapctl" :style="controlsStyle" role="group" aria-label="Map controls">
+  <div v-if="user && controlsFit" class="ody-mapctl" :style="controlsStyle" role="group" aria-label="Map controls">
     <button v-if="panned || areaMoved" type="button" class="ody-glass ody-mapbtn ody-fx" data-test="recenter" aria-label="Back to my position" title="Back to my position" @click="recenter">
       <span class="ody-recenter-icon" />
     </button>

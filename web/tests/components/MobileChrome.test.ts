@@ -42,16 +42,20 @@ describe('MobileChrome — location naming', () => {
     expect(w.get('button[data-test=located]').text()).toContain('Ribeira · Porto')
   })
 
-  it('carries the unit and travel-mode switches and the radius control in the sheet', async () => {
+  // km · mi lives in the radius popover on a phone: three fixed-width controls in one row did not
+  // fit a 320–360px screen, and pushed the weather out to "Mostly clo…".
+  it('carries the travel-mode switch and the radius control (with km · mi in it) in the sheet', async () => {
     const { w, planner } = mountWith({ label: 'Alfama · Lisbon', city: 'Lisbon', lat: 38.7118, lng: -9.13 }, 'device')
-    for (const sel of ['[data-test=unit-toggle]', '[data-test=travel-toggle]', '[data-test=radius-trigger]']) expect(w.find(sel).exists()).toBe(true)
-    await w.get('[data-test=units-imperial]').trigger('click')
+    for (const sel of ['[data-test=travel-toggle]', '[data-test=radius-trigger]']) expect(w.find(sel).exists()).toBe(true)
+    expect(w.find('[data-test=unit-toggle]').exists()).toBe(false)
+    await w.get('[data-test=radius-trigger]').trigger('click')
+    await w.get('[data-test=unit-mi]').trigger('click')
     expect(planner.units).toBe('imperial')
     expect(w.get('[data-test=radius-value]').text()).toBe('1.2 mi')
 
     planner.result = makeResponse()
     await w.vm.$nextTick()
-    for (const sel of ['[data-test=unit-toggle]', '[data-test=travel-toggle]', '[data-test=radius-trigger]']) expect(w.find(sel).exists()).toBe(true)
+    for (const sel of ['[data-test=travel-toggle]', '[data-test=radius-trigger]']) expect(w.find(sel).exists()).toBe(true)
   })
 })
 

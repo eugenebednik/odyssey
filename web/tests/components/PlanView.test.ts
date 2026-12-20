@@ -7,21 +7,24 @@ import { makePlan } from '../fixtures'
 const text = (w: { text: () => string }) => w.text().replace(/\s+/g, ' ')
 
 describe('PlanButton', () => {
-  it('0–1 picked: dimmed, aria-disabled, explains itself, and does nothing', async () => {
+  // The reason used to be a tooltip, which no phone shows: a dim button that did nothing, with
+  // no word why. The label itself now says what is missing.
+  it('0–1 picked: dimmed, aria-disabled, says what is missing, and does nothing', async () => {
+    const labels: string[] = []
     for (const count of [0, 1]) {
       const w = mount(PlanButton, { props: { count, ready: false } })
-      expect(w.attributes()).toMatchObject({ 'aria-disabled': 'true', title: 'Pick at least two places' })
-      expect(w.text()).toContain('Plan my day')
+      expect(w.attributes('aria-disabled')).toBe('true')
+      labels.push(text(w))
       await w.trigger('click')
       expect(w.emitted('plan')).toBeUndefined()
     }
+    expect(labels).toEqual(['Plan my day · pick 2 places', 'Plan my day · pick 1 more'])
     expect(mount(PlanButton, { props: { count: 0, ready: false } }).find('[data-test=plan-count]').exists()).toBe(false)
   })
 
   it('≥2: enabled, with a mono count', async () => {
     const w = mount(PlanButton, { props: { count: 3, ready: true } })
     expect(w.attributes('aria-disabled')).toBe('false')
-    expect(w.attributes('title')).toBeUndefined()
     expect(text(w)).toBe('Plan my day· 3')
     expect(w.get('[data-test=plan-count]').classes()).toContain('ody-mono')
     await w.trigger('click')
@@ -107,12 +110,18 @@ describe('PlanView', () => {
     expect(stops[0]!.classes()).not.toContain('is-selected')
   })
 
-  it('footer: Export PDF (with a busy state), Back to results, New request', async () => {
+  // One primary action in the footer; back is at the top, where back is looked for, and starting
+  // over is on the results, one step back.
+  it('footer: Export PDF (with a busy state); "‹ Results" at the top; no "New request" here', async () => {
     const w = mountPlan()
     await w.get('[data-test=export]').trigger('click')
     await w.get('[data-test=back]').trigger('click')
-    await w.get('[data-test=plan-reset]').trigger('click')
-    expect([w.emitted('export'), w.emitted('back'), w.emitted('reset')].map((e) => e?.length)).toEqual([1, 1, 1])
+    expect([w.emitted('export'), w.emitted('back')].map((e) => e?.length)).toEqual([1, 1])
+    expect(w.get('[data-test=back]').text()).toContain('Results')
+    expect(w.find('[data-test=plan-reset]').exists()).toBe(false)
+    // Back comes before the plan it leaves, not after it.
+    const html = w.html()
+    expect(html.indexOf('data-test="back"')).toBeLessThan(html.indexOf('data-test="plan-title"'))
 
     await w.setProps({ exporting: true })
     const button = w.get('[data-test=export]')

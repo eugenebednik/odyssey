@@ -289,6 +289,24 @@ a:hover { color: var(--ody-accent-400); }
 .ody-pill-action { font-size: 12px; color: #b2b6ca; }
 .is-mobile .ody-pill { gap: 8px; padding: 8px 12px 8px 10px; min-height: 36px; }
 .is-mobile .ody-pill::after { content: ""; position: absolute; inset: -4px 0; } /* 44px hit target */
+.is-mobile .ody-hit::after { content: ""; position: absolute; inset: -4px 0; } /* a 36px chip, pressed as 44px */
+.is-mobile .ody-chip2[data-test="radius-trigger"]::after { content: ""; position: absolute; inset: -4px 0; }
+
+/* The sheet's handle: 44px to press, overlapping what is under it so it costs no room. */
+.ody-sheet-handle {
+  position: relative; z-index: 1; flex: none; display: grid; place-items: center; width: 100%;
+  min-height: 44px; margin-bottom: -16px; padding: 0 0 14px; cursor: pointer; background: none; border: 0;
+}
+.ody-sheet-handle > span { display: block; }
+
+/* Never taller than the screen leaves room for: the handle stays below the search bar. */
+.is-mobile .ody-sheet { max-height: calc(100% - 164px - env(safe-area-inset-top)); }
+
+/* A tablet, or a phone on its side, gets the phone layout: as a centred column, not stretched
+   across 900px of map. */
+@media (min-width: 640px) {
+  .is-mobile .ody-mobile-top, .is-mobile .ody-sheet { left: 50% !important; right: auto !important; width: 600px; translate: -50% 0; }
+}
 .is-mobile .ody-pill-dot { width: 7px; height: 7px; }
 .is-mobile .ody-pill-name { font-size: 12.5px; }
 .is-mobile .ody-pill-action { font-size: 11px; }
@@ -348,7 +366,11 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
   text-transform: uppercase; border-radius: 3px;
 }
 .ody-about-link:hover { color: #d2cefd; }
-.is-mobile .ody-about-link { padding: 6px 0; }
+.is-mobile .ody-about-link { padding: 6px 0; position: relative; }
+/* 44px to press without making the footer 44px tall; the links are 6px apart, so the areas meet. */
+.is-mobile .ody-about-link::after { content: ""; position: absolute; inset: -9px -3px; }
+/* The time popover's small buttons, on a phone. */
+.is-mobile .ody-pop .btn { min-height: 44px !important; }
 .ody-about {
   position: absolute; left: 50%; top: 50%; translate: -50% -50%; width: min(560px, calc(100% - 40px)); max-height: min(700px, calc(100% - 48px));
   border-radius: 20px; overflow: hidden; display: flex; flex-direction: column; background: rgba(20, 22, 35, 0.96);
@@ -391,9 +413,24 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
 }
 .ody-glowbtn[aria-disabled="true"]:hover { background: transparent; box-shadow: none; }
 .ody-plan-tiles { display: grid; grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr)); gap: 6px; padding: 0 10px 14px; }
-.ody-plan-tiles .ody-tile.is-sm { padding: 9px 7px; }
-.ody-plan-tiles .ody-tile.is-sm .ody-tile-value { font-size: 12.5px; margin-top: 4px; overflow: hidden; text-overflow: clip; white-space: nowrap; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.ody-plan-tiles .ody-tile.is-sm { padding: 9px 7px; min-width: 0; }
+.ody-plan-tiles .ody-tile.is-sm .ody-tile-value { font-size: 12.5px; margin-top: 4px; white-space: nowrap; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
 .ody-plan-tiles .ody-mono { font-size: 9px; letter-spacing: 0.08em; white-space: nowrap; }
+/* A narrow phone: two by two, so "5h 35m" and a 12-hour range are never cut short. */
+@media (max-width: 420px) {
+  .ody-plan-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.ody-plan-back { align-self: flex-start; margin: 0 0 2px 2px; font-size: 13px; min-height: 36px; padding-inline: 8px; }
+.is-mobile .ody-plan-back { min-height: 44px; }
+.ody-plan-footer {
+  display: flex; gap: 8px; align-items: center; flex-wrap: wrap; flex: none;
+  padding: 10px 22px 14px;
+}
+/* Above the iPhone's home bar, as the results footer already is. */
+.is-mobile .ody-plan-footer { padding: 8px 12px calc(12px + env(safe-area-inset-bottom)); }
+.is-mobile .ody-plan-footer > * { min-height: 44px !important; }
+.is-mobile .ody-plan-footer:has(+ .ody-invite-strip) { padding-bottom: 8px; }
+.ody-invite-strip { display: flex; flex-direction: column; gap: 8px; padding: 0 12px calc(12px + env(safe-area-inset-bottom)); flex: none; }
 .ody-stale {
   display: flex; align-items: center; gap: 8px; margin: 0 10px 10px; padding: 4px 8px 4px 12px; border-radius: 10px;
   background: rgba(228, 199, 138, 0.06); box-shadow: inset 0 0 0 1px rgba(228, 199, 138, 0.35);
@@ -403,7 +440,7 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
 .ody-timeline > li { position: relative; }
 .ody-tl-end { display: flex; align-items: center; gap: 12px; padding: 2px 0 2px 9px; }
 .ody-tl-dot { width: 12px; height: 12px; border-radius: 50%; background: #e9e9ed; box-shadow: 0 0 0 3px #161826, 0 0 14px #9184d9; flex: none; position: relative; z-index: 1; }
-.ody-tl-leg { padding: 9px 0 9px 42px; letter-spacing: 0.06em; color: #75798c; }
+.ody-tl-leg { padding: 9px 0 9px 42px; letter-spacing: 0.06em; color: #9397ab; }
 .ody-tl-stop {
   display: flex; gap: 12px; width: 100%; padding: 12px 12px 12px 0; text-align: left; border: 0; background: transparent; color: inherit;
   font: inherit; cursor: pointer; border-radius: 12px; transition: background 0.12s;
@@ -424,11 +461,14 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
 .ody-scrim { position: absolute; inset: 0; background: rgba(10, 11, 20, 0.45); }
 .ody-gate-card {
   position: absolute; left: 50%; top: 50%; translate: -50% -50%; width: min(520px, calc(100% - 40px)); border-radius: 20px;
-  padding: 28px 30px 26px; overflow: hidden;
+  padding: 28px 30px 26px; overflow-x: hidden; overflow-y: auto;
+  /* Never taller than the window: a short screen scrolls the card instead of cutting off its top. */
+  max-height: calc(100% - 32px);
 }
 .ody-gate-card[data-mode="change"] { background: rgba(20, 22, 35, 0.94); }
 .is-mobile-gate > .ody-gate-card {
   left: 0; right: 0; top: auto; bottom: 0; translate: none; width: auto; border-radius: 28px 28px 0 0;
+  max-height: calc(100% - 16px - env(safe-area-inset-top));
   padding: 24px 22px calc(34px + env(safe-area-inset-bottom));
 }
 .ody-gate-title { font-weight: 500; font-size: 26px; letter-spacing: -0.02em; line-height: 1.15; margin: 0; }
@@ -586,9 +626,25 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
   display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px 12px 16px; border-radius: 14px; overflow: hidden;
 }
 .ody-toast::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 1px; background: linear-gradient(to right, transparent, #e4c78a 30%, #e4c78a 70%, transparent); opacity: 0.7; }
-.is-mobile .ody-toast { bottom: auto; top: 170px; }
+.ody-toast.is-info::before { background: linear-gradient(to right, transparent, #9184d9 30%, #9184d9 70%, transparent); }
+.ody-toast-close { font-size: 12px; color: #b2b6ca; padding: 4px 8px; flex: none; min-width: 32px; min-height: 32px; }
+/* Below the notch and the prompt, wherever the notch puts them. */
+.is-mobile .ody-toast { bottom: auto; top: calc(170px + env(safe-area-inset-top)); }
+.is-mobile .ody-toast-close { min-width: 44px; min-height: 44px; margin: -10px -10px -10px 0; }
 
 .ody-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.ody-desk-pill {
+  position: absolute; top: 20px; z-index: 3; left: calc(50% + 25px); translate: -50% 0;
+  max-width: max(180px, min(420px, calc(100% - 850px)));
+}
+.ody-locating {
+  position: absolute; left: 50%; top: 50%; translate: -50% -50%; z-index: 5;
+  padding: 16px 22px; border-radius: 14px; display: flex; flex-direction: column; align-items: center; gap: 8px;
+  font-size: 14px; color: #cfd3e5; max-width: calc(100% - 32px);
+}
+.ody-locating-line { display: flex; align-items: center; gap: 12px; white-space: nowrap; }
+.ody-locating .btn { font-size: 13px; min-height: 40px; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
@@ -608,10 +664,29 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
    is content-height when the trip is small, which keeps the map clear. */
 .ody-trip-dock {
   position: absolute; right: 20px; top: 20px; width: 340px;
-  max-height: calc(100% - 40px);
+  /* Stops short of the bottom-right map controls (zoom, back to my position). */
+  max-height: calc(100% - 180px);
   display: flex; flex-direction: column; overflow: hidden;
   border-radius: 18px; z-index: 2;
 }
+/* Folded: one line in the top-right corner. The venue card sits under it when one is open. */
+.ody-trip-dock-pill {
+  position: absolute; right: 20px; top: 20px; z-index: 3; max-width: 340px; min-height: 40px;
+  display: flex; align-items: center; gap: 9px; padding: 9px 14px; border-radius: 999px;
+  border: 0; color: inherit; font: inherit; cursor: pointer; white-space: nowrap;
+}
+.ody-trip-dock-pill:hover { box-shadow: inset 0 0 0 1px rgba(145, 132, 217, 0.45), 0 0 18px rgba(145, 132, 217, 0.15); }
+.ody-trip-dock-pill-summary { font-size: 12.5px; color: #cfd3e5; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ody-trip-dock-pill .ody-trip-dot.is-on { background: #9184d9; box-shadow: 0 0 8px rgba(145, 132, 217, 0.9); }
+/* The venue card, below the folded dock rather than on top of it. */
+.ody-card-close {
+  flex: none; display: grid; place-items: center; width: 32px; height: 32px; margin: -6px -8px 0 0;
+  border: 0; border-radius: 8px; background: none; color: #9397ab; cursor: pointer; font: 13px/1 inherit;
+}
+.ody-card-close:hover { color: #e9e9ed; background: rgba(233, 233, 237, 0.08); }
+.ody-card-close.is-floating { position: absolute; top: 12px; right: 12px; margin: 0; z-index: 1; }
+.is-mobile .ody-card-close { width: 44px; height: 44px; margin: -12px -12px 0 0; }
+.ody-detail-under-dock { top: 72px !important; max-height: calc(100% - 72px - 150px) !important; } /* clear of the zoom buttons */
 
 /* A stop on somebody else's plan, on the map. Same numbering as the itinerary beside it. */
 .ody-stoppin {
@@ -621,7 +696,7 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
   box-shadow: inset 0 0 0 1px rgba(233, 233, 237, 0.14);
   font-size: 11.5px; color: #9397ab;
 }
-.ody-stoppin-index { color: #5f6377; }
+.ody-stoppin-index { color: #75798c; }
 .ody-stoppin-name { max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
 .ody-stoppin.is-heading {
   color: #e9e9ed;
@@ -660,10 +735,10 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
 }
 .ody-member-stops > li > button:hover { color: #d2cefd; }
 .ody-member-stops > li.is-heading > button { color: #e9e9ed; }
-.ody-member-index { color: #5f6377; flex: none; }
+.ody-member-index { color: #75798c; flex: none; }
 .ody-member-stops > li.is-heading .ody-member-index { color: #9184d9; }
 .ody-member-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ody-member-time { color: #5f6377; flex: none; }
+.ody-member-time { color: #9397ab; flex: none; }
 
 /* — group trip —
    Nocturne: the accent is a line and a glow, never a large fill. The one filled element is the
@@ -680,7 +755,9 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
 .ody-trip-body { display: flex; flex-direction: column; gap: 8px; }
 .ody-trip-row { display: flex; align-items: center; gap: 8px; }
 .ody-trip-copy { font-size: 12.5px; color: #b2b6ca; line-height: 1.45; margin: 0; }
-.ody-trip-note { font-size: 11px; color: #75798c; line-height: 1.4; margin: 0; }
+.ody-trip-note { font-size: 12px; color: #9397ab; line-height: 1.45; margin: 0; }
+/* The first line of a step: what this is, before the detail. */
+.ody-trip-lead { font-size: 14px; font-weight: 500; color: #e9e9ed; margin: 0; }
 .ody-trip-error {
   font-size: 12px; color: #e4c78a; line-height: 1.4; margin: 0;
   padding: 6px 10px; border-radius: 8px; box-shadow: inset 0 0 0 1px rgba(228, 199, 138, 0.35);
@@ -710,7 +787,7 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
   display: flex; gap: 8px; font-size: 12px; color: #b2b6ca; line-height: 1.35;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.ody-trip-plan-stops .ody-mono { color: #5f6377; flex: none; }
+.ody-trip-plan-stops .ody-mono { color: #75798c; flex: none; }
 .ody-trip-plan-foot { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 
 .ody-trip-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
@@ -737,9 +814,10 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
 }
 .ody-trip-share:disabled { opacity: 0.55; cursor: default; }
 .ody-trip-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: #595d6c; }
-.ody-trip-share.is-on .ody-trip-dot { background: #9184d9; box-shadow: 0 0 8px rgba(145, 132, 217, 0.9); animation: odyPulse 2s ease-in-out infinite; }
+.ody-trip-share.is-on .ody-trip-dot { background: #9184d9; box-shadow: 0 0 8px rgba(145, 132, 217, 0.9); animation: odyBlink 2s ease-in-out infinite; }
 
-@keyframes odyPulse { 0%, 100% { opacity: 1 } 50% { opacity: 0.45 } }
+/* Its own name: a second @keyframes odyPulse replaced the "you are here" ripple everywhere. */
+@keyframes odyBlink { 0%, 100% { opacity: 1 } 50% { opacity: 0.45 } }
 
 .ody-trip-members { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
 .ody-trip-members > li {
@@ -838,9 +916,41 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
    undone, and it should not sit shoulder to shoulder with a copy button. */
 .ody-trip-danger { margin-top: 6px; padding-top: 8px; border-top: 1px solid rgba(233, 233, 237, 0.06); }
 .ody-trip-destructive {
-  background: none; border: 0; padding: 4px 0; cursor: pointer; font: inherit; font-size: 12px;
-  color: #75798c; transition: color 0.15s;
+  background: none; border: 0; padding: 6px 0; min-height: 32px; cursor: pointer; font: inherit; font-size: 13px;
+  color: #9397ab; transition: color 0.15s; text-align: left;
 }
-.ody-trip-destructive:hover { color: #c98b8b; }
-/* Armed: it now means it, and says so before it happens. */
-.ody-trip-destructive.is-armed { color: #e08b8b; font-weight: 500; }
+.ody-trip-destructive:hover { color: #e08b8b; }
+
+/* Trip actions are buttons, and look like it: not the 10px mono of a label. */
+.ody-trip-head-actions { display: inline-flex; align-items: center; gap: 2px; margin-right: -8px; }
+.ody-trip-action {
+  display: inline-flex; align-items: center; justify-content: center; min-height: 32px; padding: 6px 8px;
+  border: 0; border-radius: 8px; background: none; cursor: pointer;
+  font: inherit; font-size: 12px; font-weight: 500; color: #b2b6ca; transition: background 0.15s, color 0.15s;
+}
+.ody-trip-action:hover { color: #d2cefd; background: rgba(145, 132, 217, 0.12); }
+.ody-trip-action.is-quiet { align-self: center; color: #9397ab; }
+
+/* "Are you sure?", the same everywhere: what happens, then the action and a way out. */
+.ody-trip-confirm { display: flex; flex-direction: column; gap: 8px; }
+.ody-trip-confirm-actions { display: flex; align-items: center; gap: 8px; }
+.ody-trip-confirm-go {
+  min-height: 36px; padding: 8px 14px; border-radius: 10px; cursor: pointer;
+  font: inherit; font-size: 13px; font-weight: 500; color: #e08b8b;
+  background: none; border: 1px solid rgba(224, 139, 139, 0.55); transition: background 0.15s;
+}
+.ody-trip-confirm-go:hover:not(:disabled) { background: rgba(224, 139, 139, 0.10); }
+.ody-trip-confirm-go:disabled { opacity: 0.55; cursor: default; }
+
+/* The invite link, when the clipboard said no: selectable, readable, never truncated away. */
+.ody-trip-linkfield { width: 100%; font: 12px ui-monospace, Menlo, monospace; color: #d2cefd; }
+
+/* A phone: everything that can be pressed is at least a fingertip high. */
+.is-mobile .ody-trip-action,
+.is-mobile .ody-trip-destructive,
+.is-mobile .ody-trip-confirm-go,
+.is-mobile .ody-trip-share,
+.is-mobile .ody-trip-copybtn,
+.is-mobile .ody-gbtn,
+.is-mobile .ody-trip .ody-glowbtn,
+.is-mobile .ody-trip .ody-in-sm { min-height: 44px; }

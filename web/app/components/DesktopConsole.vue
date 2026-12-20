@@ -76,8 +76,8 @@ function changeMode(mode: 'walk' | 'drive'): void {
       v-if="trips.isMember"
       :host-name="hostName" :trip-name="trips.trip?.sharedPlan?.title ?? trips.trip?.name ?? ''"
       :stops="trips.sharedStops" :route="trips.route" :routing="trips.routing"
-      :mode="planner.travelMode" :unit="planner.radius.unit"
-      @go-to="trips.routeToStop" @change-mode="changeMode" @leave="trips.leave"
+      :mode="planner.travelMode" :unit="planner.radius.unit" :time-format="planner.timeFormat"
+      @go-to="trips.routeToStop" @change-mode="changeMode"
     />
 
     <template v-else>
@@ -88,8 +88,11 @@ function changeMode(mode: 'walk' | 'drive'): void {
           autocomplete="off" data-1p-ignore data-lpignore="true" data-form-type="other" maxlength="200" style="padding-right: 136px"
         >
         <div style="position: absolute; right: 7px; top: 7px; display: flex; gap: 4px">
-          <button type="button" class="btn btn-ghost" style="font-size: 12px" @click="planner.reset()">Clear</button>
-          <button type="submit" class="ody-glowbtn" style="padding: 8px 14px" :disabled="planner.thinking">Plan →</button>
+          <!-- The words only. It used to wipe the results, the ticks and a built plan too, which is
+               "New request" under a smaller name. -->
+          <button v-if="planner.prompt" type="button" class="btn btn-ghost" data-test="clear-prompt" style="font-size: 12px" @click="planner.clearPrompt()">Clear</button>
+          <!-- "Search", not "Plan": it finds what is open. "Plan my day" is the thing that plans. -->
+          <button type="submit" class="ody-glowbtn" data-test="search" style="padding: 8px 14px" :disabled="planner.thinking">Search →</button>
         </div>
       </form>
 
@@ -113,7 +116,7 @@ function changeMode(mode: 'walk' | 'drive'): void {
       :exporting="planner.exporting" :focused-id="planner.selectedId"
       :trip-name="trips.trip?.name ?? null" :can-start-trip="trips.isSignedIn" :shared-with-trip="sharedWithTrip" :sharing="trips.busy"
       @export="planner.exportPlan()" @back="planner.closePlan()"
-      @reset="planner.reset()" @replan="planner.planDay()" @focus="planner.focusVenue" @share="shareWithTrip"
+      @replan="planner.planDay()" @focus="planner.focusVenue" @share="shareWithTrip"
     />
 
     <template v-else-if="planner.hasResults && planner.result">

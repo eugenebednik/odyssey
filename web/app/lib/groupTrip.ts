@@ -283,6 +283,11 @@ export function createGroupTrip(deps: TripDeps) {
     joining.value = code
   }
 
+  /** "Not now" on an invite: nothing was joined, so nothing is sent and nothing is left half-done. */
+  function cancelJoining(): void {
+    joining.value = null
+  }
+
   async function join(code: string, displayName: string): Promise<void> {
     await guard(async () => {
       const joined = await deps.api.joinTrip(code, displayName)
@@ -640,7 +645,7 @@ export function createGroupTrip(deps: TripDeps) {
     route, routing, isMember, sharedStops, routePath, left,
     isSignedIn, members, pins, you,
     signIn, restore, signOut, deleteAccount,
-    create, open, join, leave, end, close, hidePanel, showPanel, dismissNotice,
+    create, open, join, cancelJoining, leave, end, close, hidePanel, showPanel, dismissNotice,
     sharePlan, unsharePlan, createAround, routeToStop, rejoin, forgetLeftTrip,
     startSharing, stopSharing, stopWatching, refresh,
   }

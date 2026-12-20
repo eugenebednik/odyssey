@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { MemberRoute, SavedPlanPayload } from '~/types/api'
 import { formatDistance } from '~/utils/format'
+import { formatClock, type TimeFormat } from '~/utils/time'
 
 /**
  * What the app is for somebody who joined a trip rather than made one.
@@ -19,19 +20,17 @@ const props = defineProps<{
   routing?: boolean
   mode: 'walk' | 'drive'
   unit: 'km' | 'mi'
+  /** The person's own 12h / 24h choice; the API's times are always 24h. */
+  timeFormat?: TimeFormat
 }>()
 
 const emit = defineEmits<{
   'go-to': [index: number]
   'change-mode': [mode: 'walk' | 'drive']
-  'leave': []
 }>()
 
-/**
- * Leaving is not a thing to do by brushing a button, and not a thing to hide either: it is how
- * somebody gets their own app back. One click arms it, the second does it.
- */
-const confirmingLeave = ref(false)
+/** "14:30" as this person reads a clock. */
+const clock = (hhmm: string) => formatClock(hhmm, props.timeFormat ?? '24h')
 
 /** The stop being routed to, so the itinerary can mark where you are headed. */
 const heading = computed(() => props.route?.stop.index ?? null)
@@ -55,7 +54,7 @@ const eta = computed(() => {
       <strong>{{ route.stop.name }}</strong>
       <div class="ody-member-eta">
         <span class="ody-mono" data-test="member-eta">{{ eta }}</span>
-        <span v-if="route.stop.arrive" class="ody-mono ody-member-due">group there {{ route.stop.arrive }}</span>
+        <span v-if="route.stop.arrive" class="ody-mono ody-member-due">group there {{ clock(route.stop.arrive) }}</span>
       </div>
       <TravelToggle :mode="mode" @change="emit('change-mode', $event)" />
     </div>
@@ -82,23 +81,11 @@ const eta = computed(() => {
           <button type="button" :data-test="`member-stop-${i}`" :aria-current="heading === i ? 'step' : undefined" @click="emit('go-to', i)">
             <span class="ody-mono ody-member-index">{{ String(i + 1).padStart(2, '0') }}</span>
             <span class="ody-member-name">{{ stop.name }}</span>
-            <span v-if="stop.arrive" class="ody-mono ody-member-time">{{ stop.arrive }}</span>
+            <span v-if="stop.arrive" class="ody-mono ody-member-time">{{ clock(stop.arrive) }}</span>
           </button>
         </li>
       </ol>
     </template>
-
-    <!-- Apart from everything else, as "End trip" is for a host. -->
-    <div class="ody-member-leave">
-      <button
-        type="button" class="ody-trip-destructive" :class="{ 'is-armed': confirmingLeave }"
-        data-test="member-leave" @click="confirmingLeave ? emit('leave') : (confirmingLeave = true)"
-      >
-        {{ confirmingLeave ? 'Click again to leave' : 'Leave trip' }}
-      </button>
-      <p v-if="confirmingLeave" class="ody-trip-note" data-test="member-leave-note">
-        Your pin and your name go. The trip carries on without you, and you can rejoin from here.
-      </p>
-    </div>
+    <!-- Leaving is in the trip panel, with "End trip" for a host: one place, one way to ask. -->
   </section>
 </template>
