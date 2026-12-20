@@ -114,8 +114,10 @@ search paths on its own; the script passes them explicitly.
   card's button toggles "Add to day" / "In your day ✓"; ticked venues get an accent ring on the
   map. Max 8 stops. "Plan my day · N" (enabled from 2) posts to `/v1/plans` from the user's real
   position with the planning time and travel mode. The plan view shows the headline, four tiles,
-  a timeline of stop cards with leg lines and the return leg, and "Export PDF" (system share
-  sheet: Save to Files, Print…). On the map the loop is drawn from `encodedPolyline` (decoder in
+  a timeline of stop cards with leg lines and the return leg, and "Share plan", which makes a
+  link (`POST /v1/plans/shared`) and hands it to the system share sheet. The link opens the plan
+  in Odyssey for anyone who has it (Associated Domains, `/p/ID`) and on the website otherwise; it
+  carries the stops and their times, never the starting point. The PDF is the website's. On the map the loop is drawn from `encodedPolyline` (decoder in
   OdysseyKit) or straight segments; badges show visiting order, other venues dim. Changing the
   travel mode or planning time marks the plan "out of date" with a Re-plan button — never
   refetched automatically. The selection survives time / unit / mode changes and is cleared by
@@ -125,7 +127,7 @@ search paths on its own; the script passes them explicitly.
   visitor reviews" when any item came from reviews, otherwise "Widely known". Each block is hidden
   when empty, the card body scrolls and the buttons stay pinned. Result rows are unchanged (60pt,
   no address). Plan stop cards repeat the address and compact "Known for …" / "Try …" lines, and
-  the three fields travel with each stop to `/v1/plans` and on into the PDF.
+  the three fields travel with each stop to `/v1/plans`.
 - **Change-location sheet** — opening it with a location already known resets nothing: it shows
   "● Current location", the place with its tag, "Change where you are?" and Cancel (also tap
   outside / swipe down). Only a successfully resolved new location clears results, selection and
@@ -152,7 +154,7 @@ search paths on its own; the script passes them explicitly.
 - **Re-centre button** — 44pt glass circle with the ring-dot mark, shown after panning away.
 
 Preferences (radius, units, travel mode, clock format, temperature unit) live in `UserDefaults`.
-An exported PDF is written to the app's temp directory only for the share sheet. No user data is stored: the
+No user data is stored on the phone: the
 session token is memory-only and networking uses an ephemeral `URLSession`.
 
 ## App icon

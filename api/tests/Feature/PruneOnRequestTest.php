@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Middleware\PruneExpiredTrips;
+use App\Models\SharedPlan;
 use App\Models\Trip;
 use App\Models\TripMember;
 use Illuminate\Contracts\Cache\Repository;
@@ -23,6 +24,15 @@ it('deletes expired trips while answering an ordinary request', function () {
         // The expired trip's member went with it: we are not still holding where they were.
         ->and(TripMember::count())->toBe(1)
         ->and($expired->fresh())->toBeNull();
+});
+
+it('deletes plan links past their 30 days on the same pass', function () {
+    SharedPlan::create(['id' => 'ABCDEFGHJK', 'title' => 'Old', 'payload' => ['stops' => []], 'expires_at' => now()->subMinute()]);
+    SharedPlan::create(['id' => 'BCDEFGHJKM', 'title' => 'New', 'payload' => ['stops' => []], 'expires_at' => now()->addDay()]);
+
+    test()->postJson('/v1/session', ['client' => 'web'])->assertCreated();
+
+    expect(SharedPlan::pluck('id')->all())->toBe(['BCDEFGHJKM']);
 });
 
 it('does the work at most once an hour, however many requests arrive', function () {

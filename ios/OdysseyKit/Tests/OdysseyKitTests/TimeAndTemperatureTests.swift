@@ -201,12 +201,6 @@ struct PlannerDisplayPreferenceTests {
         #expect(model.planPresentation?.stops[0].timesText == "10:12 AM–11:42 AM")
         #expect(model.planPresentation?.returnText.hasSuffix("home by 7:55 PM") == true)
         #expect(model.planPresentation?.tiles[0].value == "2:20 PM → 7:55 PM")
-
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("odyssey-tests-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        _ = await model.exportPlanPDF(to: directory)
-        #expect(api.pdfRequests.first?.timeFormat == .h12)
     }
 
     @Test func longWaitsGetAClientBuiltWarningInTheUsersFormat() {

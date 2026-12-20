@@ -31,15 +31,18 @@ Expect a day or two for approval.
 The bundle id is already `com.eugenebednik.odyssey`. Open it and enable:
 
 - **Sign in with Apple** — see ⚠ A below; it is not optional for us
-- **Associated Domains** — so `https://odyssey.eugenebednik.com/t/CODE` opens the app instead of
-  Safari. Without it the `odyssey://` scheme still works, but a link someone texts will not.
+- **Associated Domains** — so `https://odyssey.eugenebednik.com/t/CODE` (a trip) and `/p/ID` (a
+  shared plan) open the app instead of Safari. The entitlement is in `Odyssey.entitlements`, and
+  automatic signing turns the capability on for the App ID the first time a build asks for it.
 
 Then finish `docs/sign-in-setup.md` §1 — the Services ID and the App ID capability — and set
 `APPLE_CLIENT_IDS` on Fly.
 
-For Associated Domains you also need to serve, at `https://odyssey.eugenebednik.com/.well-known/apple-app-site-association`,
-a JSON file naming `TEAMID.com.eugenebednik.odyssey` with the `/t/*` path. It must be served as
-`application/json` with no redirect. That is a small change to `web/public` plus the entitlement.
+The website serves the other half, `https://odyssey.eugenebednik.com/.well-known/apple-app-site-association`
+(`web/server/routes/.well-known/`), naming `22NA7AQ45D.com.eugenebednik.odyssey` with `/t/*` and
+`/p/*`, as `application/json` with no redirect. iOS reads it through Apple's CDN when the app is
+installed, so a phone that installed the app before the website served it picks it up on the next
+install or update. Check it with `curl -i` on that URL after a web deploy.
 
 ## 3. App Store Connect record
 
@@ -92,8 +95,9 @@ automated validation (the app uses UserDefaults). It declares:
   their name), App Functionality, not tracking.
 - **Name**, **Email address**, **User ID** (the sign-in provider's account id) — collected when
   signing in, linked, App Functionality.
-- **Other user content** — saved plans, trip names, a trip's shared day plan. Linked, App
-  Functionality.
+- **Other user content** — saved plans, trip names, a trip's shared day plan, and a plan shared
+  as a link (kept 30 days and tied to no account, but the category is already declared as
+  linked, which covers it). Linked, App Functionality.
 - **No tracking**: `NSPrivacyTracking` is `false` and there are no tracking domains.
 
 The Google Maps SDK ships its own manifest inside its bundle; Xcode merges the two.

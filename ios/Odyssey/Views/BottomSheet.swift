@@ -13,7 +13,7 @@ struct SheetContent: View {
     let trips: TripModel
     let onOpenTrip: () -> Void
     let onOpenLegal: (LegalPanelSection) -> Void
-    let onExportPlan: () -> Void
+    let onSharePlan: () -> Void
 
     var body: some View {
         // On somebody else's trip the planner is not yours to use: no prompt, no results, no
@@ -30,7 +30,7 @@ struct SheetContent: View {
                 ResultsSheetContent(model: model, showsUnits: showsUnits)
             case .plan:
                 if let plan = model.planPresentation {
-                    PlanSheetContent(model: model, plan: plan, trips: trips, onExport: onExportPlan, onOpenTrip: onOpenTrip)
+                    PlanSheetContent(model: model, plan: plan, trips: trips, onShare: onSharePlan, onOpenTrip: onOpenTrip)
                 }
             case .needsLocation, .locating:
                 EmptyView()
@@ -53,7 +53,7 @@ struct BottomSheet: View {
     let trips: TripModel
     let onOpenTrip: () -> Void
     let onOpenLegal: (LegalPanelSection) -> Void
-    let onExportPlan: () -> Void
+    let onSharePlan: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var drag: CGFloat = 0
@@ -94,7 +94,7 @@ struct BottomSheet: View {
         SheetContent(
             model: model, showsUnits: showsUnits, onChangeRadius: onChangeRadius,
             legal: legal, trips: trips, onOpenTrip: onOpenTrip, onOpenLegal: onOpenLegal,
-            onExportPlan: onExportPlan
+            onSharePlan: onSharePlan
         )
     }
 

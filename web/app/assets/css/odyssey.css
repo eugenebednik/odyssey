@@ -837,3 +837,43 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
 .ody-trip-destructive:hover { color: #c98b8b; }
 /* Armed: it now means it, and says so before it happens. */
 .ody-trip-destructive.is-armed { color: #e08b8b; font-weight: 500; }
+
+/* — A plan sent as a link (/p/{id}) —
+   A page, not a panel over the map: the person opening it has no planner state and came for the
+   stops. One column, the stops as a numbered route, the accent only on lines and the one button. */
+.ody-link {
+  min-height: 100%; padding: max(20px, env(safe-area-inset-top)) 16px max(28px, env(safe-area-inset-bottom));
+  display: flex; flex-direction: column; align-items: center; gap: 18px;
+  background: radial-gradient(120% 60% at 50% 0%, rgba(145, 132, 217, 0.10), transparent 60%), var(--ody-canvas-deep);
+}
+.ody-link-brand {
+  align-self: center; display: inline-flex; align-items: center; gap: 10px; min-height: 44px;
+  color: var(--ody-text); text-decoration: none; font-weight: 500; font-size: 15px;
+}
+.ody-link-card {
+  width: 100%; max-width: 520px; border-radius: 18px; padding: 22px 20px 20px;
+  display: flex; flex-direction: column; gap: 16px;
+}
+.ody-link-head { display: flex; flex-direction: column; gap: 4px; }
+.ody-link-title { margin: 0; font-size: 21px; line-height: 1.3; font-weight: 500; color: var(--ody-text); letter-spacing: -0.01em; }
+.ody-link-summary, .ody-link-text { color: var(--ody-text-3); font-size: 14px; }
+.ody-link-status { color: var(--ody-text-3); font-size: 14px; }
+.ody-link-stops { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.ody-link-stops > li + li { border-top: 1px solid rgba(233, 233, 237, 0.07); }
+.ody-link-stop {
+  display: flex; align-items: center; gap: 14px; min-height: 60px; padding: 10px 2px;
+  color: inherit; text-decoration: none; border-radius: 10px;
+}
+.ody-link-stop:hover .ody-link-open { color: var(--ody-accent-300); }
+.ody-link-stop:focus-visible { outline: 2px solid var(--ody-accent); outline-offset: 2px; }
+.ody-link-num {
+  width: 28px; height: 28px; flex: none; border-radius: 50%; display: grid; place-items: center;
+  border: 1px solid rgba(145, 132, 217, 0.6); color: var(--ody-accent-300);
+  font: 12px ui-monospace, Menlo, monospace; font-variant-numeric: tabular-nums;
+}
+.ody-link-stop-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ody-link-stop-name { font-size: 15px; font-weight: 500; color: var(--ody-text); overflow-wrap: anywhere; }
+.ody-link-stop-meta { display: flex; flex-wrap: wrap; column-gap: 10px; font-size: 13px; color: var(--ody-muted); font-variant-numeric: tabular-nums; }
+.ody-link-open { flex: none; font-size: 13px; color: var(--ody-accent); }
+.ody-link-cta { min-height: 48px; width: 100%; font-size: 15px; }
+.ody-link-note { font-size: 12.5px; color: var(--ody-muted-2); text-align: center; }

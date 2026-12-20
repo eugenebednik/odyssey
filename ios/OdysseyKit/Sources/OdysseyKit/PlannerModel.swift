@@ -248,11 +248,12 @@ public final class PlannerModel {
     public private(set) var plan: DayPlan?
     /// What the shown plan was made with; see `isPlanStale`.
     public private(set) var planBasis: PlanBasis?
-    public private(set) var isExportingPlan = false
+    /// Making the link "Share plan" hands to the share sheet.
+    public private(set) var isSharingPlan = false
     /// The change-location sheet is open over an existing location. Nothing is reset until a
     /// new location actually resolves.
     public private(set) var isChangingLocation = false
-    /// Quiet amber toast (plan / export errors, failed device retry while a location exists).
+    /// Quiet amber toast (plan / sharing errors, failed device retry while a location exists).
     public private(set) var toast: String?
 
     /// Camera rules for the (always freely pannable) map: framing, re-centre, reveal.
@@ -270,7 +271,6 @@ public final class PlannerModel {
     @ObservationIgnored private var radiusGeneration = 0
     @ObservationIgnored private var travelGeneration = 0
     @ObservationIgnored private var planGeneration = 0
-    @ObservationIgnored private var planJSON: Data?
     @ObservationIgnored private let radiusDebounce: Duration
 
     public init(
@@ -669,7 +669,6 @@ public final class PlannerModel {
             let answer = try await api.plan(request)
             guard generation == planGeneration else { return }
             plan = answer.plan
-            planJSON = answer.rawJSON
             planBasis = basis
             selectedVenueID = nil
             sheet = .full
@@ -709,18 +708,27 @@ public final class PlannerModel {
         return PlanPresentation(plan: plan, unit: radius.unit, timeFormat: timeFormat, focusedStopID: selectedVenueID)
     }
 
-    /// Fetches the PDF and writes it to a temp file for the share sheet. Returns nil (and shows
-    /// the toast) on failure.
-    public func exportPlanPDF(to directory: URL = FileManager.default.temporaryDirectory) async -> URL? {
-        guard !isExportingPlan, let plan, let planJSON, let location else { return nil }
-        isExportingPlan = true
-        defer { isExportingPlan = false }
+    /// What the plan is called wherever it is sent: what was asked for and which day, the
+    /// two things anyone deciding whether to follow it needs. "Museums · Sat 19 Dec".
+    public var planTitle: String {
+        let day = Format.planDate(plan?.date ?? "")
+        let intent = result?.intent.label ?? ""
+        return intent.isEmpty ? day : "\(intent) · \(day)"
+    }
+
+    /// Makes the link "Share plan" hands to the share sheet. Returns nil (and shows the toast)
+    /// on failure. Sends the stops and their times only: the plan's origin, which is where this
+    /// person is standing, stays on the phone.
+    public func sharePlanLink() async -> URL? {
+        guard !isSharingPlan, let plan else { return nil }
+        isSharingPlan = true
+        defer { isSharingPlan = false }
         do {
-            let label = location.placeName == PlannerLocation.unnamedPlace ? location.pillText : location.placeName
-            let pdf = try await api.planPDF(units: unitSystem, timeFormat: timeFormat, locationLabel: label, planJSON: planJSON, fallbackDate: plan.date)
-            let name = PDFFilename.sanitise(pdf.filename) ?? PDFFilename.fallback(date: plan.date)
-            let url = directory.appendingPathComponent(name, isDirectory: false)
-            try pdf.data.write(to: url, options: .atomic)
+            let created = try await api.createPlanLink(title: planTitle, plan: PlanLinkPlan(plan))
+            guard let url = URL(string: created.shareUrl) else {
+                toast = APIError.decoding(message: "No link came back.").userMessage
+                return nil
+            }
             return url
         } catch {
             if !(error is CancellationError) { toast = Self.message(for: error) }
@@ -731,7 +739,6 @@ public final class PlannerModel {
     private func invalidatePlan() {
         planGeneration += 1
         plan = nil
-        planJSON = nil
         planBasis = nil
         isPlanning = false
     }

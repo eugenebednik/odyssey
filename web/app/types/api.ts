@@ -302,6 +302,20 @@ export interface MemberRoute {
   estimated: boolean
 }
 
+/** A day plan sent as a link, /p/{id}. Kept 30 days; never says where the sharer started. */
+export interface PlanLink {
+  id: string
+  title: string
+  shareUrl: string
+  sharedAt: string
+  expiresAt: string
+  plan: {
+    date?: string
+    mode?: 'walk' | 'drive'
+    stops: { name: string, kind?: string, lat: number, lng: number, arrive?: string, depart?: string }[]
+  }
+}
+
 export interface SavedPlan {
   id: string
   title: string

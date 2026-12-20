@@ -9,5 +9,11 @@
 	<array>
 		<string>Default</string>
 	</array>
+	<!-- Share links open the app instead of Safari: /t/ (a group trip) and /p/ (a plan someone
+	     sent). The website says which paths at /.well-known/apple-app-site-association. -->
+	<key>com.apple.developer.associated-domains</key>
+	<array>
+		<string>applinks:odyssey.eugenebednik.com</string>
+	</array>
 </dict>
 </plist>
