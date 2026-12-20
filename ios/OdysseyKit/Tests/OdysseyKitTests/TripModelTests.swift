@@ -795,6 +795,11 @@ struct TripExitsTests {
         #expect(!trips.sharing)
         #expect(trips.error?.contains("Settings") == true)
 
+        // The trip keeps refreshing, and one that works must not wipe the way out.
+        transport.enqueue(200, tripJSON)
+        await trips.refresh()
+        #expect(trips.error?.contains("Settings") == true)
+
         // Switching it on again starts clean.
         trips.startSharing()
         #expect(!trips.sharingBlocked)
