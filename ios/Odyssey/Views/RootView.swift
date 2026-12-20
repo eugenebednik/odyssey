@@ -18,6 +18,7 @@ struct RootView: View {
     @State private var unitsInTopRow = true
     @State private var exportedPDF: ExportedFile?
     @State private var legalSection: LegalPanelSection?
+    @State private var showTrip = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -91,8 +92,14 @@ struct RootView: View {
             // `simctl launch … -odysseyPanel privacy` opens that panel straight away. The
             // simulator does not expose the app's accessibility tree to macOS, so this is how a
             // panel gets reviewed on a virtual device without guessing at tap coordinates.
+            // `-odysseyPanel trip` opens the group trip sheet the same way.
             if let raw = UserDefaults.standard.string(forKey: "odysseyPanel") {
-                legalSection = LegalPanelSection(rawValue: raw)
+                if raw == "trip" { showTrip = true } else { legalSection = LegalPanelSection(rawValue: raw) }
+            }
+            // `-odysseyInvite CODE` opens an invite as a link would, without the system asking
+            // "Open in Odyssey?" first, which a screenshot run cannot answer.
+            if let code = UserDefaults.standard.string(forKey: "odysseyInvite") {
+                await trips.open(code: code)
             }
             #endif
         }
@@ -112,6 +119,20 @@ struct RootView: View {
         }
         .sheet(isPresented: $showRadius) {
             RadiusSheet(model: model).glassSheet(height: 250)
+        }
+        // The group trip, in a sheet of its own: it scrolls, rises above the keyboard, and is
+        // the same in portrait and in the landscape sidebar.
+        .sheet(isPresented: $showTrip) {
+            ScrollView {
+                GroupTripView(trips: trips, onSignIn: onSignIn, onDone: { showTrip = false })
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .glassSheet(height: 0, detents: [.medium, .large])
+        }
+        // An invite link was opened: the next step is joining, so it is what comes up, rather
+        // than a row somebody would have to notice first.
+        .onChange(of: trips.joiningCode, initial: true) { _, code in
+            if code != nil { showTrip = true }
         }
     }
 
@@ -157,7 +178,7 @@ struct RootView: View {
                         onChangeRadius: { showRadius = true },
                         legal: legal,
                         trips: trips,
-                        onSignIn: onSignIn,
+                        onOpenTrip: { showTrip = true },
                         onOpenLegal: { legalSection = $0 },
                         onExportPlan: {
                             Task {
@@ -222,7 +243,7 @@ struct RootView: View {
                     onChangeRadius: { showRadius = true },
                     legal: legal,
                     trips: trips,
-                    onSignIn: onSignIn,
+                    onOpenTrip: { showTrip = true },
                     onOpenLegal: { legalSection = $0 },
                     onExportPlan: {
                         Task {

@@ -129,6 +129,12 @@ public final class TripModel {
     /// the same thing: "Hide" called close(), which cleared the trip — so everyone else's pins
     /// vanished off the map, which is the opposite of what the button says it does.
     public private(set) var panelHidden = false
+    /// Sharing stopped because the device refused location. Kept apart from `error` so the
+    /// screen can offer the one thing that fixes it, which is Settings, not "Try again".
+    public private(set) var sharingBlocked = false
+    /// The sign-in buttons could not be fetched: offline, or the API is down. Not the same as a
+    /// deployment with no sign-in at all, and the screen must not say that it is.
+    public private(set) var providersUnavailable = false
 
     @ObservationIgnored private let api: APIClient
     @ObservationIgnored private let watcher: LocationWatching
@@ -173,7 +179,7 @@ public final class TripModel {
         // The provider list comes with an anonymous session. A launch that starts signed in never
         // asks for one by itself, so it is asked for here: otherwise signing out would find the
         // list empty and the screen would say that signing in is not set up.
-        providers = (try? await api.loadSignInProviders()) ?? []
+        await reloadProviders()
 
         guard await api.isSignedIn else { return }
         do {
@@ -203,7 +209,17 @@ public final class TripModel {
         account = nil
         myTrips = []
         // The buttons are about to be shown again: take what the client knows by now.
-        providers = await api.signInProviders
+        await reloadProviders()
+    }
+
+    /// Asks again which sign-in buttons to show. "Try again" after a launch with no connection.
+    public func reloadProviders() async {
+        do {
+            providers = try await api.loadSignInProviders()
+            providersUnavailable = false
+        } catch {
+            providersUnavailable = true
+        }
     }
 
     public func deleteAccount() async {
@@ -214,6 +230,8 @@ public final class TripModel {
             self.myTrips = []
             self.trip = nil
             self.pass = nil
+            // Said once, plainly, because the only other sign is that the buttons came back.
+            self.notice = "Your account is deleted, with the trips you started and everyone's positions in them."
         }
     }
 
@@ -276,6 +294,11 @@ public final class TripModel {
         }
 
         joiningCode = code
+    }
+
+    /// "Not now" on an invite: nothing was joined, so there is nothing to undo.
+    public func cancelJoining() {
+        joiningCode = nil
     }
 
     public func join(code: String, displayName: String) async {
@@ -422,6 +445,7 @@ public final class TripModel {
         sharing = true
         awaitingFix = true
         error = nil
+        sharingBlocked = false
 
         watch = watcher.watch(
             onFix: { [weak self] coordinate, accuracy in
@@ -432,8 +456,17 @@ public final class TripModel {
                     if self.awaitingFix { await self.flush() }
                 }
             },
-            onError: { [weak self] _ in
-                Task { @MainActor in await self?.stopSharing() }
+            onError: { [weak self] failure in
+                Task { @MainActor in
+                    guard let self else { return }
+                    await self.stopSharing()
+                    // Turning location off for Odyssey is the usual reason, and the switch
+                    // flicking back to off with no word said reads as a bug.
+                    if (failure as? LocationError) == .denied {
+                        self.sharingBlocked = true
+                        self.error = "Location access is off for Odyssey, so nothing was shared. Allow it in Settings, then switch this on again."
+                    }
+                }
             }
         )
 

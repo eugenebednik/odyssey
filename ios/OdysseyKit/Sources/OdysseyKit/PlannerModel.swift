@@ -220,13 +220,16 @@ public final class PlannerModel {
     public private(set) var location: PlannerLocation?
     public private(set) var isLocating = false
     /// Toast copy for State B: a GPS fix, or a typed place being looked up.
-    public private(set) var locatingMessage = "Acquiring GPS fix…"
+    public private(set) var locatingMessage = "Finding where you are…"
     public private(set) var isThinking = false
     public private(set) var result: VenueSearchResponse?
     public private(set) var selectedVenueID: String?
     public private(set) var sheet: SheetDetent = .half
     public private(set) var context: ContextResponse?
     public private(set) var locationError: String?
+    /// The last try at the device location was refused. iOS asks only once, so from then on the
+    /// button that helps is "Open Settings", not another try that silently does nothing.
+    public private(set) var locationDenied = false
     public private(set) var searchError: String?
     public private(set) var radius: Radius
     public private(set) var travelMode: TravelMode
@@ -386,7 +389,7 @@ public final class PlannerModel {
         switch phase {
         case .needsLocation, .locating: return 0
         case .thinking, .planning: return Self.sheetHeights.thinking
-        case .idle: return Self.sheetHeights.idle
+        case .idle: return sheet == .full ? Self.sheetHeights.full : Self.sheetHeights.idle
         case .plan:
             return sheet == .full ? Self.sheetHeights.full : Self.sheetHeights.results
         case .results:
@@ -426,8 +429,9 @@ public final class PlannerModel {
         locationGeneration += 1
         let generation = locationGeneration
         isLocating = true
-        locatingMessage = "Acquiring GPS fix…"
+        locatingMessage = "Finding where you are…"
         locationError = nil
+        locationDenied = false
 
         do {
             let coordinate = try await locator.currentLocation()
@@ -442,6 +446,7 @@ public final class PlannerModel {
         } catch {
             guard generation == locationGeneration else { return }
             isLocating = false
+            locationDenied = (error as? LocationError) == .denied
             if location != nil {
                 toast = Self.message(forLocation: error)
             } else {
@@ -805,13 +810,20 @@ public final class PlannerModel {
         camera.recenter()
     }
 
+    /// The sheet can be pulled up with results, and on the idle screen too: what is under the
+    /// prompt grows (somebody else's trip, larger text) and a height that cannot move hides
+    /// whatever does not fit.
+    public var canResizeSheet: Bool {
+        (hasResults || phase == .idle) && !isPlanning
+    }
+
     public func toggleSheet() {
-        guard hasResults, !isPlanning else { return }
+        guard canResizeSheet else { return }
         sheet = sheet == .full ? .half : .full
     }
 
     public func setSheet(_ detent: SheetDetent) {
-        guard hasResults, !isPlanning else { return }
+        guard canResizeSheet else { return }
         sheet = detent
     }
 
@@ -917,8 +929,8 @@ public final class PlannerModel {
 
     static func message(forLocation error: Error) -> String {
         switch error as? LocationError {
-        case .denied: return "Location access is off. Set where you are, or allow access in Settings."
-        case .timedOut: return "I couldn’t get a GPS fix in time. Set where you are instead."
+        case .denied: return "Location access is off for Odyssey. Type where you are, or turn it on in Settings."
+        case .timedOut: return "I couldn’t find where you are in time. Type where you are instead."
         case .unavailable, nil: return "I couldn’t get your location. Tell me where you are."
         }
     }

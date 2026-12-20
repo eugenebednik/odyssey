@@ -828,7 +828,7 @@ struct ChangeLocationTests {
 
         await retrying.useDeviceLocation()     // second call fails
 
-        #expect(retrying.toast?.contains("GPS fix") == true)
+        #expect(retrying.toast?.contains("in time") == true)
         #expect(retrying.locationError == nil)
         #expect(retrying.location != nil)
         #expect(retrying.phase == .results)

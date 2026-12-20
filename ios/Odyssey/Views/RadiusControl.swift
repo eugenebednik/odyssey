@@ -12,6 +12,10 @@ struct RadiusChip: View {
                 Image(systemName: "scope").font(.system(size: 10, weight: .medium))
                 Text(radius.displayText).odyFont(12)
             }
+            // A number and its unit on two lines ("1.2 / mi") reads as two numbers. In a tight
+            // row the place name beside it gives way instead.
+            .lineLimit(1)
+            .fixedSize()
             .foregroundStyle(Theme.accentText)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)

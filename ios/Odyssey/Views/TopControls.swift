@@ -37,7 +37,7 @@ struct TopControls: View {
                 .buttonStyle(GlowButtonStyle(cornerRadius: 11, horizontalPadding: 0, verticalPadding: 0))
                 .frame(width: Theme.hitTarget, height: Theme.hitTarget)
                 .padding(.trailing, 4)
-                .accessibilityLabel("Plan")
+                .accessibilityLabel("Search")
             }
 
             }

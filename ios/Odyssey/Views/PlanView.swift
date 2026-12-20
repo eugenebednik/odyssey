@@ -10,6 +10,9 @@ struct PlanSheetContent: View {
     /// when there are other people on the map.
     let trips: TripModel
     let onExport: () -> Void
+    /// Starting or adding to a trip opens it, so the invite to pass on (or what went wrong) is
+    /// on screen at once rather than somewhere behind "New request".
+    let onOpenTrip: () -> Void
 
     /// The stops as the trip stores them: order, names and where they are, which is all a group
     /// needs. Taken from the plan itself rather than its presentation, which holds formatted
@@ -49,6 +52,18 @@ struct PlanSheetContent: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    // Back sits where iOS puts back: top left. It used to be the third of four
+                    // buttons crowded into the footer.
+                    Button(action: model.backToResults) {
+                        Label("Results", systemImage: "chevron.left")
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .buttonStyle(GhostButtonStyle())
+                    .frame(minHeight: Theme.hitTarget)
+                    .padding(.leading, -6)
+                    .padding(.top, -6)
+                    .accessibilityLabel("Back to results")
+
                     HStack(spacing: 8) {
                         Text("Your day").odyMono(Theme.accent)
                         AccentHairline(opacity: 0.5)
@@ -102,8 +117,10 @@ struct PlanSheetContent: View {
         .animation(.easeOut(duration: 0.2), value: model.isPlanStale)
     }
 
+    /// Two actions, one of them primary: send the plan, or hand it to the group. "New request"
+    /// is one step back, on the results, where starting over belongs.
     private var footer: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             // Builds the PDF, then hands it to the system share sheet — Messages, Mail,
             // Save to Files, Print, AirDrop. The icon is the platform's own share glyph.
             Button(action: onExport) {
@@ -113,7 +130,7 @@ struct PlanSheetContent: View {
                         Text("Preparing…")
                     } else {
                         Image(systemName: "square.and.arrow.up").font(.system(size: 14, weight: .medium))
-                        Text("Share")
+                        Text("Share plan")
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 26)
@@ -137,27 +154,16 @@ struct PlanSheetContent: View {
                         } else {
                             await trips.createAround(title: sharedTitle, stops: sharedStops)
                         }
+                        onOpenTrip()
                     }
                 } label: {
-                    Text(groupButtonTitle).frame(minHeight: 26)
+                    Text(trips.busy ? "Starting…" : groupButtonTitle).frame(maxWidth: .infinity, minHeight: 26)
                 }
                 .buttonStyle(SecondaryButtonStyle(cornerRadius: 10))
                 .frame(minHeight: Theme.hitTarget)
                 .disabled(trips.busy || isSharedWithTrip)
                 .accessibilityLabel(groupButtonAccessibilityLabel)
             }
-
-            Button {
-                model.backToResults()
-            } label: {
-                Text("Back to results").frame(minHeight: 26)
-            }
-            .buttonStyle(SecondaryButtonStyle(cornerRadius: 10))
-            .frame(minHeight: Theme.hitTarget)
-
-            Button("New request") { model.newRequest() }
-                .buttonStyle(GhostButtonStyle())
-                .frame(minHeight: Theme.hitTarget)
         }
         .padding(.horizontal, 12)
         .padding(.top, 8)
