@@ -755,6 +755,8 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
 .ody-trip-reopen { background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; text-align: left; }
 .ody-trip-reopen:hover { color: #d2cefd; }
 .ody-trip-provider { flex: 1; justify-content: center; }
+/* Sign-in choices: one per line, full width, the same height, so neither is squeezed. */
+.ody-signin-stack { display: grid; gap: 8px; }
 
 @media (prefers-reduced-motion: reduce) {
   .ody-trip-share.is-on .ody-trip-dot { animation: none; }
@@ -798,6 +800,11 @@ button.ody-tile:hover, button.ody-tile[aria-expanded="true"] {
 .ody-gbtn:focus-visible { outline: none; border-color: #9184d9; box-shadow: 0 0 0 1px #9184d9; }
 .ody-gbtn:disabled { opacity: 0.55; cursor: default; }
 .ody-gbtn-mark { width: 16px; height: 16px; flex: none; }
+/* — Sign in with Apple — the Google button's shape, in Apple's white-on-black. The hairline is
+   what keeps a black button legible on the dark glass, as Apple's guidelines ask. */
+.ody-abtn { color: #fff; background: #000; border-color: #5f6368; }
+.ody-abtn:hover:not(:disabled) { background: #111; border-color: #8e918f; }
+.ody-abtn .ody-gbtn-mark { width: 15px; height: 17px; margin-top: -2px; }
 
 /* The popup's landing page: seen for a blink, so it only has to not flash white. */
 .ody-auth-return {

@@ -203,17 +203,28 @@ describe('a trip you left', () => {
 })
 
 describe('signing in', () => {
-  const signedOut = (providers: ('apple' | 'google')[]) =>
+  const signedOut = (providers: ('apple' | 'google')[], appleServicesId = '') =>
     mount(GroupTripPanel, {
-      props: { ...base, providers, googleClientId: 'web-client.apps.googleusercontent.com' },
-      global: { stubs: { GoogleSignInButton: true } },
+      props: { ...base, providers, googleClientId: 'web-client.apps.googleusercontent.com', appleServicesId },
+      global: { stubs: { GoogleSignInButton: true, AppleSignInButton: true } },
     })
 
-  // The API lists Apple once the iPhone app can use it, but the web has no Apple flow of its
-  // own yet: outside development its button could only fail, so it is not offered.
-  it('does not offer Apple on the web outside development', () => {
+  it('offers Apple above Google, one per line, when the web has a Services ID', () => {
+    const w = signedOut(['apple', 'google'], 'com.eugenebednik.odyssey.web')
+
+    const stack = w.get('.ody-signin-stack')
+    const names = stack.findAllComponents({ name: 'AppleSignInButton' }).map(() => 'apple')
+      .concat(stack.findAllComponents({ name: 'GoogleSignInButton' }).map(() => 'google'))
+    expect(names).toEqual(['apple', 'google'])
+    expect(stack.element.firstElementChild?.tagName.toLowerCase()).toContain('apple')
+  })
+
+  // The API lists Apple once the iPhone app can use it; without a Services ID the web's
+  // button could only fail, so outside development it is not offered.
+  it('does not offer Apple on the web without a Services ID', () => {
     const w = signedOut(['apple', 'google'])
 
+    expect(w.findComponent({ name: 'AppleSignInButton' }).exists()).toBe(false)
     expect(w.find('[data-test=sign-in-apple]').exists()).toBe(false)
     expect(w.findComponent({ name: 'GoogleSignInButton' }).exists()).toBe(true)
     expect(w.find('[data-test=no-providers]').exists()).toBe(false)

@@ -19,6 +19,8 @@ const props = defineProps<{
   providers?: ('apple' | 'google')[]
   /** The Google Web OAuth client id; empty hides the Google button. */
   googleClientId?: string
+  /** The Apple Services ID for the web; empty hides the Apple button outside development. */
+  appleServicesId?: string
   /** Panel collapsed — the trip is still open and the pins are still moving. */
   panelHidden?: boolean
   /** A trip this browser left, offered back. Leaving is a decision about today. */
@@ -29,6 +31,8 @@ const emit = defineEmits<{
   'sign-in': [provider: 'apple' | 'google']
   /** An identity token straight from Google, for the API to verify. */
   'google-credential': [idToken: string]
+  /** An identity token from Apple, and the name Apple sends only on a first sign-in. */
+  'apple-credential': [idToken: string, name: string | undefined]
   'create': [name: string]
   'join': [code: string, displayName: string]
   'open': [code: string]
@@ -48,11 +52,11 @@ const emit = defineEmits<{
 
 const available = computed(() => props.providers ?? [])
 /**
- * The web has no real Sign in with Apple flow yet (it needs an Apple Services ID), so its Apple
- * button only ever reached the local mock verifier. The API now lists Apple whenever the iPhone
- * app can use it, so outside development the button would be one that can only fail: hidden.
+ * Apple on the web needs a Services ID. The API lists Apple whenever the iPhone app can use it,
+ * so without one the button could only fail and is hidden — except in development, where it
+ * reaches the API's mock verifier instead of Apple.
  */
-const offersApple = computed(() => import.meta.dev && available.value.includes('apple'))
+const offersApple = computed(() => available.value.includes('apple') && (!!props.appleServicesId || import.meta.dev))
 const offersGoogle = computed(() => available.value.includes('google') && !!props.googleClientId)
 /** A problem getting as far as Google — a blocked pop-up, say — rather than an API error. */
 const signInProblem = ref<string | null>(null)
@@ -323,12 +327,20 @@ function confirmDestructive(action: 'end' | 'leave'): void {
     <!-- 4. Signed out. Everything else in Odyssey works without this. -->
     <div v-else class="ody-trip-body" data-test="trip-signed-out">
       <p class="ody-trip-copy">Planning works without an account. Sign in to start a group trip and see where everyone is.</p>
-      <div v-if="offersApple || offersGoogle" class="ody-trip-row">
+      <!-- Stacked, full width and the same size: two ways to do one thing, neither squeezed.
+           Apple first, as App Review expects of the iPhone app, so both apps read the same. -->
+      <div v-if="offersApple || offersGoogle" class="ody-signin-stack">
+        <AppleSignInButton
+          v-if="offersApple && appleServicesId"
+          :services-id="appleServicesId" :disabled="busy"
+          @credential="(idToken, name) => emit('apple-credential', idToken, name)" @failed="signInProblem = $event"
+        />
+        <!-- Development without a Services ID: the API's mock verifier, dressed the same. -->
         <button
-          v-if="offersApple" type="button" class="ody-chip2 ody-trip-provider"
+          v-else-if="offersApple" type="button" class="ody-gbtn ody-abtn"
           :disabled="busy" data-test="sign-in-apple" @click="emit('sign-in', 'apple')"
         >
-           Sign in with Apple
+          Sign in with Apple (local test)
         </button>
         <GoogleSignInButton
           v-if="offersGoogle && googleClientId"

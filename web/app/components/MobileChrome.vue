@@ -22,6 +22,11 @@ function signIn(provider: 'apple' | 'google'): void {
   void trips.signIn(provider, `mock:${provider}-local:local@example.com:Traveller`)
 }
 
+/** A real identity token from Apple, with the name Apple sends only the first time. */
+function signInWithApple(idToken: string, name: string | undefined): void {
+  void trips.signIn('apple', idToken, name)
+}
+
 function signInWithGoogle(idToken: string): void {
   void trips.signIn('google', idToken)
 }
@@ -142,8 +147,8 @@ const QUICK: { label: string; prompt: string }[] = [
       <GroupTripPanel
         :account="trips.account" :trip="trips.trip" :my-trips="trips.myTrips" :sharing="trips.sharing" :awaiting-fix="trips.awaitingFix"
         :busy="trips.busy" :error="trips.error" :notice="trips.notice" :joining="trips.joining" :panel-hidden="trips.panelHidden" :left="trips.left" :providers="trips.providers"
-        :google-client-id="config.public.googleClientId" style="padding-left: 0; padding-right: 0"
-        @sign-in="signIn" @google-credential="signInWithGoogle" @sign-out="trips.signOut" @show="trips.showPanel" @create="trips.create" @join="trips.join" @open="trips.open"
+        :google-client-id="config.public.googleClientId" :apple-services-id="config.public.appleServicesId" style="padding-left: 0; padding-right: 0"
+        @sign-in="signIn" @google-credential="signInWithGoogle" @apple-credential="signInWithApple" @sign-out="trips.signOut" @show="trips.showPanel" @create="trips.create" @join="trips.join" @open="trips.open"
         @start-sharing="trips.startSharing" @stop-sharing="trips.stopSharing"
         @leave="trips.leave" @end="trips.end" @close="trips.hidePanel" @dismiss-notice="trips.dismissNotice"
         @unshare-plan="trips.unsharePlan" @rejoin="trips.rejoin" @forget-left="trips.forgetLeftTrip"
