@@ -162,6 +162,31 @@ Before archiving, check `ios/Config.xcconfig` holds production values: `API_BASE
 `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` live in `project.yml`. Every upload needs a
 build number higher than the last, even for the same version.
 
+### Xcode Cloud (optional)
+
+Archiving on the Mac, as above, is all TestFlight needs. Xcode Cloud is there to build on its
+own, for example on every merge to `main`. It builds from a fresh clone, and the clone holds
+neither `Odyssey.xcodeproj` (generated) nor `Config.xcconfig` (keys). Without
+`ios/ci_scripts/ci_post_clone.sh` the build stops at once with "Project Odyssey.xcodeproj does
+not exist at ios/Odyssey.xcodeproj".
+
+That script makes both files. It takes the keys from the workflow's environment variables: in
+App Store Connect, go to the app → Xcode Cloud → Manage Workflows → the workflow → Environment →
+Environment Variables. Mark each one **Secret**:
+
+| Name | Value |
+| --- | --- |
+| `DEVELOPMENT_TEAM` | the team ID, as in `ios/Config.xcconfig` |
+| `GMS_API_KEY` | the Google Maps SDK for iOS key |
+| `GOOGLE_CLIENT_ID` | the iOS OAuth client ID |
+| `GOOGLE_REVERSED_CLIENT_ID` | the same ID reversed, as in `ios/Config.xcconfig` |
+| `ODYSSEY_API_HOST` | optional; defaults to `odyssey-planner-api.fly.dev` |
+
+If one is missing, the build stops and names it. That beats sending testers a build with a blank
+map and no sign-in. The workflow's archive action should use the `Odyssey` scheme with
+TestFlight (internal testing) as its post-action. The build number still comes from
+`project.yml`, so raise it before the merge that should reach testers.
+
 ## 9. TestFlight first
 
 Upload, then add yourself and Roman as internal testers. Internal testing needs no review and is
