@@ -11,7 +11,7 @@ import { onBeforeUnmount, ref } from 'vue'
  * So the button is ours and the flow is the standard OpenID Connect one: a popup to Google's
  * authorization endpoint asking for an `id_token`, which comes back in the fragment of our own
  * callback page and is posted here. Google's branding requirements are still met — their mark,
- * unaltered, and their wording — within a dark treatment they publish for exactly this.
+ * unaltered, their wording, and their light theme, which pairs with Apple's white button.
  *
  * The token is not trusted by anything here. The API verifies its signature against Google's
  * published keys and checks the audience before believing a word of it; the browser never gets

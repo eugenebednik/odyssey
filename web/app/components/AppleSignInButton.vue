@@ -7,7 +7,8 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
  * Apple's JS (`appleid.auth.js`) opens the popup and hands the result straight back to this
  * window, so there is no callback page of ours in between. The button itself is ours, built to
  * Apple's guidelines for a custom button: their logo, unaltered, the words "Sign in with Apple",
- * white on black, and the same size and shape as the Google button beside it.
+ * and the white style, which is the one Apple allows on a dark background, at the same size and
+ * shape as the Google button beside it.
  *
  * As with Google, the token is not trusted here. The API verifies its signature against Apple's
  * published keys and checks that its audience is our Services ID.
