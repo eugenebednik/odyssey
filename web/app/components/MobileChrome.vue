@@ -17,7 +17,7 @@ const config = useRuntimeConfig()
 
 onMounted(() => void trips.restore())
 
-/** Apple's flow needs a paid enrolment we do not have; this reaches the local mock verifier. */
+/** No real Apple flow on the web yet: reached only in development, through the mock verifier. */
 function signIn(provider: 'apple' | 'google'): void {
   void trips.signIn(provider, `mock:${provider}-local:local@example.com:Traveller`)
 }

@@ -7,8 +7,8 @@ struct RootView: View {
     @Bindable var model: PlannerModel
     let legal: LegalModel
     let trips: TripModel
-    /// Runs the Google sheet and hands the resulting identity token to the trip model.
-    let onSignIn: () -> Void
+    /// Carries out the sign-in chosen on the trip screen and hands the identity token to the trip model.
+    let onSignIn: (SignInChoice) -> Void
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

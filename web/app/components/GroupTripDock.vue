@@ -19,9 +19,8 @@ const config = useRuntimeConfig()
 onMounted(() => void trips.restore())
 
 /**
- * Apple's flow is not wired yet — it needs a paid developer enrolment we do not have — so this
- * is only reached when a provider is configured without a real client flow, which today means
- * the local mock verifier.
+ * The web has no real Apple flow yet (it needs an Apple Services ID), so this is reached only in
+ * development, where the API's mock verifier accepts it. GroupTripPanel hides the button elsewhere.
  */
 function signIn(provider: 'apple' | 'google'): void {
   void trips.signIn(provider, `mock:${provider}-local:local@example.com:Traveller`)

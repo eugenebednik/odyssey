@@ -1,3 +1,4 @@
+import AuthenticationServices
 import OdysseyKit
 import SwiftUI
 
@@ -8,7 +9,7 @@ import SwiftUI
 /// one thing that cannot be undone.
 struct GroupTripView: View {
     @Bindable var trips: TripModel
-    var onSignIn: () -> Void
+    var onSignIn: (SignInChoice) -> Void
 
     @State private var tripName = ""
     @State private var joinName = ""
@@ -401,10 +402,23 @@ struct GroupTripView: View {
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            // Only what this build can actually use. Sign in with Apple needs a paid developer
-            // enrolment, so a button that can only fail is not offered at all.
+            // Only what this deployment can actually use: a button that can only fail is not
+            // offered at all. Apple comes first and no smaller than Google, as App Review expects.
+            if trips.providers.contains("apple") {
+                SignInWithAppleButton(.signIn, onRequest: AppleSignIn.configure) { result in
+                    onSignIn(.apple(AppleSignIn.outcome(of: result)))
+                }
+                // Black with the same hairline as the Google button, so the two read as a pair on
+                // the dark sheet rather than one bright slab beside a quiet one.
+                .signInWithAppleButtonStyle(.black)
+                .frame(height: 36) // the Google button's height: 16pt mark + 10pt padding each side
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(white: 0.4), lineWidth: 1))
+                .disabled(trips.busy)
+            }
+
             if trips.providers.contains("google") {
-                Button(action: onSignIn) {
+                Button { onSignIn(.google) } label: {
                     HStack(spacing: 9) {
                         GoogleMark()
                         Text("Sign in with Google").odyFont(12.5)
@@ -416,7 +430,9 @@ struct GroupTripView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(trips.busy)
+            }
 
+            if trips.providers.contains("apple") || trips.providers.contains("google") {
                 note("No password. We keep your name, and your email if the provider gives us one.")
             } else {
                 note("Signing in is not set up in this build yet, so group trips are unavailable. Everything else works as usual.")

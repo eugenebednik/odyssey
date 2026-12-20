@@ -11,7 +11,7 @@ struct SheetContent: View {
     let onChangeRadius: () -> Void
     let legal: LegalModel
     let trips: TripModel
-    let onSignIn: () -> Void
+    let onSignIn: (SignInChoice) -> Void
     let onOpenLegal: (LegalPanelSection) -> Void
     let onExportPlan: () -> Void
 
@@ -51,7 +51,7 @@ struct BottomSheet: View {
     let onChangeRadius: () -> Void
     let legal: LegalModel
     let trips: TripModel
-    let onSignIn: () -> Void
+    let onSignIn: (SignInChoice) -> Void
     let onOpenLegal: (LegalPanelSection) -> Void
     let onExportPlan: () -> Void
 
@@ -120,7 +120,7 @@ private struct IdleSheetContent: View {
     let onChangeRadius: () -> Void
     let legal: LegalModel
     let trips: TripModel
-    let onSignIn: () -> Void
+    let onSignIn: (SignInChoice) -> Void
     let onOpenLegal: (LegalPanelSection) -> Void
 
     var body: some View {
