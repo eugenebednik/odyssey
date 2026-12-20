@@ -52,7 +52,7 @@ SwiftUI iPhone app (`ios/`). Change this file first, then the three implementati
 ## `POST /v1/session`
 Issues a short-lived anonymous token (stateless signed JWT; nothing is persisted).
 
-Request: `{ "client": "web" | "ios" }`
+Request: `{ "client": "web" | "ios" | "android" }`
 Response `201`:
 ```json
 { "token": "eyJ…", "tokenType": "Bearer", "expiresAt": "2026-09-20T15:20:00Z" }

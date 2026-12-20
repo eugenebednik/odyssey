@@ -24,7 +24,7 @@ it('issues an anonymous session token', function (string $client) {
     expect($claims['cli'])->toBe($client)
         ->and($claims['iss'])->toBe('odyssey-api')
         ->and($claims['exp'] - $claims['iat'])->toBe(3600);
-})->with(['web', 'ios']);
+})->with(['web', 'ios', 'android']);
 
 it('never reuses a session subject', function () {
     $subject = fn () => app(TokenService::class)->verify($this->postJson('/v1/session', ['client' => 'web'])->json('token'))['sub'];
@@ -39,7 +39,7 @@ it('validates the client', function (array $body) {
         ->assertJsonStructure(['error' => ['details' => ['client']]]);
 })->with([
     'missing' => [[]],
-    'unknown' => [['client' => 'android']],
+    'unknown' => [['client' => 'windows-phone']],
     'wrong type' => [['client' => ['web']]],
 ]);
 
