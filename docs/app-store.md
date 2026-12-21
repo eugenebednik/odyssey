@@ -147,32 +147,33 @@ Put these in **App Review Information → Notes**, or the app comes back:
 - If the reviewer cannot see the feature without a second device, say so and describe it. A trip
   with one member looks like it does nothing.
 
-## 8. Build and upload
+## 8. Build and upload: Xcode Cloud
 
-```sh
-cd ios
-xcodegen generate
-# Archive against a real device SDK, not the simulator:
-xcodebuild -project Odyssey.xcodeproj -scheme Odyssey -configuration Release \
-  -destination 'generic/platform=iOS' -archivePath build/Odyssey.xcarchive archive
-```
+TestFlight builds come from Xcode Cloud (App Store Connect → Xcode Cloud → Odyssey → Workflows →
+Default), set up on 2026-12-21:
 
-Then Xcode → Window → Organizer → Distribute App → App Store Connect. Easier than the CLI for a
-first submission, and it surfaces validation errors readably.
+- **Start conditions**: *Branch Changes* on `main`, limited under *Files and Folders* to the
+  `ios` folder, so merges that touch only Android, the API or the website do not start iPhone
+  builds; and *Manual Start*, for **Start Build**.
+- **Action**: *Archive*, iOS, scheme `Odyssey`, distribution preparation *TestFlight and App
+  Store*. The "internal testing only" choice makes builds that can never be submitted.
+- **Post-actions**: *TestFlight Internal Testing* (the internal group: no review, ready within
+  minutes) and *TestFlight External Testing* (the external group: each build goes to beta review
+  first).
 
-Before archiving, check `ios/Config.xcconfig` holds production values: `API_BASE_URL` pointing at
-`https://odyssey-planner-api.fly.dev`, the Google client ids, the Maps key, and `DEVELOPMENT_TEAM`.
+From **Start Build** to the internal testers takes about 15 minutes.
 
-`MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` live in `project.yml`. Every upload needs a
-build number higher than the last, even for the same version.
+**Build numbers come from Xcode Cloud**, not from `project.yml`: it counts its own builds and
+stamps that number on every upload (build 11 was the first, on 2026-12-21). `CURRENT_PROJECT_VERSION`
+no longer reaches TestFlight, and an upload archived on the Mac would be refused for having a
+lower number. To start a new version, raise `MARKETING_VERSION` in `project.yml`. Xcode Cloud's
+Settings → Build Number can only move its counter up.
 
-### Xcode Cloud (optional)
+### What an Xcode Cloud build needs
 
-Archiving on the Mac, as above, is all TestFlight needs. Xcode Cloud is there to build on its
-own, for example on every merge to `main`. It builds from a fresh clone, and the clone holds
-neither `Odyssey.xcodeproj` (generated) nor `Config.xcconfig` (keys). Without
-`ios/ci_scripts/ci_post_clone.sh` the build stops at once with "Project Odyssey.xcodeproj does
-not exist at ios/Odyssey.xcodeproj".
+It builds from a fresh clone, and the clone holds neither `Odyssey.xcodeproj` (generated) nor
+`Config.xcconfig` (keys). Without `ios/ci_scripts/ci_post_clone.sh` the build stops at once with
+"Project Odyssey.xcodeproj does not exist at ios/Odyssey.xcodeproj".
 
 That script makes both files, then copies `ios/Package.resolved` into the generated project:
 Xcode Cloud only fetches the package versions that file pins, and without it the build stops
@@ -182,9 +183,8 @@ let Xcode resolve the packages, then copy
 `Odyssey.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved` over
 `ios/Package.resolved`.
 
-The script takes the keys from the workflow's environment variables: in
-App Store Connect, go to the app → Xcode Cloud → Manage Workflows → the workflow → Environment →
-Environment Variables. Mark each one **Secret**:
+The script takes the keys from the workflow's environment variables (the workflow →
+Environment → Environment Variables), each marked **Secret**:
 
 | Name | Value |
 | --- | --- |
@@ -195,19 +195,34 @@ Environment Variables. Mark each one **Secret**:
 | `ODYSSEY_API_HOST` | optional; defaults to `odyssey-planner-api.fly.dev` |
 
 If one is missing, the build stops and names it. That beats sending testers a build with a blank
-map and no sign-in. Start the workflow on **Branch Changes** to `main`, limited under *Files and
-Folders* to the `ios` folder, so merges that touch only Android, the API or the website do not
-start iPhone builds. The workflow's archive action should use the `Odyssey` scheme with
-TestFlight (internal testing) as its post-action. The build number still comes from
-`project.yml`, so raise it before the merge that should reach testers.
+map and no sign-in.
+
+### Archiving on the Mac (only if Xcode Cloud is down)
+
+```sh
+cd ios
+xcodegen generate
+# Archive against a real device SDK, not the simulator:
+xcodebuild -project Odyssey.xcodeproj -scheme Odyssey -configuration Release \
+  -destination 'generic/platform=iOS' -archivePath build/Odyssey.xcarchive archive
+```
+
+Then Xcode → Window → Organizer → Distribute App → App Store Connect. First raise
+`CURRENT_PROJECT_VERSION` in `project.yml` above Xcode Cloud's latest build number, or the upload
+is refused, and check `ios/Config.xcconfig` holds production values: `API_BASE_URL` pointing at
+`https://odyssey-planner-api.fly.dev`, the Google client ids, the Maps key, and
+`DEVELOPMENT_TEAM`.
 
 ## 9. TestFlight first
 
-Upload, then add yourself and Roman as internal testers. Internal testing needs no review and is
-available within minutes. Use it to check the things a simulator cannot: a real GPS fix moving,
+Xcode Cloud hands every build to both groups. Internal testers (you and Roman) get it without
+review, within minutes. Use it to check the things a simulator cannot: a real GPS fix moving,
 the share sheet, the sign-in sheet, and whether the pins keep up while walking.
 
-External testing (anyone else) needs a short review, usually a day.
+External testing (anyone else) needs a beta review, usually a day for the first build of a
+version; later builds of the same version often clear faster. The beta description in TestFlight
+→ Test Information is what testers read: keep it in step with the app (plans are shared as links
+that open the app; the PDF is the website's).
 
 ## 10. Submit
 
