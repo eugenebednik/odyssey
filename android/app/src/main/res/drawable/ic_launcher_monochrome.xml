@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Themed icon (Android 13+): the ring, the dot and the venue, in one colour the system picks. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="96" android:viewportHeight="96">
+    <group android:translateX="16" android:translateY="16">
+        <path android:pathData="M32.00,32.00 L33.35,30.52 M34.96,28.75 L36.31,27.27 M37.92,25.49 L39.27,24.01 M40.88,22.24 L42.23,20.76 M43.85,18.98 L45.19,17.50 M46.81,15.73 L48.15,14.25 M49.77,12.47 L50.20,12.00" android:strokeColor="#FFFFFFFF" android:strokeWidth="1.2" android:strokeLineCap="round" />
+        <path android:pathData="M47.80,12.00 a2.4,2.4 0 1,0 4.80,0 a2.4,2.4 0 1,0 -4.80,0" android:fillColor="#FFFFFFFF" />
+        <path android:pathData="M18.90,32.00 a13.1,13.1 0 1,0 26.20,0 a13.1,13.1 0 1,0 -26.20,0" android:strokeColor="#FFFFFFFF" android:strokeWidth="2.8" />
+        <path android:pathData="M26.40,32.00 a5.6,5.6 0 1,0 11.20,0 a5.6,5.6 0 1,0 -11.20,0" android:fillColor="#FFFFFFFF" />
+    </group>
+</vector>

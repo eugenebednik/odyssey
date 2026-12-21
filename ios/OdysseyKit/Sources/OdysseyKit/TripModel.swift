@@ -523,11 +523,21 @@ public final class TripModel {
             awaitingFix = false
             deadlineTask?.cancel()
             deadlineTask = nil
+            clearBackgroundError()
         } catch let api as APIError where Self.hasEnded(api) {
             noteEnded(code)
         } catch {
             self.error = Self.describe(error)
+            backgroundError = self.error
         }
+    }
+
+    /// The message the background send last put up, which a later success may take down.
+    private var backgroundError: String?
+
+    private func clearBackgroundError() {
+        if let error, error == backgroundError { self.error = nil }
+        backgroundError = nil
     }
 
     private static func hasEnded(_ error: APIError) -> Bool {
@@ -581,8 +591,11 @@ public final class TripModel {
         guard let code = trip?.code, let pass else { return }
         do {
             trip = try await api.trip(code: code, pass: pass)
-            // A refresh that works clears a complaint from one that did not.
-            error = nil
+            // A refresh that works clears the complaint of a background send that did not, and
+            // only that one: a message about something the person did (no position found,
+            // location refused, a failed share) stays until they act or dismiss it, not five
+            // seconds.
+            clearBackgroundError()
         } catch let api as APIError {
             if case .tripEnded = api {
                 noteEnded(code)
