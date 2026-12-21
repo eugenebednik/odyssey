@@ -5,7 +5,8 @@
 #   - Odyssey.xcodeproj, which XcodeGen generates from project.yml;
 #   - Config.xcconfig, which carries the keys.
 # This makes both, the second from the workflow's environment variables (App Store Connect →
-# Xcode Cloud → the workflow → Environment). docs/app-store.md lists them.
+# Xcode Cloud → the workflow → Environment). docs/app-store.md lists them. It then puts the
+# package versions pinned in ios/Package.resolved into the generated project.
 set -eu
 
 cd "$CI_PRIMARY_REPOSITORY_PATH/ios"
@@ -36,7 +37,11 @@ export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
 brew install xcodegen
 xcodegen generate
 
-# Xcode Cloud builds with automatic package resolution turned off, so the package versions
-# (the Google Maps SDK) have to be resolved before it starts. A generated project has no
-# Package.resolved of its own.
+# Xcode Cloud builds with automatic package resolution turned off: it only fetches the versions a
+# Package.resolved pins, and refuses to build without one. A generated project has none, so the
+# one kept in ios/ goes where Xcode looks for it. After changing a package in project.yml,
+# refresh that file (docs/app-store.md, "Xcode Cloud").
+swiftpm=Odyssey.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+mkdir -p "$swiftpm"
+cp Package.resolved "$swiftpm/Package.resolved"
 xcodebuild -resolvePackageDependencies -project Odyssey.xcodeproj -scheme Odyssey
