@@ -153,7 +153,8 @@ Very little, which is the point:
   the VPC CIDR instead — `*` behind a load balancer that does not strip the header lets a caller
   forge their own IP and walk through the per-IP rate limits.
 - `PruneExpiredTrips` exists because the API scales to zero and a scheduler had nowhere to live.
-  On AWS, run `trips:prune` from EventBridge and the middleware becomes a belt to the braces —
+  On AWS, run `trips:prune` and `plans:prune-shared` from EventBridge and the middleware becomes
+  a belt to the braces —
   harmless either way, since it is hourly and behind a lock.
 - `docs/deploy-fly.md` stops being true. Replace it rather than leaving it to mislead.
 

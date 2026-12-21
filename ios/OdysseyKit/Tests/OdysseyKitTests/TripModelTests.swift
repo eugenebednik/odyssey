@@ -838,3 +838,50 @@ struct TripExitsTests {
         #expect(transport.paths.last == "/v1/me")
     }
 }
+
+@Suite("Starting a group trip from a plan someone sent")
+@MainActor
+struct PendingTripPlanTests {
+    private let base = URL(string: "https://api.test")!
+    private let stops = [SharedPlanStop(name: "Museu do Fado", lat: 38.7118, lng: -9.1264)]
+    private let tripJSON = #"{"trip":{"code":"K7M2PQ4T","name":"Museums","shareUrl":"https://x/t/K7M2PQ4T","expiresAt":"2099-01-01T00:00:00Z","youAreHost":true,"sharedPlan":null,"members":[{"id":"m1","displayName":"Roman","isHost":true,"isYou":true,"sharing":false,"position":null}]},"tripToken":"pass-1"}"#
+    private let sharedJSON = #"{"trip":{"code":"K7M2PQ4T","name":"Museums","shareUrl":"https://x/t/K7M2PQ4T","expiresAt":"2099-01-01T00:00:00Z","youAreHost":true,"sharedPlan":{"title":"Museums","setBy":"Roman","setAt":"2026-12-20T10:00:00Z","plan":{"stops":[{"name":"Museu do Fado","lat":38.7118,"lng":-9.1264}]}},"members":[{"id":"m1","displayName":"Roman","isHost":true,"isYou":true,"sharing":false,"position":null}]}}"#
+
+    private func model(_ transport: FakeTransport) -> TripModel {
+        TripModel(api: APIClient(baseURL: base, transport: transport, accountStore: InMemoryAccountTokenStore()), watcher: FakeWatcher(), passes: MemoryPasses())
+    }
+
+    // Signing in is a detour, not the end of the errand: the trip starts as soon as it is done.
+    @Test func signingInFirstStillStartsTheTrip() async {
+        let transport = FakeTransport()
+        let trips = model(transport)
+
+        await trips.startTrip(title: "Museums", stops: stops)
+        #expect(trips.pendingPlan?.title == "Museums")
+        #expect(transport.paths.isEmpty)
+
+        transport.enqueueSession()
+        transport.enqueue(200, #"{"token":"acct-1","expiresAt":"2099-01-01T00:00:00Z","account":{"id":"u1","displayName":"Roman","email":null,"provider":"google"}}"#)
+        transport.enqueue(200, #"{"trips":[]}"#)
+        transport.enqueue(201, tripJSON)
+        transport.enqueue(200, sharedJSON)
+        transport.enqueue(200, #"{"trips":[]}"#)
+        await trips.signIn(provider: "google", idToken: "id-token", name: nil)
+
+        #expect(trips.pendingPlan == nil)
+        #expect(trips.trip?.sharedPlan?.title == "Museums")
+        #expect(transport.paths.contains("/v1/trips/K7M2PQ4T/plan"))
+    }
+
+    // Closing the trip screen without signing in is changing your mind. A trip must not appear
+    // out of nowhere the next time this person signs in for some other reason.
+    @Test func closingTheTripScreenForgetsThePlan() async {
+        let transport = FakeTransport()
+        let trips = model(transport)
+
+        await trips.startTrip(title: "Museums", stops: stops)
+        trips.forgetPendingPlan()
+
+        #expect(trips.pendingPlan == nil)
+    }
+}

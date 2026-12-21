@@ -82,8 +82,8 @@ public protocol OdysseyAPI: Sendable {
     func searchVenues(_ request: VenueSearchRequest) async throws -> VenueSearchResponse
     func travelTimes(_ request: TravelTimesRequest) async throws -> TravelTimesResponse
     func plan(_ request: PlanRequest) async throws -> PlanResult
-    /// `planJSON` is the /v1/plans response exactly as received.
-    func planPDF(units: UnitSystem, timeFormat: TimeFormat, locationLabel: String, planJSON: Data, fallbackDate: String) async throws -> PlanPDF
+    /// Keeps the plan for 30 days under a link anyone can open. Pressing Share is the request.
+    func createPlanLink(title: String, plan: PlanLinkPlan) async throws -> CreatedPlanLink
     /// Public endpoint: no session, no token.
     func legal(ifNoneMatch etag: String?) async throws -> LegalFetch
 }
@@ -308,20 +308,20 @@ public actor APIClient: OdysseyAPI {
         return PlanResult(plan: try Self.decode(DayPlan.self, from: data), rawJSON: data)
     }
 
-    public func planPDF(units: UnitSystem, timeFormat: TimeFormat, locationLabel: String, planJSON: Data, fallbackDate: String) async throws -> PlanPDF {
-        // The plan goes back verbatim, so nothing the server sent is lost in a re-encode.
-        guard let plan = try? JSONSerialization.jsonObject(with: planJSON) as? [String: Any] else {
-            throw APIError.decoding(message: "The plan is not a JSON object.")
-        }
-        let body: [String: Any] = ["units": units.rawValue, "timeFormat": timeFormat.rawValue, "locationLabel": String(locationLabel.prefix(120)), "plan": plan]
-        let payload = try JSONSerialization.data(withJSONObject: body)
+    public func createPlanLink(title: String, plan: PlanLinkPlan) async throws -> CreatedPlanLink {
+        struct Body: Encodable { let title: String; let plan: PlanLinkPlan }
+        struct Wrapper: Decodable { let sharedPlan: CreatedPlanLink }
+        let payload = try JSONEncoder().encode(Body(title: String(title.prefix(80)), plan: plan))
+        let (data, _) = try await send("v1/plans/shared", payload: payload)
+        return try Self.decode(Wrapper.self, from: data).sharedPlan
+    }
 
-        let (data, response) = try await send("v1/plans/pdf", payload: payload, accept: "application/pdf, application/json")
-        guard data.starts(with: Data("%PDF".utf8)) else {
-            throw APIError.decoding(message: "The export was not a PDF.")
-        }
-        let name = PDFFilename.parse(contentDisposition: response.value(forHTTPHeaderField: "Content-Disposition"))
-        return PlanPDF(data: data, filename: name ?? PDFFilename.fallback(date: fallbackDate))
+    /// Opens /p/{id}. An expired link and a wrong one both come back as `.notFound`.
+    public func planLink(id: String) async throws -> PlanLink {
+        struct Wrapper: Decodable { let sharedPlan: PlanLink }
+        let safe = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        let (data, _) = try await send("v1/plans/shared/\(safe)", payload: nil, method: "GET")
+        return try Self.decode(Wrapper.self, from: data).sharedPlan
     }
 
     /// The About / Legal text. Cacheable and unauthenticated — this request deliberately

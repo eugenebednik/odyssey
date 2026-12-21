@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Console\Commands\PruneSharedPlans;
 use App\Console\Commands\PruneTrips;
 use Closure;
 use Illuminate\Contracts\Cache\Repository as Cache;
@@ -11,7 +12,7 @@ use Symfony\Component\HttpFoundation\Response;
 use Throwable;
 
 /**
- * Deletes expired trips while the app is awake.
+ * Deletes expired trips, and plan links past their 30 days, while the app is awake.
  *
  * The API scales to zero, so there is no process sitting around for a scheduler to live in —
  * `schedule:work` would mean paying for a machine to stay up purely to run one command an
@@ -23,8 +24,12 @@ use Throwable;
  * refuses it — but the rows, including every member's last position, sit there until something
  * deletes them. The privacy policy says they go. This is what makes that true.
  *
- * It is not a guarantee on its own: an API nobody calls never prunes. `trips:prune` stays a
- * command, and docs/deploy-fly.md describes the scheduled machine for the deterministic belt.
+ * Shared plan links are the same promise: the privacy policy says one is deleted 30 days after
+ * it is shared, so they go out on the same pass.
+ *
+ * It is not a guarantee on its own: an API nobody calls never prunes. `trips:prune` and
+ * `plans:prune-shared` stay commands, and docs/deploy-fly.md describes the scheduled machine
+ * for the deterministic belt.
  */
 class PruneExpiredTrips
 {
@@ -51,6 +56,7 @@ class PruneExpiredTrips
             }
 
             Artisan::call(PruneTrips::class);
+            Artisan::call(PruneSharedPlans::class);
         } catch (Throwable) {
             // Everything here is inside the guard, including reaching the cache: the response
             // has already gone out, so nothing that happens now may escape. An unreachable

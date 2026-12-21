@@ -7,6 +7,8 @@ struct RootView: View {
     @Bindable var model: PlannerModel
     let legal: LegalModel
     let trips: TripModel
+    /// A plan someone sent, opened from its /p/ link.
+    let links: PlanLinkModel
     /// Carries out the sign-in chosen on the trip screen and hands the identity token to the trip model.
     let onSignIn: (SignInChoice) -> Void
 
@@ -16,7 +18,9 @@ struct RootView: View {
     @State private var showTimeSetter = false
     @State private var showRadius = false
     @State private var unitsInTopRow = true
-    @State private var exportedPDF: ExportedFile?
+    @State private var sharedLink: SharedLink?
+    /// "Start a group trip from this" closes the plan sheet first; the trip sheet follows.
+    @State private var tripAfterPlanLink = false
     @State private var legalSection: LegalPanelSection?
     @State private var showTrip = false
 
@@ -101,6 +105,10 @@ struct RootView: View {
             if let code = UserDefaults.standard.string(forKey: "odysseyInvite") {
                 await trips.open(code: code)
             }
+            // `-odysseyPlanLink ID` opens a shared plan the same way.
+            if let id = UserDefaults.standard.string(forKey: "odysseyPlanLink") {
+                await links.open(id: id)
+            }
             #endif
         }
         .task(id: scenePhase) {
@@ -113,16 +121,46 @@ struct RootView: View {
         .sheet(item: $legalSection) { section in
             LegalPanelView(model: legal, section: section).glassSheet(height: 560, detents: [.large])
         }
-        .sheet(item: $exportedPDF) { file in
-            // Save to Files, print, AirDrop… — the system share sheet.
-            ShareSheet(url: file.url).presentationDetents([.medium, .large])
+        .sheet(item: $sharedLink) { link in
+            // Messages, Mail, AirDrop, Copy… — the system share sheet, with the plan's link.
+            ShareSheet(url: link.url).presentationDetents([.medium, .large])
+        }
+        // A plan someone sent. Its one button starts a group trip from it, which is the trip
+        // sheet's job, so this sheet steps aside first and the trip sheet takes its place.
+        .sheet(isPresented: Binding(get: { links.openID != nil }, set: { if !$0 { links.close() } }), onDismiss: {
+            if tripAfterPlanLink {
+                tripAfterPlanLink = false
+                showTrip = true
+            }
+        }) {
+            ScrollView {
+                PlanLinkView(
+                    links: links, trips: trips, timeFormat: model.timeFormat,
+                    onStartTrip: { link in
+                        Task {
+                            if trips.trip != nil {
+                                await trips.sharePlan(title: link.title, stops: link.tripStops)
+                            } else {
+                                await trips.startTrip(title: link.title, stops: link.tripStops)
+                            }
+                        }
+                        tripAfterPlanLink = true
+                        links.close()
+                    },
+                    onDone: { links.close() }
+                )
+            }
+            .glassSheet(height: 0, detents: [.medium, .large])
         }
         .sheet(isPresented: $showRadius) {
             RadiusSheet(model: model).glassSheet(height: 250)
         }
         // The group trip, in a sheet of its own: it scrolls, rises above the keyboard, and is
         // the same in portrait and in the landscape sidebar.
-        .sheet(isPresented: $showTrip) {
+        .sheet(isPresented: $showTrip, onDismiss: {
+            // Closed without signing in: "Start a group trip from this" is off.
+            trips.forgetPendingPlan()
+        }) {
             ScrollView {
                 GroupTripView(trips: trips, onSignIn: onSignIn, onDone: { showTrip = false })
             }
@@ -180,9 +218,9 @@ struct RootView: View {
                         trips: trips,
                         onOpenTrip: { showTrip = true },
                         onOpenLegal: { legalSection = $0 },
-                        onExportPlan: {
+                        onSharePlan: {
                             Task {
-                                if let url = await model.exportPlanPDF() { exportedPDF = ExportedFile(url: url) }
+                                if let url = await model.sharePlanLink() { sharedLink = SharedLink(url: url) }
                             }
                         }
                     )
@@ -245,9 +283,9 @@ struct RootView: View {
                     trips: trips,
                     onOpenTrip: { showTrip = true },
                     onOpenLegal: { legalSection = $0 },
-                    onExportPlan: {
+                    onSharePlan: {
                         Task {
-                            if let url = await model.exportPlanPDF() { exportedPDF = ExportedFile(url: url) }
+                            if let url = await model.sharePlanLink() { sharedLink = SharedLink(url: url) }
                         }
                     }
                 )
@@ -280,12 +318,12 @@ struct RootView: View {
     }
 }
 
-private struct ExportedFile: Identifiable {
+private struct SharedLink: Identifiable {
     let url: URL
     var id: URL { url }
 }
 
-/// UIActivityViewController for the exported PDF (Save to Files, Print, AirDrop…).
+/// UIActivityViewController for a plan's link (Messages, Mail, AirDrop, Copy…).
 #if canImport(UIKit)
 private struct ShareSheet: UIViewControllerRepresentable {
     let url: URL

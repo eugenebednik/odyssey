@@ -22,6 +22,17 @@ export default defineNuxtConfig({
   modules: ['@pinia/nuxt'],
   css: ['~/assets/css/odyssey.css'],
   runtimeConfig: {
+    // Server-only: what /.well-known/ tells the phones (server/utils/appLinks.ts). Public facts
+    // rather than secrets, but nothing in the page needs them.
+    appLinks: {
+      // NUXT_APP_LINKS_APPLE_APP_IDS — "TEAMID.bundle.id", comma-separated.
+      appleAppIds: '22NA7AQ45D.com.eugenebednik.odyssey',
+      // NUXT_APP_LINKS_ANDROID_PACKAGE
+      androidPackage: 'com.eugenebednik.odyssey',
+      // NUXT_APP_LINKS_ANDROID_CERT_SHA256 — the Play app-signing key's SHA-256 (Play Console →
+      // App integrity), comma-separated if there is more than one. Empty = claim no Android app.
+      androidCertSha256: '',
+    },
     public: {
       // NUXT_PUBLIC_API_BASE
       apiBase: 'http://localhost:8080',

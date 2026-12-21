@@ -33,6 +33,12 @@ public struct LeftTrip: Codable, Sendable, Equatable {
 
 /// Remembers the last trip this device left, so "you can rejoin later" is a button rather than
 /// a hope that somebody still has the link.
+/// A day plan someone wants to start a group trip from, kept while they sign in.
+public struct PendingTripPlan: Equatable, Sendable {
+    public let title: String
+    public let stops: [SharedPlanStop]
+}
+
 public protocol LeftTripStoring: Sendable {
     func left() -> LeftTrip?
     func remember(_ trip: LeftTrip?)
@@ -123,6 +129,9 @@ public final class TripModel {
     public private(set) var left: LeftTrip?
     /// Set when a share link was opened and we do not yet know what to call the person.
     public private(set) var joiningCode: String?
+    /// A plan waiting on the sign-in that "Start a group trip from this" asked for. The trip
+    /// starts the moment sign-in succeeds, so nobody has to go back and find the button again.
+    public private(set) var pendingPlan: PendingTripPlan?
     /// Which sign-in buttons are worth showing at all.
     public private(set) var providers: [String] = []
     /// The panel is collapsed, but the trip is still open and still refreshing. These used to be
@@ -196,6 +205,26 @@ public final class TripModel {
             self.account = try await self.api.signIn(provider: provider, idToken: idToken, name: name)
             await self.loadMyTrips()
         }
+        if isSignedIn, let pending = pendingPlan {
+            pendingPlan = nil
+            await createAround(title: pending.title, stops: pending.stops)
+        }
+    }
+
+    /// "Start a group trip from this": now when signed in, otherwise straight after signing in.
+    public func startTrip(title: String, stops: [SharedPlanStop]) async {
+        if isSignedIn {
+            pendingPlan = nil
+            await createAround(title: title, stops: stops)
+        } else {
+            pendingPlan = PendingTripPlan(title: title, stops: stops)
+        }
+    }
+
+    /// The trip screen closed without signing in: the person changed their mind, and a trip
+    /// they did not ask for again must not appear the next time they sign in.
+    public func forgetPendingPlan() {
+        pendingPlan = nil
     }
 
     /// A sign-in that never got as far as the API — a cancelled sheet is handled by the caller,
@@ -207,6 +236,7 @@ public final class TripModel {
     public func signOut() async {
         await api.signOut()
         account = nil
+        pendingPlan = nil
         myTrips = []
         // The buttons are about to be shown again: take what the client knows by now.
         await reloadProviders()

@@ -1,7 +1,7 @@
 import Foundation
 
-// "Plan my day" — wire models for POST /v1/plans and /v1/plans/pdf, plus the pure helpers the
-// plan view needs: polyline decoding, PDF file naming and display formatting.
+// "Plan my day" — wire models for POST /v1/plans, plus the pure helpers the plan view needs:
+// polyline decoding and display formatting. The PDF is the website's; the app shares a link.
 
 // MARK: - Request
 
@@ -37,8 +37,7 @@ public struct PlanRequestStop: Codable, Sendable, Equatable {
     public var lat: Double
     public var lng: Double
     public var hours: PlanStopHours
-    /// Passed through as received so the plan and the PDF can show where to go, why, and what
-    /// to try. All optional; the stop echoes them back.
+    /// Passed through as received so the plan can show where to go, why, and what to try. All optional; the stop echoes them back.
     public var address: String?
     public var knownFor: String?
     public var tryThis: [TryThis]?
@@ -225,8 +224,8 @@ public struct DayPlan: Codable, Sendable, Equatable {
     }
 }
 
-/// The decoded plan plus the exact JSON it came in, so the PDF export can send the plan back
-/// "as received" — including fields this client does not model.
+/// The decoded plan plus the exact JSON it came in, for anything that needs the plan "as
+/// received", including fields this client does not model.
 public struct PlanResult: Sendable, Equatable {
     public var plan: DayPlan
     public var rawJSON: Data
@@ -239,16 +238,6 @@ public struct PlanResult: Sendable, Equatable {
     /// For fakes and previews: the raw JSON is this client's own encoding.
     public init(plan: DayPlan) {
         self.init(plan: plan, rawJSON: (try? JSONEncoder().encode(plan)) ?? Data("{}".utf8))
-    }
-}
-
-public struct PlanPDF: Sendable, Equatable {
-    public var data: Data
-    public var filename: String
-
-    public init(data: Data, filename: String) {
-        self.data = data
-        self.filename = filename
     }
 }
 
@@ -288,53 +277,6 @@ public enum Polyline {
             coordinates.append(coordinate)
         }
         return coordinates
-    }
-}
-
-// MARK: - PDF file name
-
-public enum PDFFilename {
-    /// `odyssey-day-plan-2026-09-20.pdf`
-    public static func fallback(date: String) -> String {
-        let safe = date.filter { $0.isNumber || $0 == "-" }
-        return "odyssey-day-plan-\(safe.isEmpty ? "export" : safe).pdf"
-    }
-
-    /// File name from a `Content-Disposition` header, sanitised for use in the temp directory:
-    /// no path components, no control characters, always `.pdf`. `nil` when there is none.
-    public static func parse(contentDisposition header: String?) -> String? {
-        guard let header else { return nil }
-        var plain: String?
-        var extended: String?
-
-        for part in header.split(separator: ";").dropFirst() {
-            let pair = part.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-            guard pair.count == 2 else { continue }
-            let value = pair[1].trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-            switch pair[0].lowercased() {
-            case "filename":
-                plain = value
-            case "filename*":
-                // RFC 5987: charset'lang'percent-encoded
-                let pieces = value.split(separator: "'", maxSplits: 2, omittingEmptySubsequences: false)
-                extended = pieces.count == 3 ? String(pieces[2]).removingPercentEncoding : nil
-            default:
-                break
-            }
-        }
-        return sanitise(extended ?? plain)
-    }
-
-    static func sanitise(_ name: String?) -> String? {
-        guard let name else { return nil }
-        // Keep only the last path component — never let a header pick the directory.
-        let last = name.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
-        let cleaned = String(last.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) && $0 != ":" })
-            .trimmingCharacters(in: CharacterSet(charactersIn: ". ").union(.whitespaces))
-        guard !cleaned.isEmpty else { return nil }
-        let stem = cleaned.lowercased().hasSuffix(".pdf") ? String(cleaned.dropLast(4)) : cleaned
-        let trimmed = String(stem.prefix(80)).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
-        return trimmed.isEmpty ? nil : "\(trimmed).pdf"
     }
 }
 

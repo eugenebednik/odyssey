@@ -9,7 +9,7 @@ struct PlanSheetContent: View {
     /// Here so a finished plan can be handed to the group, which is most of what a plan is for
     /// when there are other people on the map.
     let trips: TripModel
-    let onExport: () -> Void
+    let onShare: () -> Void
     /// Starting or adding to a trip opens it, so the invite to pass on (or what went wrong) is
     /// on screen at once rather than somewhere behind "New request".
     let onOpenTrip: () -> Void
@@ -42,11 +42,7 @@ struct PlanSheetContent: View {
 
     /// What the group sees it called: what was asked for and which day — "Museums · Mon 5 Oct"
     /// rather than "a plan", which is what anyone deciding whether to follow it needs.
-    private var sharedTitle: String {
-        let day = Format.planDate(model.plan?.date ?? "")
-        let intent = model.result?.intent.label ?? ""
-        return intent.isEmpty ? day : "\(intent) · \(day)"
-    }
+    private var sharedTitle: String { model.planTitle }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -119,15 +115,18 @@ struct PlanSheetContent: View {
 
     /// Two actions, one of them primary: send the plan, or hand it to the group. "New request"
     /// is one step back, on the results, where starting over belongs.
+    ///
+    /// Sending is a link, not a file: it opens in Odyssey for anyone who has it, and on the
+    /// website for anyone who does not. The PDF is the website's.
     private var footer: some View {
         HStack(spacing: 8) {
-            // Builds the PDF, then hands it to the system share sheet — Messages, Mail,
-            // Save to Files, Print, AirDrop. The icon is the platform's own share glyph.
-            Button(action: onExport) {
+            // Makes the link, then hands it to the system share sheet — Messages, Mail,
+            // AirDrop, Copy. The icon is the platform's own share glyph.
+            Button(action: onShare) {
                 HStack(spacing: 6) {
-                    if model.isExportingPlan {
+                    if model.isSharingPlan {
                         PulsingDots()
-                        Text("Preparing…")
+                        Text("Making link…")
                     } else {
                         Image(systemName: "square.and.arrow.up").font(.system(size: 14, weight: .medium))
                         Text("Share plan")
@@ -137,11 +136,11 @@ struct PlanSheetContent: View {
             }
             .buttonStyle(GlowButtonStyle())
             .frame(minHeight: Theme.hitTarget)
-            .disabled(model.isExportingPlan)
-            .accessibilityLabel(model.isExportingPlan ? "Preparing the plan to share" : "Share this day plan")
+            .disabled(model.isSharingPlan)
+            .accessibilityLabel(model.isSharingPlan ? "Making a link to the plan" : "Share a link to this day plan")
 
             // A plan is worth more to a group than to one person, so handing it over sits
-            // beside sharing the PDF rather than behind it.
+            // beside sharing the link rather than behind it.
             //
             // Shown whenever there is a plan, not only inside a trip: most people plan the day
             // first and think about who is coming second, and a button that is simply absent
