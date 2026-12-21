@@ -1,15 +1,28 @@
 # Getting Odyssey onto Google Play
 
-The Android twin of `docs/app-store.md`. The developer account is an **organization** account
-(registered with a D-U-N-S number), so the "12 testers for 14 days" closed test that personal
-accounts need before production does not apply.
+The Android twin of `docs/app-store.md`. The developer account is a **personal** account (it
+started as an organization account and was switched on 2026-12-20). A new personal account has
+two requirements an organization account does not:
 
-## 1. The app record
+- **A real Android phone, once.** Play Console asks the owner to verify access to a physical,
+  non-rooted phone on Android 10 or newer (§ 1). An emulator does not count.
+- **A closed test before production.** At least 12 testers opted in for 14 days in a row before
+  the app can be published to everyone (§ 6). Internal testing does not count towards it.
+
+## 1. Verify a phone
+
+Play Console → Home → *Verify that you have access to an Android mobile device* → View details.
+Scan the QR code with the phone, which installs the Play Console app; sign in there with the
+Google account that owns the developer account, choose the account and tap **Verify**. It takes
+about a minute. The phone does not have to stay linked: on a borrowed one, remove the Google
+account and the Play Console app afterwards. Google may ask again later, on any phone.
+
+## 2. The app record
 
 Play Console → **Create app**: name *Odyssey*, default language English (United Kingdom), *App*,
 *Free*. Accept the declarations (the Play policies and US export laws are yours to accept).
 
-## 2. Keys: upload key and Play App Signing
+## 3. Keys: upload key and Play App Signing
 
 - Leave **Play App Signing** on. Google keeps the key that signs what people install; we keep
   an **upload key**, which only proves an upload came from us and can be reset through Google
@@ -18,18 +31,21 @@ Play Console → **Create app**: name *Odyssey*, default language English (Unite
   password manager:
   `keytool -genkeypair -v -keystore ~/odyssey-upload.jks -alias upload -keyalg RSA -keysize 4096 -validity 10000`
 - Put its path and passwords in `android/odyssey.properties` (`uploadStoreFile`…), never in git.
+- Its fingerprints: `./gradlew --no-configuration-cache :app:signingReport` (variant *release*).
 
-## 3. Google Cloud: sign-in and maps
+## 4. Google Cloud: sign-in and maps
 
 In the same Google Cloud project as the web client:
 
 - **OAuth client, Android type**: package `com.eugenebednik.odyssey`, and one client per SHA-1:
   the debug key, the upload key and Play's app signing key (Play Console → App integrity). The
   app never uses this client's ID; Google just refuses sign-in from an app it does not know.
-- **Maps SDK for Android**: enable it, and make an API key restricted to *Android apps* with the
-  same package and SHA-1s. Put it in `mapsApiKey`.
+- **Maps SDK for Android**: enable it, and make an API key restricted to *Android apps*, with one
+  row per SHA-1 and the same package. Put it in `mapsApiKey`. A missing row shows as a blank map
+  (the Google logo and no streets) and "Authorization failure" in `adb logcat`; the log line
+  after it names the SHA-1 the app sent.
 
-## 4. Build and upload
+## 5. Build and upload
 
 ```bash
 cd android
@@ -37,19 +53,31 @@ ODYSSEY_VERSION_CODE=1 ./gradlew :app:bundleRelease   # → app/build/outputs/bu
 ```
 
 Release builds talk to the live API (`https://odyssey-planner-api.fly.dev`) whatever
-`apiBaseUrl` says; that setting is for test builds. `versionCode` must go up with every upload. Upload the `.aab` under **Test and release →
-Testing → Internal testing → Create new release**.
+`apiBaseUrl` says; that setting is for test builds. `versionCode` must go up with every upload.
+Upload the `.aab` under **Test and release → Testing → Internal testing → Create new release**.
 
 After the first upload, copy Play's **app signing** SHA-256 into the web deployment's
 `NUXT_APP_LINKS_ANDROID_CERT_SHA256`, so trip and plan links open the app.
 
-## 5. Internal testing
+## 6. Testing: internal first, then the closed test
 
-Internal testing is Android's TestFlight: up to 100 testers, builds available within minutes, no
-review. Add testers by email list, then share the opt-in link from the track's *Testers* tab.
-Each tester opens it once on the phone, accepts, and installs from Play.
+**Internal testing** is Android's TestFlight: up to 100 testers, builds available within
+minutes, no review. Add testers by email list, then share the opt-in link from the track's
+*Testers* tab. Each tester opens it once on the phone, accepts, and installs from Play.
 
-## 6. App content (Policy → App content)
+**The closed test** is what opens production to a personal account:
+
+- Create a closed testing track, add the same build and a list of testers, and send them its
+  opt-in link. Each tester needs an Android phone and a Google account; iPhone users cannot count.
+- At least **12 testers** must stay opted in for **14 days in a row**. The days count from when
+  the twelfth joins, and someone leaving can drop the count below 12, so recruit a few spare.
+- Production access is not automatic: after the 14 days, apply from the Dashboard. Google asks
+  questions about how the test went and answers by email, usually within a week.
+
+Google's rules: [testing requirements for new personal accounts](https://support.google.com/googleplay/android-developer/answer/14151465)
+and [device verification](https://support.google.com/googleplay/android-developer/answer/14316361).
+
+## 7. App content (Policy → App content)
 
 - **Privacy policy**: <https://odyssey.eugenebednik.com/privacy>.
 - **App access**: everything works without an account except hosting a group trip and saving a
@@ -63,7 +91,7 @@ Each tester opens it once on the phone, accepts, and installs from Play.
   privacy policy's contact form, <https://eugenebednik.com/#contact>, which the policy already
   names for every privacy request.
 
-## 7. Data safety
+## 8. Data safety
 
 Keep it identical to the App Store answers (`docs/app-store.md` § 5) and the privacy policy:
 
@@ -80,13 +108,13 @@ Keep it identical to the App Store answers (`docs/app-store.md` § 5) and the pr
   SDKs are updated.
 - **No** advertising, analytics, tracking or selling of data.
 
-## 8. Store listing
+## 9. Store listing
 
 Short description (80 characters), full description (the App Store text works), a 512 × 512
 icon, a 1024 × 500 feature graphic, and at least two phone screenshots. Category: *Travel &
 Local*.
 
-## 9. Production
+## 10. Production
 
-When internal testing is happy: promote the release to production (or a closed or open track
-first) and submit for review.
+Once Google grants production access (§ 6), promote the release from the closed track to
+production and submit it for review.
