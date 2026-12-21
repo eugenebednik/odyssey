@@ -36,7 +36,8 @@ android {
         versionCode = setting("versionCode", "1").toInt()
         versionName = setting("versionName", "1.0.0")
 
-        // The emulator reaches the Mac's localhost at 10.0.2.2.
+        // Test builds: the emulator reaches the Mac's localhost at 10.0.2.2. Release builds use
+        // releaseApiBaseUrl instead (below), so a build for Play cannot point at a laptop.
         buildConfigField("String", "API_BASE_URL", quoted(setting("apiBaseUrl", "http://10.0.2.2:8080")))
         // The web OAuth client: Credential Manager asks Google for an ID token addressed to it,
         // and the API checks that audience. Public by design, like the iPhone's client ID.
@@ -63,6 +64,8 @@ android {
 
     buildTypes {
         release {
+            // The live API, the same one the iPhone app uses.
+            buildConfigField("String", "API_BASE_URL", quoted(setting("releaseApiBaseUrl", "https://odyssey-planner-api.fly.dev")))
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

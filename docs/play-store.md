@@ -36,7 +36,8 @@ cd android
 ODYSSEY_VERSION_CODE=1 ./gradlew :app:bundleRelease   # → app/build/outputs/bundle/release/app-release.aab
 ```
 
-`versionCode` must go up with every upload. Upload the `.aab` under **Test and release →
+Release builds talk to the live API (`https://odyssey-planner-api.fly.dev`) whatever
+`apiBaseUrl` says; that setting is for test builds. `versionCode` must go up with every upload. Upload the `.aab` under **Test and release →
 Testing → Internal testing → Create new release**.
 
 After the first upload, copy Play's **app signing** SHA-256 into the web deployment's
