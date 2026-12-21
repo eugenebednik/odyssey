@@ -64,7 +64,7 @@ All optional for local work. See `odyssey.example.properties`:
   Google also requires an **Android** OAuth client for the package and each SHA-1, or it refuses
   the request; that client's ID is not used anywhere in the code.
 
-Fingerprints: `./gradlew :app:signingReport` for the debug and upload keys; Play Console → the
+Fingerprints: `./gradlew --no-configuration-cache :app:signingReport` for the debug and upload keys; Play Console → the
 app → Test and release → App integrity → App signing for Play's own.
 
 ## Links into the app
