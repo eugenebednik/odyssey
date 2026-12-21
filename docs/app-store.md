@@ -174,7 +174,15 @@ neither `Odyssey.xcodeproj` (generated) nor `Config.xcconfig` (keys). Without
 `ios/ci_scripts/ci_post_clone.sh` the build stops at once with "Project Odyssey.xcodeproj does
 not exist at ios/Odyssey.xcodeproj".
 
-That script makes both files. It takes the keys from the workflow's environment variables: in
+That script makes both files, then copies `ios/Package.resolved` into the generated project:
+Xcode Cloud only fetches the package versions that file pins, and without it the build stops
+with "a resolved file is required when automatic dependency resolution is disabled". After
+changing a package in `project.yml` (the Google Maps SDK), refresh the file: `xcodegen generate`,
+let Xcode resolve the packages, then copy
+`Odyssey.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved` over
+`ios/Package.resolved`.
+
+The script takes the keys from the workflow's environment variables: in
 App Store Connect, go to the app → Xcode Cloud → Manage Workflows → the workflow → Environment →
 Environment Variables. Mark each one **Secret**:
 
@@ -187,7 +195,9 @@ Environment Variables. Mark each one **Secret**:
 | `ODYSSEY_API_HOST` | optional; defaults to `odyssey-planner-api.fly.dev` |
 
 If one is missing, the build stops and names it. That beats sending testers a build with a blank
-map and no sign-in. The workflow's archive action should use the `Odyssey` scheme with
+map and no sign-in. Start the workflow on **Branch Changes** to `main`, limited under *Files and
+Folders* to the `ios` folder, so merges that touch only Android, the API or the website do not
+start iPhone builds. The workflow's archive action should use the `Odyssey` scheme with
 TestFlight (internal testing) as its post-action. The build number still comes from
 `project.yml`, so raise it before the merge that should reach testers.
 
