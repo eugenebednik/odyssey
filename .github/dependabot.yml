@@ -15,6 +15,11 @@ updates:
       # when a vue-tsc release accepts TypeScript 7.
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
+  - package-ecosystem: gradle
+    directory: /android
+    schedule: { interval: weekly }
+    groups:
+      android: { patterns: ["*"] }
   - package-ecosystem: docker
     directories: [/api, /web]
     schedule: { interval: weekly }

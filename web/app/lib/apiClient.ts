@@ -5,6 +5,7 @@ import type {
   Coordinates,
   LocationSearchResponse,
   MemberRoute,
+  PlanLink,
   PlanPdfRequest,
   PlanRequest,
   PlanResponse,
@@ -306,6 +307,13 @@ export class ApiClient {
 
   unsharePlan(code: string, pass: string): Promise<{ trip: Trip }> {
     return this.withPass(`/v1/trips/${encodeURIComponent(code)}/plan`, undefined, pass, 'DELETE')
+  }
+
+  // ---- plans sent as a link ------------------------------------------------------
+
+  /** Opens /p/{id}. An expired link and a wrong one both come back as `shared_plan_not_found`. */
+  planLink(id: string): Promise<{ sharedPlan: PlanLink }> {
+    return this.call(`/v1/plans/shared/${encodeURIComponent(id)}`, undefined, 'GET')
   }
 
   // ---- saved plans -------------------------------------------------------------

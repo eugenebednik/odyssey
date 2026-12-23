@@ -8,4 +8,6 @@ Config.xcconfig
 DerivedData/
 xcuserdata/
 *.xcuserstate
-Package.resolved
+# The Package.resolved in this folder is kept: Xcode Cloud only builds the versions it pins
+# (ci_scripts/ci_post_clone.sh copies it into the generated project). OdysseyKit has none.
+OdysseyKit/Package.resolved

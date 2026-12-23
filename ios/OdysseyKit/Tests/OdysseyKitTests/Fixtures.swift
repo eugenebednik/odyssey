@@ -124,7 +124,7 @@ final class FakeAPI: OdysseyAPI, @unchecked Sendable {
     fileprivate var _travelRequests: [TravelTimesRequest] = []
     fileprivate var _planRequests: [PlanRequest] = []
     fileprivate var _legalETags: [String?] = []
-    fileprivate var _pdfRequests: [(units: UnitSystem, timeFormat: TimeFormat, label: String, planJSON: Data)] = []
+    fileprivate var _planLinkRequests: [(title: String, plan: PlanLinkPlan)] = []
 
     var locationResults: Result<[LocationResult], Error> = .success([Fixtures.lisbon])
     var reverseResult: Result<LocationResult, Error> = .success(Fixtures.lisbon)
@@ -146,7 +146,9 @@ final class FakeAPI: OdysseyAPI, @unchecked Sendable {
     var planResult: Result<DayPlan, Error>?
     var planGate: Gate?
     var legalResult: Result<LegalFetch, Error> = .success(.modified(LegalContent.bundled, etag: "W/\"bundled\""))
-    var pdfResult: Result<PlanPDF, Error> = .success(PlanPDF(data: Data("%PDF-1.7 fake".utf8), filename: "odyssey-day-plan-2026-09-20.pdf"))
+    var planLinkResult: Result<CreatedPlanLink, Error> = .success(CreatedPlanLink(
+        id: "K7M2PQ4TXH", shareUrl: "https://odyssey.eugenebednik.com/p/K7M2PQ4TXH", expiresAt: "2099-01-01T00:00:00Z"
+    ))
 
     var searchRequests: [VenueSearchRequest] { lock.withLock { _searchRequests } }
     var locationQueries: [String] { lock.withLock { _locationQueries } }
@@ -193,7 +195,7 @@ extension FakeAPI {
 
 extension FakeAPI {
     var planRequests: [PlanRequest] { lock.withLock { _planRequests } }
-    var pdfRequests: [(units: UnitSystem, timeFormat: TimeFormat, label: String, planJSON: Data)] { lock.withLock { _pdfRequests } }
+    var planLinkRequests: [(title: String, plan: PlanLinkPlan)] { lock.withLock { _planLinkRequests } }
 
     func plan(_ request: PlanRequest) async throws -> PlanResult {
         lock.withLock { _planRequests.append(request) }
@@ -211,9 +213,9 @@ extension FakeAPI {
         return try legalResult.get()
     }
 
-    func planPDF(units: UnitSystem, timeFormat: TimeFormat, locationLabel: String, planJSON: Data, fallbackDate: String) async throws -> PlanPDF {
-        lock.withLock { _pdfRequests.append((units, timeFormat, locationLabel, planJSON)) }
-        return try pdfResult.get()
+    func createPlanLink(title: String, plan: PlanLinkPlan) async throws -> CreatedPlanLink {
+        lock.withLock { _planLinkRequests.append((title, plan)) }
+        return try planLinkResult.get()
     }
 }
 

@@ -11,26 +11,26 @@ struct SheetContent: View {
     let onChangeRadius: () -> Void
     let legal: LegalModel
     let trips: TripModel
-    let onSignIn: (SignInChoice) -> Void
+    let onOpenTrip: () -> Void
     let onOpenLegal: (LegalPanelSection) -> Void
-    let onExportPlan: () -> Void
+    let onSharePlan: () -> Void
 
     var body: some View {
         // On somebody else's trip the planner is not yours to use: no prompt, no results, no
         // "Plan my day". What replaces it is where to go and how long it takes *you*.
         if trips.isMember, model.phase != .needsLocation, model.phase != .locating {
-            MemberTripView(model: model, trips: trips)
+            MemberTripView(model: model, trips: trips, onOpenTrip: onOpenTrip)
         } else {
             switch model.phase {
             case .idle:
-                IdleSheetContent(model: model, showsUnits: showsUnits, onChangeRadius: onChangeRadius, legal: legal, trips: trips, onSignIn: onSignIn, onOpenLegal: onOpenLegal)
+                IdleSheetContent(model: model, showsUnits: showsUnits, onChangeRadius: onChangeRadius, legal: legal, trips: trips, onOpenTrip: onOpenTrip, onOpenLegal: onOpenLegal)
             case .thinking, .planning:
                 ThinkingSheetContent(steps: model.steps)
             case .results:
                 ResultsSheetContent(model: model, showsUnits: showsUnits)
             case .plan:
                 if let plan = model.planPresentation {
-                    PlanSheetContent(model: model, plan: plan, trips: trips, onExport: onExportPlan)
+                    PlanSheetContent(model: model, plan: plan, trips: trips, onShare: onSharePlan, onOpenTrip: onOpenTrip)
                 }
             case .needsLocation, .locating:
                 EmptyView()
@@ -51,9 +51,9 @@ struct BottomSheet: View {
     let onChangeRadius: () -> Void
     let legal: LegalModel
     let trips: TripModel
-    let onSignIn: (SignInChoice) -> Void
+    let onOpenTrip: () -> Void
     let onOpenLegal: (LegalPanelSection) -> Void
-    let onExportPlan: () -> Void
+    let onSharePlan: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var drag: CGFloat = 0
@@ -68,12 +68,19 @@ struct BottomSheet: View {
         VStack(spacing: 0) {
             handle
 
-            SheetContent(
-                model: model, showsUnits: showsUnits, onChangeRadius: onChangeRadius,
-                legal: legal, trips: trips, onSignIn: onSignIn, onOpenLegal: onOpenLegal,
-                onExportPlan: onExportPlan
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            // Idle and on somebody else's trip, what is under the handle can be taller than the
+            // sheet (larger text, a long list of stops), so it scrolls instead of being cut off.
+            // Results and plans bring their own scrolling.
+            if model.phase == .idle || trips.isMember {
+                ScrollView {
+                    content
+                }
+                .scrollIndicators(.hidden)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            } else {
+                content
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
         }
         .padding(.bottom, bottomSafeArea)
         .frame(height: height + bottomSafeArea, alignment: .top)
@@ -81,6 +88,14 @@ struct BottomSheet: View {
         .glass(SheetShape())
         .animation(reduceMotion ? .easeOut(duration: 0.2) : Theme.Motion.sheet, value: model.sheetHeight)
         .animation(reduceMotion ? nil : Theme.Motion.sheet, value: drag == 0)
+    }
+
+    private var content: some View {
+        SheetContent(
+            model: model, showsUnits: showsUnits, onChangeRadius: onChangeRadius,
+            legal: legal, trips: trips, onOpenTrip: onOpenTrip, onOpenLegal: onOpenLegal,
+            onSharePlan: onSharePlan
+        )
     }
 
     private var handle: some View {
@@ -95,7 +110,7 @@ struct BottomSheet: View {
             .gesture(
                 DragGesture(minimumDistance: 8)
                     .updating($drag) { value, state, _ in
-                        if model.hasResults { state = value.translation.height }
+                        if model.canResizeSheet { state = value.translation.height }
                     }
                     .onEnded { value in
                         if value.translation.height < -40 { model.setSheet(.full) }
@@ -104,9 +119,9 @@ struct BottomSheet: View {
             )
             .padding(.bottom, -22) // the 44pt hit area overlaps the content instead of pushing it
             .accessibilityElement()
-            .accessibilityLabel("Results sheet")
-            .accessibilityValue(model.sheet == .full ? "Expanded" : "Half height")
-            .accessibilityHint("Toggles between half and full height")
+            .accessibilityLabel("Sheet")
+            .accessibilityValue(model.sheet == .full ? "Expanded" : "Collapsed")
+            .accessibilityHint(model.canResizeSheet ? "Expands or collapses the sheet" : "")
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { model.toggleSheet() }
     }
@@ -120,7 +135,7 @@ private struct IdleSheetContent: View {
     let onChangeRadius: () -> Void
     let legal: LegalModel
     let trips: TripModel
-    let onSignIn: (SignInChoice) -> Void
+    let onOpenTrip: () -> Void
     let onOpenLegal: (LegalPanelSection) -> Void
 
     var body: some View {
@@ -141,6 +156,7 @@ private struct IdleSheetContent: View {
                 RadiusChip(radius: model.radius, action: onChangeRadius)
                 Button("Change") { model.beginChangeLocation() }
                     .buttonStyle(GhostButtonStyle())
+                    .fixedSize()
                     .frame(minHeight: Theme.hitTarget)
             }
 
@@ -164,18 +180,18 @@ private struct IdleSheetContent: View {
                     .foregroundStyle(Theme.warning)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("Tell me what you feel like doing and I’ll show what’s open around you today. Not where you actually are (VPN)? Tap Change.")
+                Text("Tell me what you feel like doing, and I’ll show what’s open around you today. Wrong place? Tap Change.")
                     .odyFont(13)
                     .lineSpacing(3)
                     .foregroundStyle(Theme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Spacer(minLength: 6)
-
-            Rectangle().fill(Theme.hairline()).frame(height: 1)
-            GroupTripView(trips: trips, onSignIn: onSignIn)
-                .padding(.horizontal, -20) // it brings its own gutter
+            // The whole trip lives in its own sheet; here is the one row that opens it.
+            if TripEntryRow.isWorthShowing(trips) {
+                TripEntryRow(trips: trips, action: onOpenTrip)
+                    .padding(.top, 8)
+            }
 
             LegalFooter(copyright: legal.copyright, onOpen: onOpenLegal)
         }

@@ -22,7 +22,8 @@ arch('controllers stay thin: no direct vendor or provider access')
 
 /*
  * Odyssey held no user data at all until group trips arrived. It now stores four things —
- * accounts, trips, the latest position of each trip member, and plans someone asked us to keep.
+ * accounts, trips, the latest position of each trip member, plans someone asked us to keep, and
+ * plans someone shared as a link (for 30 days, without where they started).
  * The rules below are what stops that list growing by accident.
  */
 
@@ -35,6 +36,7 @@ arch('the database is reachable only from the models and the services that own t
         'App\Services\AccountService',
         'App\Services\TripService',
         'App\Services\SavedPlanService',
+        'App\Services\SharedPlanService',
         'App\Console\Commands\PruneTrips',
     ]);
 

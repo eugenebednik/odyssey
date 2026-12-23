@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Odyssey mark (ios/Brand/odyssey-mark.svg) inside the adaptive icon's safe zone. Vector
+     drawables have no dash or blur, so the dashed bearing is drawn as segments and the glow
+     copy of the ring is left out. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="96" android:viewportHeight="96">
+    <group android:translateX="16" android:translateY="16">
+        <path android:pathData="M32,32 L21.6,6.5 A27.5,27.5 0 0,1 56.5,19.5 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="21.6" android:startY="0" android:endX="56.5" android:endY="0">
+                    <item android:offset="0" android:color="#619184D9" />
+                    <item android:offset="1" android:color="#009184D9" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M4.50,32.00 a27.5,27.5 0 1,0 55.00,0 a27.5,27.5 0 1,0 -55.00,0" android:strokeColor="#4D9184D9" android:strokeWidth="0.5" />
+        <path android:pathData="M32.00,32.00 L33.35,30.52 M34.96,28.75 L36.31,27.27 M37.92,25.49 L39.27,24.01 M40.88,22.24 L42.23,20.76 M43.85,18.98 L45.19,17.50 M46.81,15.73 L48.15,14.25 M49.77,12.47 L50.20,12.00" android:strokeColor="#CC9184D9" android:strokeWidth="1" android:strokeLineCap="round" />
+        <path android:pathData="M48.00,12.00 a2.2,2.2 0 1,0 4.40,0 a2.2,2.2 0 1,0 -4.40,0" android:fillColor="#D2CEFD" />
+        <path android:pathData="M16.60,32.00 a15.4,15.4 0 1,0 30.80,0 a15.4,15.4 0 1,0 -30.80,0" android:fillColor="#12141F" />
+        <path android:pathData="M18.90,32.00 a13.1,13.1 0 1,0 26.20,0 a13.1,13.1 0 1,0 -26.20,0" android:strokeColor="#9184D9" android:strokeWidth="2.6" />
+        <path android:pathData="M26.40,32.00 a5.6,5.6 0 1,0 11.20,0 a5.6,5.6 0 1,0 -11.20,0">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="radial" android:centerX="31.4" android:centerY="30.6" android:gradientRadius="6.7">
+                    <item android:offset="0" android:color="#FFB5ABFC" />
+                    <item android:offset="1" android:color="#FF9184D9" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

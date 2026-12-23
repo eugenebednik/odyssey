@@ -15,9 +15,9 @@
 			<array>
 				<!-- Google redirects an iOS sign-in to the reversed client id. -->
 				<string>$(GOOGLE_REVERSED_CLIENT_ID)</string>
-				<!-- odyssey://t/CODE opens a group trip. The share links we hand out are https,
-				     which would need Associated Domains to reach the app — and that entitlement
-				     is not set up yet. This is the route that works without it. -->
+				<!-- odyssey://t/CODE and odyssey://p/ID open a group trip or a shared plan. The
+				     links we hand out are https and reach the app through Associated Domains;
+				     this scheme is the fallback that needs no website. -->
 				<string>odyssey</string>
 			</array>
 		</dict>

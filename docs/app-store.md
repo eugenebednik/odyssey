@@ -31,15 +31,18 @@ Expect a day or two for approval.
 The bundle id is already `com.eugenebednik.odyssey`. Open it and enable:
 
 - **Sign in with Apple** — see ⚠ A below; it is not optional for us
-- **Associated Domains** — so `https://odyssey.eugenebednik.com/t/CODE` opens the app instead of
-  Safari. Without it the `odyssey://` scheme still works, but a link someone texts will not.
+- **Associated Domains** — so `https://odyssey.eugenebednik.com/t/CODE` (a trip) and `/p/ID` (a
+  shared plan) open the app instead of Safari. The entitlement is in `Odyssey.entitlements`, and
+  automatic signing turns the capability on for the App ID the first time a build asks for it.
 
 Then finish `docs/sign-in-setup.md` §1 — the Services ID and the App ID capability — and set
 `APPLE_CLIENT_IDS` on Fly.
 
-For Associated Domains you also need to serve, at `https://odyssey.eugenebednik.com/.well-known/apple-app-site-association`,
-a JSON file naming `TEAMID.com.eugenebednik.odyssey` with the `/t/*` path. It must be served as
-`application/json` with no redirect. That is a small change to `web/public` plus the entitlement.
+The website serves the other half, `https://odyssey.eugenebednik.com/.well-known/apple-app-site-association`
+(`web/server/routes/.well-known/`), naming `22NA7AQ45D.com.eugenebednik.odyssey` with `/t/*` and
+`/p/*`, as `application/json` with no redirect. iOS reads it through Apple's CDN when the app is
+installed, so a phone that installed the app before the website served it picks it up on the next
+install or update. Check it with `curl -i` on that URL after a web deploy.
 
 ## 3. App Store Connect record
 
@@ -74,13 +77,13 @@ private key and an authorization-code exchange, which is a client secret Odyssey
 far. Deleting the account erases everything on our side either way; the person can also remove
 Odyssey under Settings → Apple ID → Sign in with Apple.
 
-### ⚠ B. The app must let people delete their account
+### B. The app must let people delete their account — done on the iPhone
 
 Guideline **5.1.1(v)**. An app that creates an account must offer deletion *inside the app* —
-not a web page, not an email. `DELETE /v1/me` exists and erases the account, its trips,
-everyone's positions inside them and its saved plans. **Neither client exposes it.** Both have
-the plumbing (`deleteAccount`); both need the button, with a confirmation and plain words about
-what goes.
+not a web page, not an email. `DELETE /v1/me` erases the account, its trips, everyone's
+positions inside them and its saved plans. On the iPhone it is in the trip sheet: the account
+button by "Done" → **Delete account…**, which asks first and says what goes. That is what
+review checks. The website does not have it yet; it is worth adding, but review does not need it.
 
 ### C. A privacy manifest is required — done
 
@@ -92,8 +95,9 @@ automated validation (the app uses UserDefaults). It declares:
   their name), App Functionality, not tracking.
 - **Name**, **Email address**, **User ID** (the sign-in provider's account id) — collected when
   signing in, linked, App Functionality.
-- **Other user content** — saved plans, trip names, a trip's shared day plan. Linked, App
-  Functionality.
+- **Other user content** — saved plans, trip names, a trip's shared day plan, and a plan shared
+  as a link (kept 30 days and tied to no account, but the category is already declared as
+  linked, which covers it). Linked, App Functionality.
 - **No tracking**: `NSPrivacyTracking` is `false` and there are no tracking domains.
 
 The Google Maps SDK ships its own manifest inside its bundle; Xcode merges the two.
@@ -143,7 +147,57 @@ Put these in **App Review Information → Notes**, or the app comes back:
 - If the reviewer cannot see the feature without a second device, say so and describe it. A trip
   with one member looks like it does nothing.
 
-## 8. Build and upload
+## 8. Build and upload: Xcode Cloud
+
+TestFlight builds come from Xcode Cloud (App Store Connect → Xcode Cloud → Odyssey → Workflows →
+Default), set up on 2026-12-21:
+
+- **Start conditions**: *Branch Changes* on `main`, limited under *Files and Folders* to the
+  `ios` folder, so merges that touch only Android, the API or the website do not start iPhone
+  builds; and *Manual Start*, for **Start Build**.
+- **Action**: *Archive*, iOS, scheme `Odyssey`, distribution preparation *TestFlight and App
+  Store*. The "internal testing only" choice makes builds that can never be submitted.
+- **Post-actions**: *TestFlight Internal Testing* (the internal group: no review, ready within
+  minutes) and *TestFlight External Testing* (the external group: each build goes to beta review
+  first).
+
+From **Start Build** to the internal testers takes about 15 minutes.
+
+**Build numbers come from Xcode Cloud**, not from `project.yml`: it counts its own builds and
+stamps that number on every upload (build 11 was the first, on 2026-12-21). `CURRENT_PROJECT_VERSION`
+no longer reaches TestFlight, and an upload archived on the Mac would be refused for having a
+lower number. To start a new version, raise `MARKETING_VERSION` in `project.yml`. Xcode Cloud's
+Settings → Build Number can only move its counter up.
+
+### What an Xcode Cloud build needs
+
+It builds from a fresh clone, and the clone holds neither `Odyssey.xcodeproj` (generated) nor
+`Config.xcconfig` (keys). Without `ios/ci_scripts/ci_post_clone.sh` the build stops at once with
+"Project Odyssey.xcodeproj does not exist at ios/Odyssey.xcodeproj".
+
+That script makes both files, then copies `ios/Package.resolved` into the generated project:
+Xcode Cloud only fetches the package versions that file pins, and without it the build stops
+with "a resolved file is required when automatic dependency resolution is disabled". After
+changing a package in `project.yml` (the Google Maps SDK), refresh the file: `xcodegen generate`,
+let Xcode resolve the packages, then copy
+`Odyssey.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved` over
+`ios/Package.resolved`.
+
+The script takes the keys from the workflow's environment variables (the workflow →
+Environment → Environment Variables), each marked **Secret**:
+
+| Name | Value |
+| --- | --- |
+| `DEVELOPMENT_TEAM` | the team ID, as in `ios/Config.xcconfig` |
+| `GMS_API_KEY` | the Google Maps SDK for iOS key |
+| `GOOGLE_CLIENT_ID` | the iOS OAuth client ID |
+| `GOOGLE_REVERSED_CLIENT_ID` | the same ID reversed, as in `ios/Config.xcconfig` |
+| `ODYSSEY_API_HOST` | optional; defaults to `odyssey-planner-api.fly.dev` |
+
+If one is missing, the build stops and names it. That beats sending testers a build with a blank
+map and no sign-in.
+
+### Archiving on the Mac (only if Xcode Cloud is down)
 
 ```sh
 cd ios
@@ -153,22 +207,22 @@ xcodebuild -project Odyssey.xcodeproj -scheme Odyssey -configuration Release \
   -destination 'generic/platform=iOS' -archivePath build/Odyssey.xcarchive archive
 ```
 
-Then Xcode → Window → Organizer → Distribute App → App Store Connect. Easier than the CLI for a
-first submission, and it surfaces validation errors readably.
-
-Before archiving, check `ios/Config.xcconfig` holds production values: `API_BASE_URL` pointing at
-`https://odyssey-planner-api.fly.dev`, the Google client ids, the Maps key, and `DEVELOPMENT_TEAM`.
-
-`MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` live in `project.yml`. Every upload needs a
-build number higher than the last, even for the same version.
+Then Xcode → Window → Organizer → Distribute App → App Store Connect. First raise
+`CURRENT_PROJECT_VERSION` in `project.yml` above Xcode Cloud's latest build number, or the upload
+is refused, and check `ios/Config.xcconfig` holds production values: `API_BASE_URL` pointing at
+`https://odyssey-planner-api.fly.dev`, the Google client ids, the Maps key, and
+`DEVELOPMENT_TEAM`.
 
 ## 9. TestFlight first
 
-Upload, then add yourself and Roman as internal testers. Internal testing needs no review and is
-available within minutes. Use it to check the things a simulator cannot: a real GPS fix moving,
+Xcode Cloud hands every build to both groups. Internal testers (you and Roman) get it without
+review, within minutes. Use it to check the things a simulator cannot: a real GPS fix moving,
 the share sheet, the sign-in sheet, and whether the pins keep up while walking.
 
-External testing (anyone else) needs a short review, usually a day.
+External testing (anyone else) needs a beta review, usually a day for the first build of a
+version; later builds of the same version often clear faster. The beta description in TestFlight
+→ Test Information is what testers read: keep it in step with the app (plans are shared as links
+that open the app; the PDF is the website's).
 
 ## 10. Submit
 
@@ -184,8 +238,8 @@ Expect 24–48 hours. Common rejections for an app like this:
 
 ## The short version of what is still code
 
-1. **Sign in with Apple** — built on iOS; switch it on with `APPLE_CLIENT_IDS` on Fly.
-2. **Delete account** in both clients — the API half is done; neither UI exposes it.
+1. **Sign in with Apple** — built on iOS and switched on (`APPLE_CLIENT_IDS` on Fly, 2026-12-20).
+2. **Delete account** — on the iPhone (design pass, 2026-12-20). The website still lacks it.
 
 (The privacy manifest, once the third item here, was added on 2026-12-20.)
 

@@ -1,7 +1,9 @@
 # Odyssey — working notes
 
 Monorepo: `api/` (Laravel 13 + Pest), `web/` (Nuxt 4 + Vitest), `ios/` (SwiftUI + OdysseyKit
-package). `docs/api-contract.md` is the source of truth — change it before any of the three.
+package), `android/` (Kotlin + Compose; `:core` is OdysseyKit's twin). `docs/api-contract.md` is the
+source of truth — change it before any of the clients. A change to OdysseyKit or `android/core`
+is a change to both: same models, same state machines, same test cases.
 
 ## Rules that are easy to break
 
@@ -9,8 +11,10 @@ package). `docs/api-contract.md` is the source of truth — change it before any
   no database: cache keys stay hashes of normalised requests — never IPs, tokens or raw prompts.
   An arch test keeps `App\Models` out of the search and plan path.
 - **What the database may hold** (group trips, added 2026-09-25): accounts, trips, the *latest*
-  position of each trip member, plans someone asked us to keep, and the one day plan a trip is
-  sharing. Nothing else. The position
+  position of each trip member, plans someone asked us to keep, the one day plan a trip is
+  sharing, and day plans someone shared as a link (added 2026-12-20: no account needed, 30 days,
+  and never the sharer's starting point or route; `SharedPlanService::clean` keeps it that way).
+  Nothing else. The position
   columns are overwritten, never appended to — there is no movement history anywhere, and the
   privacy policy promises exactly that, so adding one is a product decision, not a migration.
   `tests/Arch/ArchitectureTest.php` names every class allowed to reach the database.
@@ -53,6 +57,7 @@ package). `docs/api-contract.md` is the source of truth — change it before any
   portable — no Postgres-only SQL, or the tests stop describing production.
 - Web: `cd web && npm test && npm run typecheck` (Node 26, see `.nvmrc`)
 - iOS logic: `./ios/scripts/test.sh` (app target needs full Xcode + `xcodegen`)
+- Android: `cd android && ./gradlew :core:test :app:testDebugUnitTest :app:lintDebug` (JDK 21; see `android/README.md`)
 - Whole stack: `docker compose up --build` (mock providers unless keys are in root `.env`)
 - Local PHP prints a harmless `redis.so` startup warning; the app uses predis.
 - Commits follow Conventional Commits — the release workflow derives the version from them.

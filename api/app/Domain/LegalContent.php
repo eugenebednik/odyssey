@@ -91,6 +91,10 @@ final class LegalContent
                     'body' => 'If you are signed in you can ask Odyssey to keep a plan: its title and the stops you chose, so you can open it again on another device. Nothing is saved unless you press save, and you can delete any of them at any time.',
                 ],
                 [
+                    'heading' => 'Plans you share as a link',
+                    'body' => 'Sharing a plan makes a link that anyone holding it can open, with or without an account, so send it only to the people you mean to. Pressing Share is what asks us to keep it, and nothing is kept before that. We keep the plan\'s title, its date and travel mode, and each stop\'s name, kind, location and times. We do not keep where you started from or the route from there, and nothing in it says who shared it. The link stops working, and the plan is deleted, 30 days after you share it.',
+                ],
+                [
                     'heading' => 'What we never collect',
                     'body' => 'No advertising or analytics identifiers, no cross-site tracking, no device fingerprinting, no history of your searches, and no history of your movements. Nothing is sold, rented or shared with anyone for marketing. We do not build a profile of you, and the shape of what we store makes it impossible to build one after the fact.',
                 ],
@@ -104,7 +108,7 @@ final class LegalContent
                 ],
                 [
                     'heading' => 'How long anything is kept',
-                    'body' => 'A group trip and everything in it — the members, their names, their last positions — are deleted 30 days after the trip is created, automatically and whether or not anyone remembers. The host can end a trip sooner, which deletes it immediately, and leaving a trip removes you and your last position from it at once. Your account and saved plans stay until you delete them. Anonymous search answers expire from the cache in about fifteen minutes. Review text from venues is never cached or stored. Server logs record that a request happened, not what it contained: coordinates never appear in a URL or a log line.',
+                    'body' => 'A group trip and everything in it — the members, their names, their last positions — are deleted 30 days after the trip is created, automatically and whether or not anyone remembers. The host can end a trip sooner, which deletes it immediately, and leaving a trip removes you and your last position from it at once. Your account and saved plans stay until you delete them. A plan shared as a link is deleted 30 days after it is shared. Anonymous search answers expire from the cache in about fifteen minutes. Review text from venues is never cached or stored. Server logs record that a request happened, not what it contained: coordinates never appear in a URL or a log line.',
                 ],
                 [
                     'heading' => 'Your rights',

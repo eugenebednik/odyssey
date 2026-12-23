@@ -33,6 +33,12 @@ public struct LeftTrip: Codable, Sendable, Equatable {
 
 /// Remembers the last trip this device left, so "you can rejoin later" is a button rather than
 /// a hope that somebody still has the link.
+/// A day plan someone wants to start a group trip from, kept while they sign in.
+public struct PendingTripPlan: Equatable, Sendable {
+    public let title: String
+    public let stops: [SharedPlanStop]
+}
+
 public protocol LeftTripStoring: Sendable {
     func left() -> LeftTrip?
     func remember(_ trip: LeftTrip?)
@@ -123,12 +129,21 @@ public final class TripModel {
     public private(set) var left: LeftTrip?
     /// Set when a share link was opened and we do not yet know what to call the person.
     public private(set) var joiningCode: String?
+    /// A plan waiting on the sign-in that "Start a group trip from this" asked for. The trip
+    /// starts the moment sign-in succeeds, so nobody has to go back and find the button again.
+    public private(set) var pendingPlan: PendingTripPlan?
     /// Which sign-in buttons are worth showing at all.
     public private(set) var providers: [String] = []
     /// The panel is collapsed, but the trip is still open and still refreshing. These used to be
     /// the same thing: "Hide" called close(), which cleared the trip — so everyone else's pins
     /// vanished off the map, which is the opposite of what the button says it does.
     public private(set) var panelHidden = false
+    /// Sharing stopped because the device refused location. Kept apart from `error` so the
+    /// screen can offer the one thing that fixes it, which is Settings, not "Try again".
+    public private(set) var sharingBlocked = false
+    /// The sign-in buttons could not be fetched: offline, or the API is down. Not the same as a
+    /// deployment with no sign-in at all, and the screen must not say that it is.
+    public private(set) var providersUnavailable = false
 
     @ObservationIgnored private let api: APIClient
     @ObservationIgnored private let watcher: LocationWatching
@@ -173,7 +188,7 @@ public final class TripModel {
         // The provider list comes with an anonymous session. A launch that starts signed in never
         // asks for one by itself, so it is asked for here: otherwise signing out would find the
         // list empty and the screen would say that signing in is not set up.
-        providers = (try? await api.loadSignInProviders()) ?? []
+        await reloadProviders()
 
         guard await api.isSignedIn else { return }
         do {
@@ -190,6 +205,26 @@ public final class TripModel {
             self.account = try await self.api.signIn(provider: provider, idToken: idToken, name: name)
             await self.loadMyTrips()
         }
+        if isSignedIn, let pending = pendingPlan {
+            pendingPlan = nil
+            await createAround(title: pending.title, stops: pending.stops)
+        }
+    }
+
+    /// "Start a group trip from this": now when signed in, otherwise straight after signing in.
+    public func startTrip(title: String, stops: [SharedPlanStop]) async {
+        if isSignedIn {
+            pendingPlan = nil
+            await createAround(title: title, stops: stops)
+        } else {
+            pendingPlan = PendingTripPlan(title: title, stops: stops)
+        }
+    }
+
+    /// The trip screen closed without signing in: the person changed their mind, and a trip
+    /// they did not ask for again must not appear the next time they sign in.
+    public func forgetPendingPlan() {
+        pendingPlan = nil
     }
 
     /// A sign-in that never got as far as the API — a cancelled sheet is handled by the caller,
@@ -201,9 +236,20 @@ public final class TripModel {
     public func signOut() async {
         await api.signOut()
         account = nil
+        pendingPlan = nil
         myTrips = []
         // The buttons are about to be shown again: take what the client knows by now.
-        providers = await api.signInProviders
+        await reloadProviders()
+    }
+
+    /// Asks again which sign-in buttons to show. "Try again" after a launch with no connection.
+    public func reloadProviders() async {
+        do {
+            providers = try await api.loadSignInProviders()
+            providersUnavailable = false
+        } catch {
+            providersUnavailable = true
+        }
     }
 
     public func deleteAccount() async {
@@ -214,6 +260,8 @@ public final class TripModel {
             self.myTrips = []
             self.trip = nil
             self.pass = nil
+            // Said once, plainly, because the only other sign is that the buttons came back.
+            self.notice = "Your account is deleted, with the trips you started and everyone's positions in them."
         }
     }
 
@@ -276,6 +324,11 @@ public final class TripModel {
         }
 
         joiningCode = code
+    }
+
+    /// "Not now" on an invite: nothing was joined, so there is nothing to undo.
+    public func cancelJoining() {
+        joiningCode = nil
     }
 
     public func join(code: String, displayName: String) async {
@@ -422,6 +475,7 @@ public final class TripModel {
         sharing = true
         awaitingFix = true
         error = nil
+        sharingBlocked = false
 
         watch = watcher.watch(
             onFix: { [weak self] coordinate, accuracy in
@@ -432,8 +486,17 @@ public final class TripModel {
                     if self.awaitingFix { await self.flush() }
                 }
             },
-            onError: { [weak self] _ in
-                Task { @MainActor in await self?.stopSharing() }
+            onError: { [weak self] failure in
+                Task { @MainActor in
+                    guard let self else { return }
+                    await self.stopSharing()
+                    // Turning location off for Odyssey is the usual reason, and the switch
+                    // flicking back to off with no word said reads as a bug.
+                    if (failure as? LocationError) == .denied {
+                        self.sharingBlocked = true
+                        self.error = "Location access is off for Odyssey, so nothing was shared. Allow it in Settings, then switch this on again."
+                    }
+                }
             }
         )
 
@@ -460,11 +523,21 @@ public final class TripModel {
             awaitingFix = false
             deadlineTask?.cancel()
             deadlineTask = nil
+            clearBackgroundError()
         } catch let api as APIError where Self.hasEnded(api) {
             noteEnded(code)
         } catch {
             self.error = Self.describe(error)
+            backgroundError = self.error
         }
+    }
+
+    /// The message the background send last put up, which a later success may take down.
+    private var backgroundError: String?
+
+    private func clearBackgroundError() {
+        if let error, error == backgroundError { self.error = nil }
+        backgroundError = nil
     }
 
     private static func hasEnded(_ error: APIError) -> Bool {
@@ -518,8 +591,11 @@ public final class TripModel {
         guard let code = trip?.code, let pass else { return }
         do {
             trip = try await api.trip(code: code, pass: pass)
-            // A refresh that works clears a complaint from one that did not.
-            error = nil
+            // A refresh that works clears the complaint of a background send that did not, and
+            // only that one: a message about something the person did (no position found,
+            // location refused, a failed share) stays until they act or dismiss it, not five
+            // seconds.
+            clearBackgroundError()
         } catch let api as APIError {
             if case .tripEnded = api {
                 noteEnded(code)

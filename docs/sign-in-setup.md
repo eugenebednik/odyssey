@@ -53,9 +53,9 @@ be listed or one of the two platforms will be rejected.
 
 The iPhone uses the system's Sign in with Apple button (`ios/Odyssey/Services/AppleSignIn.swift`).
 The web uses Apple's own popup through `appleid.auth.js` (`web/app/components/AppleSignInButton.vue`),
-with the Services ID from step 3 as `NUXT_PUBLIC_APPLE_SERVICES_ID` (set in `fly/web.toml`). With
-no Services ID the web hides its Apple button outside development, where it reaches the mock
-verifier instead. If Apple asks you to verify a domain with a file, put it in
+with the Services ID from step 3 as `NUXT_PUBLIC_APPLE_SERVICES_ID` (in `fly/web.toml`, commented
+out until step 3 is done: uncomment it last, once `APPLE_CLIENT_IDS` lists both). With no Services
+ID the web hides its Apple button outside development, where it reaches the mock verifier instead. If Apple asks you to verify a domain with a file, put it in
 `web/public/.well-known/` so it is served from the site's root.
 
 **Apple sends a name once.** On the very first authorisation, and never again. The client passes

@@ -52,7 +52,7 @@ SwiftUI iPhone app (`ios/`). Change this file first, then the three implementati
 ## `POST /v1/session`
 Issues a short-lived anonymous token (stateless signed JWT; nothing is persisted).
 
-Request: `{ "client": "web" | "ios" }`
+Request: `{ "client": "web" | "ios" | "android" }`
 Response `201`:
 ```json
 { "token": "eyJ…", "tokenType": "Bearer", "expiresAt": "2026-09-20T15:20:00Z" }
@@ -439,6 +439,63 @@ Request: `{ "title": "Saturday in Alfama", "plan": { "stops": [ { "name": "…",
 ### `GET /v1/plans/saved` → `{ "plans": [ … ] }`
 ### `DELETE /v1/plans/saved/{id}` → `{ "deleted": true }`
 A plan belonging to another account answers `404`, not `403`.
+
+## Shared plans
+
+A day plan sent as a link: `https://odyssey.eugenebednik.com/p/{id}`. The apps open it in the
+app, and anyone without the app gets the website's read-only page. No account is needed to make
+one or to open one. Pressing Share is the request to keep it, and nothing is stored before that.
+
+What is kept is only what the person receiving the link needs: the title, the date and travel
+mode, and each stop's name, kind, coordinates and arrive and depart times. **Never the sharer's
+starting point**, never the route geometry that would reveal it, and nothing that identifies
+them. The server rebuilds the plan from those fields, so anything else posted is dropped rather
+than stored. A shared plan is deleted 30 days after it is made.
+
+### `POST /v1/plans/shared`
+Request:
+```json
+{ "title": "Museums · Sat 19 Dec",
+  "plan": { "date": "2026-12-19", "mode": "walk",
+            "stops": [ { "name": "Museu do Fado", "kind": "Museum", "lat": 38.7118, "lng": -9.1264,
+                         "arrive": "10:00", "depart": "11:15" } ] } }
+```
+`title` up to 80 characters. 1 to 25 stops. `date` (`YYYY-MM-DD`), `mode` (`walk` | `drive`),
+`kind`, `arrive` and `depart` (`HH:MM`) are optional.
+
+Response `201`:
+```json
+{ "sharedPlan": { "id": "K7M2PQ4TXH", "shareUrl": "https://odyssey.eugenebednik.com/p/K7M2PQ4TXH",
+                  "expiresAt": "2027-01-19T10:00:00Z" } }
+```
+The id is 10 characters from the trip-code alphabet: unguessable, and nothing can be misread
+when it is read aloud. Rate-limited like a search.
+
+### `GET /v1/plans/shared/{id}`
+Response `200`:
+```json
+{ "sharedPlan": { "id": "K7M2PQ4TXH", "title": "Museums · Sat 19 Dec",
+                  "shareUrl": "https://odyssey.eugenebednik.com/p/K7M2PQ4TXH",
+                  "sharedAt": "2026-12-20T10:00:00Z", "expiresAt": "2027-01-19T10:00:00Z",
+                  "plan": { "date": "2026-12-19", "mode": "walk", "stops": [ … ] } } }
+```
+An expired id and one that never existed get the same answer: `404 shared_plan_not_found`.
+
+## Links
+
+The share links the apps hand out are web addresses, so they work for everyone. A phone with
+Odyssey installed opens them in the app instead:
+
+| Path | Opens |
+| --- | --- |
+| `/t/{code}` | the group trip, at "Join trip" when this device is not in it yet |
+| `/p/{id}` | the shared plan, read-only, with "Start a group trip" |
+
+The website serves the two files that let the phones claim those paths, as JSON with no redirect:
+`/.well-known/apple-app-site-association` (the iPhone app, `TEAMID.com.eugenebednik.odyssey`)
+and `/.well-known/assetlinks.json` (the Android app, `com.eugenebednik.odyssey` and its Play
+signing key's SHA-256). Both are read from the web server's environment, so a new key needs no
+code change.
 
 ## Rate limits (per IP)
 `POST /v1/session` 10/min · `POST /v1/venues/search` 12/min · everything else 120/min.

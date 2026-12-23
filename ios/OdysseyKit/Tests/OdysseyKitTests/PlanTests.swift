@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import OdysseyKit
 
-@Suite("Plan my day: models, polyline, PDF file name, presentation")
+@Suite("Plan my day: models, polyline, presentation")
 struct PlanModelTests {
     static let contractJSON = """
     {
@@ -137,34 +137,6 @@ struct PlanModelTests {
         #expect(plan.route(from: origin).first == origin)
     }
 
-    // MARK: PDF file name
-
-    @Test(arguments: [
-        (#"attachment; filename="odyssey-day-plan-2026-09-20.pdf""#, "odyssey-day-plan-2026-09-20.pdf"),
-        ("attachment; filename=plan.pdf", "plan.pdf"),
-        ("attachment; filename=\"plan\"", "plan.pdf"),
-        ("attachment; filename=\"x.pdf\"; filename*=UTF-8''Lisboa%20%C3%A0%20noite.pdf", "Lisboa à noite.pdf"),
-        (#"attachment; filename="../../etc/passwd.pdf""#, "passwd.pdf"),
-        (#"attachment; filename="..\..\evil.PDF""#, "evil.pdf"),
-        (#"attachment; filename="a:b.pdf""#, "ab.pdf"),
-    ])
-    func parsesAndSanitisesContentDisposition(header: String, expected: String) {
-        #expect(PDFFilename.parse(contentDisposition: header) == expected)
-    }
-
-    @Test(arguments: ["attachment", "inline; name=x", #"attachment; filename="""#, #"attachment; filename="/""#, #"attachment; filename="...""#])
-    func noUsableFileName(header: String) {
-        #expect(PDFFilename.parse(contentDisposition: header) == nil)
-    }
-
-    @Test func fallbackFileName() {
-        #expect(PDFFilename.parse(contentDisposition: nil) == nil)
-        #expect(PDFFilename.fallback(date: "2026-09-20") == "odyssey-day-plan-2026-09-20.pdf")
-        #expect(PDFFilename.fallback(date: "../x") == "odyssey-day-plan--.pdf" || PDFFilename.fallback(date: "../x").hasSuffix(".pdf"))
-        #expect(!PDFFilename.fallback(date: "../../x").contains("/"))
-        #expect(PDFFilename.fallback(date: "") == "odyssey-day-plan-export.pdf")
-    }
-
     // MARK: Presentation
 
     @Test func presentationInBothUnitSystems() throws {
@@ -222,7 +194,7 @@ struct PlanModelTests {
     }
 }
 
-@Suite("APIClient: plans and the raw PDF path")
+@Suite("APIClient: plans")
 struct PlanClientTests {
     private let base = URL(string: "https://api.example.test")!
 
@@ -236,67 +208,40 @@ struct PlanClientTests {
 
         #expect(transport.paths == ["/v1/session", "/v1/plans"])
         #expect(result.plan.stops.count == 1)
-        // Fields this client does not model survive for the export.
+        // Fields this client does not model survive.
         #expect(String(decoding: result.rawJSON, as: UTF8.self).contains("somethingNew"))
     }
 
-    @Test func pdfSendsThePlanAsReceivedAndReadsTheFileName() async throws {
-        let transport = FakeTransport()
-        transport.enqueueSession(token: "old")
-        transport.enqueue(401, #"{"error":{"code":"token_expired","message":"expired"}}"#)
-        transport.enqueueSession(token: "new")
-        transport.enqueue(200, "%PDF-1.7\n…", headers: [
-            "Content-Type": "application/pdf",
-            "Content-Disposition": #"attachment; filename="odyssey-day-plan-2026-09-20.pdf""#,
-        ])
-        let api = APIClient(baseURL: base, transport: transport, now: { Date(timeIntervalSince1970: 0) })
-
-        let pdf = try await api.planPDF(units: .imperial, timeFormat: .h12, locationLabel: "Lisbon", planJSON: Data(PlanModelTests.contractJSON.utf8), fallbackDate: "2026-01-01")
-
-        #expect(pdf.filename == "odyssey-day-plan-2026-09-20.pdf")
-        #expect(pdf.data.starts(with: Data("%PDF".utf8)))
-        // Same auth + one 401 refresh-and-retry as the JSON endpoints.
-        #expect(transport.paths == ["/v1/session", "/v1/plans/pdf", "/v1/session", "/v1/plans/pdf"])
-        #expect(transport.requests[3].value(forHTTPHeaderField: "Authorization") == "Bearer new")
-        #expect(transport.requests[3].value(forHTTPHeaderField: "Accept") == "application/pdf, application/json")
-        #expect(transport.requests[3].value(forHTTPHeaderField: "Content-Type") == "application/json")
-
-        let body = try #require(JSONSerialization.jsonObject(with: transport.requests[3].httpBody ?? Data()) as? [String: Any])
-        let plan = try #require(body["plan"] as? [String: Any])
-        #expect(body["units"] as? String == "imperial")
-        #expect(body["timeFormat"] as? String == "12h")
-        #expect(body["locationLabel"] as? String == "Lisbon")
-        #expect(plan["headline"] as? String == "Museums first while they are quiet, lunch in the middle, the waterfront to finish.")
-        #expect(plan["somethingNew"] != nil)
-        #expect((plan["stops"] as? [[String: Any]])?.first?["warning"] is NSNull)
-    }
-
-    @Test func pdfFallsBackToADatedFileName() async throws {
+    // The one thing a plan link must never carry is where its maker was standing.
+    @Test func aPlanLinkSendsTheStopsAndNotTheOrigin() async throws {
         let transport = FakeTransport()
         transport.enqueueSession()
-        transport.enqueue(200, "%PDF-1.7")
+        transport.enqueue(201, #"{"sharedPlan":{"id":"K7M2PQ4TXH","shareUrl":"https://odyssey.eugenebednik.com/p/K7M2PQ4TXH","expiresAt":"2027-01-19T10:00:00Z"}}"#)
         let api = APIClient(baseURL: base, transport: transport, now: { Date(timeIntervalSince1970: 0) })
+        let plan = try APIClient.decode(DayPlan.self, from: Data(PlanModelTests.contractJSON.utf8))
 
-        let pdf = try await api.planPDF(units: .metric, timeFormat: .h24, locationLabel: "x", planJSON: Data("{}".utf8), fallbackDate: "2026-09-20")
-        #expect(pdf.filename == "odyssey-day-plan-2026-09-20.pdf")
+        let created = try await api.createPlanLink(title: "Museums · Sun 20 Sep", plan: PlanLinkPlan(plan))
+
+        #expect(created.shareUrl == "https://odyssey.eugenebednik.com/p/K7M2PQ4TXH")
+        #expect(transport.paths == ["/v1/session", "/v1/plans/shared"])
+        let body = try #require(JSONSerialization.jsonObject(with: transport.requests[1].httpBody ?? Data()) as? [String: Any])
+        let sent = try #require(body["plan"] as? [String: Any])
+        #expect(body["title"] as? String == "Museums · Sun 20 Sep")
+        #expect(Set(sent.keys) == ["date", "mode", "stops"])
+        let stop = try #require((sent["stops"] as? [[String: Any]])?.first)
+        #expect(Set(stop.keys) == ["name", "kind", "lat", "lng", "arrive", "depart"])
     }
 
-    @Test func pdfErrorsAreJSONAsUsualAndNonPDFBodiesAreRejected() async {
+    @Test func anExpiredLinkIsNotFound() async {
         let transport = FakeTransport()
         transport.enqueueSession()
-        transport.enqueue(422, #"{"error":{"code":"validation_failed","message":"The given data was invalid.","details":{"plan.stops":["Too many."]}}}"#)
-        transport.enqueue(200, "<html>proxy error</html>")
+        transport.enqueue(404, #"{"error":{"code":"shared_plan_not_found","message":"That plan link has expired or is not valid."}}"#)
         let api = APIClient(baseURL: base, transport: transport, now: { Date(timeIntervalSince1970: 0) })
 
-        await #expect(throws: APIError.validation(message: "The given data was invalid.", details: ["plan.stops": ["Too many."]])) {
-            try await api.planPDF(units: .metric, timeFormat: .h24, locationLabel: "x", planJSON: Data("{}".utf8), fallbackDate: "d")
+        await #expect(throws: APIError.notFound(code: "shared_plan_not_found", message: "That plan link has expired or is not valid.")) {
+            try await api.planLink(id: "K7M2PQ4TXH")
         }
-        await #expect(throws: APIError.self) {
-            try await api.planPDF(units: .metric, timeFormat: .h24, locationLabel: "x", planJSON: Data("{}".utf8), fallbackDate: "d")
-        }
-        await #expect(throws: APIError.self) {
-            try await api.planPDF(units: .metric, timeFormat: .h24, locationLabel: "x", planJSON: Data("[1]".utf8), fallbackDate: "d")
-        }
+        #expect(transport.paths.last == "/v1/plans/shared/K7M2PQ4TXH")
     }
 }
 
@@ -656,53 +601,13 @@ struct PlannerPlanTests {
         #expect(model.toast != nil)
     }
 
-    // MARK: Export
+    // MARK: Sharing
 
-    @Test func exportWritesTheNamedFileAndSendsUnitsAndPlace() async throws {
+    @Test func nothingToShareWithoutAPlan() async {
         let api = FakeAPI()
-        api.reverseResult = .success(LocationResult(label: "Alfama · Lisbon", city: "Lisbon", lat: 38.7118, lng: -9.13))
         let model = await modelWithResults(api: api)
-        model.toggleDaySelection("v1")
-        model.toggleDaySelection("v2")
-        await model.planDay()
-        model.setUnitSystem(.imperial)
-
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("odyssey-tests-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        let url = try #require(await model.exportPlanPDF(to: directory))
-
-        #expect(url.lastPathComponent == "odyssey-day-plan-2026-09-20.pdf")
-        #expect(try Data(contentsOf: url).starts(with: Data("%PDF".utf8)))
-        #expect(!model.isExportingPlan)
-        let sent = try #require(api.pdfRequests.first)
-        #expect(sent.units == .imperial)
-        #expect(sent.label == "Lisbon")
-        #expect(try APIClient.decode(DayPlan.self, from: sent.planJSON) == model.plan)
-        // The new fields survive the plan → export round trip.
-        let exported = try #require(JSONSerialization.jsonObject(with: sent.planJSON) as? [String: Any])
-        let exportedStop = try #require((exported["stops"] as? [[String: Any]])?.first)
-        #expect(exportedStop["address"] as? String == "R. Example 1, Lisboa")
-        #expect(exportedStop["knownFor"] as? String == "Impressionist collection and rooftop view")
-        #expect((exportedStop["tryThis"] as? [[String: String]])?.first?["source"] == "reviews")
-    }
-
-    @Test func aHostileFileNameNeverEscapesTheDirectory() async throws {
-        let api = FakeAPI()
-        api.pdfResult = .success(PlanPDF(data: Data("%PDF".utf8), filename: "../../../evil.pdf"))
-        let model = await modelWithResults(api: api)
-        model.toggleDaySelection("v1")
-        model.toggleDaySelection("v2")
-        await model.planDay()
-
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("odyssey-tests-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        let url = try #require(await model.exportPlanPDF(to: directory))
-        #expect(url.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL)
-        #expect(url.lastPathComponent == "evil.pdf")
+        #expect(await model.sharePlanLink() == nil)
+        #expect(api.planLinkRequests.isEmpty)
     }
 
     @Test func uiConfirmationsUseTheSameQuietToast() async {
@@ -712,22 +617,6 @@ struct PlannerPlanTests {
         #expect(model.toast == "Address copied")
         model.dismissToast()
         #expect(model.toast == nil)
-    }
-
-    @Test func exportFailureIsAToastAndNothingWithoutAPlan() async {
-        let api = FakeAPI()
-        let model = await modelWithResults(api: api)
-        #expect(await model.exportPlanPDF() == nil)
-        #expect(api.pdfRequests.isEmpty)
-
-        model.toggleDaySelection("v1")
-        model.toggleDaySelection("v2")
-        await model.planDay()
-        api.pdfResult = .failure(APIError.upstream(message: "pdf down"))
-
-        #expect(await model.exportPlanPDF() == nil)
-        #expect(model.toast != nil)
-        #expect(model.phase == .plan)
     }
 }
 
@@ -828,7 +717,7 @@ struct ChangeLocationTests {
 
         await retrying.useDeviceLocation()     // second call fails
 
-        #expect(retrying.toast?.contains("GPS fix") == true)
+        #expect(retrying.toast?.contains("in time") == true)
         #expect(retrying.locationError == nil)
         #expect(retrying.location != nil)
         #expect(retrying.phase == .results)
@@ -885,7 +774,7 @@ private final class SlowLocationAPI: OdysseyAPI, @unchecked Sendable {
     func travelTimes(_ request: TravelTimesRequest) async throws -> TravelTimesResponse { try await inner.travelTimes(request) }
     func plan(_ request: PlanRequest) async throws -> PlanResult { try await inner.plan(request) }
     func legal(ifNoneMatch etag: String?) async throws -> LegalFetch { try await inner.legal(ifNoneMatch: etag) }
-    func planPDF(units: UnitSystem, timeFormat: TimeFormat, locationLabel: String, planJSON: Data, fallbackDate: String) async throws -> PlanPDF {
-        try await inner.planPDF(units: units, timeFormat: timeFormat, locationLabel: locationLabel, planJSON: planJSON, fallbackDate: fallbackDate)
+    func createPlanLink(title: String, plan: PlanLinkPlan) async throws -> CreatedPlanLink {
+        try await inner.createPlanLink(title: title, plan: plan)
     }
 }

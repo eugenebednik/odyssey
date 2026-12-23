@@ -7,6 +7,7 @@ use App\Http\Controllers\LegalController;
 use App\Http\Controllers\LocationController;
 use App\Http\Controllers\SavedPlanController;
 use App\Http\Controllers\SessionController;
+use App\Http\Controllers\SharedPlanController;
 use App\Http\Controllers\TravelTimesController;
 use App\Http\Controllers\TripController;
 use App\Http\Controllers\TripMemberController;
@@ -30,6 +31,11 @@ Route::prefix('v1')->middleware('throttle:global')->group(function (): void {
         Route::post('/plans', [DayPlanController::class, 'store'])->middleware('throttle:search');
         Route::post('/plans/pdf', [DayPlanController::class, 'pdf']);
         Route::post('/venues/search', VenueSearchController::class)->middleware('throttle:search');
+
+        // A plan sent as a link. No account: pressing Share is the request to keep it, and
+        // it is the one thing above the sign-in line that stores anything (for 30 days).
+        Route::post('/plans/shared', [SharedPlanController::class, 'store'])->middleware('throttle:search');
+        Route::get('/plans/shared/{id}', [SharedPlanController::class, 'show']);
 
         // Signing in. Everything above this line works without an account and stores nothing.
         Route::post('/auth/sign-in', [AuthController::class, 'store'])->middleware('throttle:session');

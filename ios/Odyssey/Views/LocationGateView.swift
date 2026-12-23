@@ -40,7 +40,7 @@ struct LocationGateView: View {
                 if isChanging {
                     Text("● Current location").odyMono(Theme.accent)
                 } else {
-                    Text("● No GPS").odyMono(Theme.warning)
+                    Text("● Location unavailable").odyMono(Theme.warning).lineLimit(1).minimumScaleFactor(0.8)
                 }
             }
             .padding(.bottom, 18)
@@ -108,18 +108,28 @@ struct LocationGateView: View {
             }
             .padding(.top, 4)
 
+            // iOS asks for location once. After "Don't Allow", asking again does nothing at all,
+            // so the button that helps is the one that goes to where it is switched back on.
             Button {
-                Task { await model.useDeviceLocation() }
+                if model.locationDenied {
+                    openSettings()
+                } else {
+                    Task { await model.useDeviceLocation() }
+                }
             } label: {
                 HStack(spacing: 8) {
                     if model.isLocating { PulsingDots() }
-                    Text(isChanging ? "Use my device location" : "Allow location access")
+                    Text(model.locationDenied ? "Open Settings" : (isChanging ? "Use my device location" : "Allow location access"))
                 }
                 .frame(maxWidth: .infinity, minHeight: 32)
             }
             .buttonStyle(SecondaryButtonStyle(cornerRadius: 14))
             .disabled(model.isLocating)
             .padding(.top, 10)
+            // Coming back from Settings with access on should just work, without a second tap.
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                if model.locationDenied { Task { await model.useDeviceLocation() } }
+            }
 
             if isChanging {
                 Button("Cancel") { model.cancelChangeLocation() }

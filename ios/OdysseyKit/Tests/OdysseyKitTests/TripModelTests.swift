@@ -742,3 +742,151 @@ struct LeavingTests {
         #expect(model.left?.name == "Lisbon weekend")
     }
 }
+
+@Suite("Getting out of the way")
+@MainActor
+struct TripExitsTests {
+    private let base = URL(string: "https://api.test")!
+    private let tripJSON = #"{"trip":{"code":"K7M2PQ4T","name":"Lisbon weekend","shareUrl":"https://x/t/K7M2PQ4T","expiresAt":"2099-01-01T00:00:00Z","youAreHost":false,"sharedPlan":null,"members":[{"id":"m1","displayName":"Ana","isHost":false,"isYou":true,"sharing":false,"position":null}]}}"#
+
+    private func model(_ transport: FakeTransport, watcher: FakeWatcher = FakeWatcher(), passes: MemoryPasses = MemoryPasses(), token: String? = nil) -> TripModel {
+        TripModel(
+            api: APIClient(baseURL: base, transport: transport, accountStore: InMemoryAccountTokenStore(token: token)),
+            watcher: watcher,
+            passes: passes
+        )
+    }
+
+    // An invite opened on a phone that has no name for you yet. "Not now" has to be a real way
+    // out: nothing was joined, so nothing is sent and nothing is left half-done.
+    @Test func notNowOnAnInviteSendsNothing() async {
+        let transport = FakeTransport()
+        let trips = model(transport)
+
+        await trips.open(code: "K7M2PQ4T")
+        #expect(trips.joiningCode == "K7M2PQ4T")
+
+        trips.cancelJoining()
+
+        #expect(trips.joiningCode == nil)
+        #expect(trips.trip == nil)
+        #expect(transport.paths.isEmpty)
+    }
+
+    // Turning location off for Odyssey is the usual reason a position never arrives. The switch
+    // flicking back to off with no word said reads as a bug, and "Try again" cannot fix it.
+    @Test func aRefusedLocationSaysSoAndPointsAtSettings() async {
+        let transport = FakeTransport()
+        let watcher = FakeWatcher()
+        let trips = model(transport, watcher: watcher, passes: MemoryPasses(["K7M2PQ4T": "pass-1"]))
+        transport.enqueueSession()
+        transport.enqueue(200, tripJSON)
+        await trips.open(code: "K7M2PQ4T")
+        #expect(trips.trip != nil)
+
+        trips.startSharing()
+        #expect(trips.sharing)
+
+        transport.enqueue(200, tripJSON) // stopSharing erases what the server holds
+        watcher.refuse()
+        for _ in 0..<2000 where !trips.sharingBlocked { await Task.yield() }
+
+        #expect(trips.sharingBlocked)
+        #expect(!trips.sharing)
+        #expect(trips.error?.contains("Settings") == true)
+
+        // The trip keeps refreshing, and one that works must not wipe the way out.
+        transport.enqueue(200, tripJSON)
+        await trips.refresh()
+        #expect(trips.error?.contains("Settings") == true)
+
+        // Switching it on again starts clean.
+        trips.startSharing()
+        #expect(!trips.sharingBlocked)
+        #expect(trips.error == nil)
+        trips.stopWatching()
+    }
+
+    // Offline at launch is not "this version has no sign-in", and must not say it is.
+    @Test func anUnreachableAPIIsNotTheSameAsNoSignIn() async {
+        let transport = FakeTransport()
+        transport.enqueue(error: URLError(.notConnectedToInternet))
+        let trips = model(transport)
+
+        await trips.restore()
+
+        #expect(trips.providersUnavailable)
+        #expect(trips.providers.isEmpty)
+
+        transport.enqueue(201, #"{"token":"anonymous","tokenType":"Bearer","expiresAt":"2099-01-01T00:00:00Z","signInProviders":["apple","google"]}"#)
+        await trips.reloadProviders()
+
+        #expect(!trips.providersUnavailable)
+        #expect(trips.providers == ["apple", "google"])
+    }
+
+    @Test func deletingTheAccountSaysWhatWentAndSignsOut() async {
+        let transport = FakeTransport()
+        transport.enqueue(201, #"{"token":"anonymous","tokenType":"Bearer","expiresAt":"2099-01-01T00:00:00Z","signInProviders":["google"]}"#)
+        transport.enqueue(200, #"{"account":{"id":"u1","displayName":"Roman","email":null,"provider":"google"}}"#)
+        transport.enqueue(200, #"{"trips":[]}"#)
+        let trips = model(transport, token: "account-token")
+        await trips.restore()
+        #expect(trips.isSignedIn)
+
+        transport.enqueue(200, #"{"deleted":true}"#)
+        await trips.deleteAccount()
+
+        #expect(trips.error == nil)
+        #expect(!trips.isSignedIn)
+        #expect(trips.notice?.contains("account is deleted") == true)
+        #expect(transport.paths.last == "/v1/me")
+    }
+}
+
+@Suite("Starting a group trip from a plan someone sent")
+@MainActor
+struct PendingTripPlanTests {
+    private let base = URL(string: "https://api.test")!
+    private let stops = [SharedPlanStop(name: "Museu do Fado", lat: 38.7118, lng: -9.1264)]
+    private let tripJSON = #"{"trip":{"code":"K7M2PQ4T","name":"Museums","shareUrl":"https://x/t/K7M2PQ4T","expiresAt":"2099-01-01T00:00:00Z","youAreHost":true,"sharedPlan":null,"members":[{"id":"m1","displayName":"Roman","isHost":true,"isYou":true,"sharing":false,"position":null}]},"tripToken":"pass-1"}"#
+    private let sharedJSON = #"{"trip":{"code":"K7M2PQ4T","name":"Museums","shareUrl":"https://x/t/K7M2PQ4T","expiresAt":"2099-01-01T00:00:00Z","youAreHost":true,"sharedPlan":{"title":"Museums","setBy":"Roman","setAt":"2026-12-20T10:00:00Z","plan":{"stops":[{"name":"Museu do Fado","lat":38.7118,"lng":-9.1264}]}},"members":[{"id":"m1","displayName":"Roman","isHost":true,"isYou":true,"sharing":false,"position":null}]}}"#
+
+    private func model(_ transport: FakeTransport) -> TripModel {
+        TripModel(api: APIClient(baseURL: base, transport: transport, accountStore: InMemoryAccountTokenStore()), watcher: FakeWatcher(), passes: MemoryPasses())
+    }
+
+    // Signing in is a detour, not the end of the errand: the trip starts as soon as it is done.
+    @Test func signingInFirstStillStartsTheTrip() async {
+        let transport = FakeTransport()
+        let trips = model(transport)
+
+        await trips.startTrip(title: "Museums", stops: stops)
+        #expect(trips.pendingPlan?.title == "Museums")
+        #expect(transport.paths.isEmpty)
+
+        transport.enqueueSession()
+        transport.enqueue(200, #"{"token":"acct-1","expiresAt":"2099-01-01T00:00:00Z","account":{"id":"u1","displayName":"Roman","email":null,"provider":"google"}}"#)
+        transport.enqueue(200, #"{"trips":[]}"#)
+        transport.enqueue(201, tripJSON)
+        transport.enqueue(200, sharedJSON)
+        transport.enqueue(200, #"{"trips":[]}"#)
+        await trips.signIn(provider: "google", idToken: "id-token", name: nil)
+
+        #expect(trips.pendingPlan == nil)
+        #expect(trips.trip?.sharedPlan?.title == "Museums")
+        #expect(transport.paths.contains("/v1/trips/K7M2PQ4T/plan"))
+    }
+
+    // Closing the trip screen without signing in is changing your mind. A trip must not appear
+    // out of nowhere the next time this person signs in for some other reason.
+    @Test func closingTheTripScreenForgetsThePlan() async {
+        let transport = FakeTransport()
+        let trips = model(transport)
+
+        await trips.startTrip(title: "Museums", stops: stops)
+        trips.forgetPendingPlan()
+
+        #expect(trips.pendingPlan == nil)
+    }
+}

@@ -4,9 +4,12 @@ import Foundation
 
 /// Sign in with Google on the phone, through the system's own browser sheet.
 ///
-/// Deliberately no SDK. This is the same OpenID Connect flow the web app uses — ask Google's
-/// authorization endpoint for an `id_token` and verify it server-side — so both clients behave
-/// identically and there is one less dependency to keep current. `ASWebAuthenticationSession`
+/// Deliberately no SDK: Google's OpenID Connect flow for installed apps, done by hand. The sheet
+/// returns a one-time code (an iOS client may not ask for the token in the redirect: that is
+/// the web's flow, and Google answers it with "Error 400: unsupported_response_type"), the app
+/// trades the code for the ID token at Google's token endpoint, and the API verifies that token
+/// exactly as it verifies the web's. PKCE stands in for the client secret an app cannot keep:
+/// only the app that asked for a code can redeem it. `ASWebAuthenticationSession`
 /// gives the sheet Apple requires: it runs out of process, so Odyssey never sees the password,
 /// and the person can see the real accounts.google.com address bar.
 ///
@@ -44,33 +47,76 @@ final class GoogleSignIn: NSObject {
 
         let state = Self.randomToken()
         let nonce = Self.randomToken()
+        let verifier = Self.randomToken(byteCount: 32)
 
         var components = URLComponents(string: "https://accounts.google.com/o/oauth2/v2/auth")!
         components.queryItems = [
             .init(name: "client_id", value: clientID),
-            .init(name: "response_type", value: "id_token"),
+            .init(name: "response_type", value: "code"),
             .init(name: "scope", value: "openid email profile"),
             .init(name: "redirect_uri", value: redirectURI),
             .init(name: "state", value: state),
             .init(name: "nonce", value: nonce),
+            .init(name: "code_challenge", value: Self.codeChallenge(for: verifier)),
+            .init(name: "code_challenge_method", value: "S256"),
             // Phones get handed round, and joining a trip as the wrong person is worse than a tap.
             .init(name: "prompt", value: "select_account"),
         ]
 
         let callback = try await present(components.url!, anchor: anchor)
 
-        // Google returns the token in the fragment, as on the web.
-        let fragment = URLComponents(string: "?" + (callback.fragment ?? ""))?.queryItems ?? []
-        let value = { (name: String) in fragment.first(where: { $0.name == name })?.value }
+        // The code comes back in the redirect's query.
+        let query = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let value = { (name: String) in query.first(where: { $0.name == name })?.value }
+
+        // "Cancel" on Google's consent page comes back as access_denied, not as a closed sheet.
+        if value("error") == "access_denied" { throw Failure.cancelled }
 
         // The state is echoed; the nonce rides inside the token as a claim. Checking the wrong
         // one of those is exactly the bug that broke the web flow for an afternoon.
-        guard value("state") == state,
-              let idToken = value("id_token"),
-              Self.nonceClaim(of: idToken) == nonce
-        else { throw Failure.unusableResponse }
+        guard value("state") == state, let code = value("code") else { throw Failure.unusableResponse }
 
+        let idToken = try await redeem(code: code, verifier: verifier)
+        guard Self.nonceClaim(of: idToken) == nonce else { throw Failure.unusableResponse }
         return idToken
+    }
+
+    /// Trades the one-time code for the ID token. Google sends an access token with it, which is
+    /// dropped unread: Odyssey never calls a Google API on anybody's behalf.
+    private func redeem(code: String, verifier: String) async throws -> String {
+        var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/token")!)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Self.formBody([
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("client_id", clientID),
+            ("redirect_uri", redirectURI),
+            ("code_verifier", verifier),
+        ])
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let idToken = body["id_token"] as? String
+        else { throw Failure.unusableResponse }
+        return idToken
+    }
+
+    /// PKCE's S256 challenge: the verifier's SHA-256, base64url without padding (RFC 7636).
+    static func codeChallenge(for verifier: String) -> String {
+        Data(SHA256.hash(data: Data(verifier.utf8))).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    /// application/x-www-form-urlencoded, escaping everything but the unreserved characters (a
+    /// code can hold a "/", and "+" would read as a space).
+    private static func formBody(_ fields: [(String, String)]) -> Data {
+        let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        let encode = { (text: String) in text.addingPercentEncoding(withAllowedCharacters: unreserved) ?? text }
+        return Data(fields.map { encode($0.0) + "=" + encode($0.1) }.joined(separator: "&").utf8)
     }
 
     private func present(_ url: URL, anchor: ASPresentationAnchor?) async throws -> URL {
@@ -93,8 +139,9 @@ final class GoogleSignIn: NSObject {
         }
     }
 
-    private static func randomToken() -> String {
-        var bytes = [UInt8](repeating: 0, count: 16)
+    /// Hex, so it is also a valid PKCE verifier (43 to 128 unreserved characters) at 32 bytes.
+    private static func randomToken(byteCount: Int = 16) -> String {
+        var bytes = [UInt8](repeating: 0, count: byteCount)
         _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
         return bytes.map { String(format: "%02x", $0) }.joined()
     }

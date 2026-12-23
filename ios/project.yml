@@ -3,6 +3,10 @@ name: Odyssey
 
 options:
   bundleIdPrefix: com.eugenebednik
+  # The Xcode the project was last checked against. Older than the installed Xcode, and Xcode
+  # warns "Update to recommended settings"; its fix edits the generated project, which the next
+  # `xcodegen` throws away. Raise this, and add the settings it recommends below, instead.
+  xcodeVersion: "27.0"
   deploymentTarget:
     iOS: "17.0"
   createIntermediateGroups: true
@@ -15,9 +19,11 @@ configFiles:
 settings:
   base:
     SWIFT_VERSION: "6.0"
+    # Recommended by Xcode 27: Swift symbols for strings added to a String Catalog by hand.
+    STRING_CATALOG_GENERATE_SYMBOLS: YES
     MARKETING_VERSION: "0.1.0"
     # Every upload to App Store Connect needs a higher build number than the last.
-    CURRENT_PROJECT_VERSION: "2"
+    CURRENT_PROJECT_VERSION: "3"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
 
 packages:
