@@ -15,6 +15,15 @@ describe('panel padding', () => {
     expect(withDetail.right - base.right).toBe(340)
   })
 
+  it('desktop clears the group-trip dock while it is open, and the card when that is showing instead', () => {
+    const base = panelPadding({ mobile: false, sheetHeight: 0, hasDetail: false, hasLocation: true })
+    const docked = panelPadding({ mobile: false, sheetHeight: 0, hasDetail: false, hasLocation: true, hasDock: true })
+    expect(docked.right - base.right).toBe(360)
+    // A venue card folds the dock away: the card's width is what the camera has to clear.
+    const card = panelPadding({ mobile: false, sheetHeight: 0, hasDetail: true, hasLocation: true, hasDock: true })
+    expect(card.right - base.right).toBe(340)
+  })
+
   it('mobile clears the pills / prompt and follows the sheet height', () => {
     const half = panelPadding({ mobile: true, sheetHeight: 320, hasDetail: false, hasLocation: true })
     const selected = panelPadding({ mobile: true, sheetHeight: 440, hasDetail: true, hasLocation: true })

@@ -10,7 +10,10 @@ export function useDismiss(roots: Ref<HTMLElement | null> | Ref<HTMLElement | nu
     if (!list.some((root) => root.value?.contains(target))) close()
   }
   const onKey = (event: KeyboardEvent) => {
-    if (isOpen.value && event.key === 'Escape') close()
+    if (!isOpen.value || event.key !== 'Escape') return
+    // Taken: whatever sits underneath (the venue card, say) does not close on the same key.
+    event.preventDefault()
+    close()
   }
   onMounted(() => {
     document.addEventListener('pointerdown', onPointer, true)

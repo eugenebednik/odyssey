@@ -17,7 +17,8 @@ describe('LocationGate — first run (no location)', () => {
     const w = mount(LocationGate, { props: { modelValue: '', mobile: true } })
     expect(w.find('[data-test=gate-mobile]').exists()).toBe(true)
     expect(w.text()).toContain('Where are you?')
-    expect(w.text()).toContain('No GPS')
+    // The design's own words, on a phone too: "No GPS" was jargon, and only half the story.
+    expect(w.text()).toContain('Location unavailable')
     expect(w.find('.ody-unknown').exists()).toBe(true)
     expect(w.findAll('.ody-chip2').map((c) => c.text())).toEqual(['Lisbon', 'Porto', 'Barcelona'])
     expect(w.get('[data-test=use-device]').text()).toBe('Allow location access')
@@ -124,6 +125,21 @@ describe('LocationGate — dialog modes', () => {
     outside.focus() // focus escaped somehow → Tab pulls it back in
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
     expect(w.element.contains(document.activeElement)).toBe(true)
+    w.unmount()
+    outside.remove()
+  })
+
+  // About opened from the gate's own footer sits on top of it. Two dialogs both pulling Tab
+  // into themselves left the key doing nothing, so the gate lets go while it is covered.
+  it('lets go of Tab and Esc while another dialog is on top of it', async () => {
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    const w = mount(LocationGate, { props: { modelValue: '', current, covered: true }, attachTo: document.body })
+    outside.focus()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(outside)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    expect(w.emitted('cancel')).toBeUndefined()
     w.unmount()
     outside.remove()
   })

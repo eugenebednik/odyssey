@@ -52,6 +52,12 @@ export interface Prefs {
 export interface Notice {
   label: string
   message: string
+  /**
+   * `info` confirms something the person just did ("Address copied") and goes by itself. An
+   * error stays until it is dismissed: a message that vanishes after a few seconds is gone before
+   * a slow reader, or anyone who looked away, has read what to do about it.
+   */
+  tone?: 'error' | 'info'
 }
 
 export interface AgentStep {
@@ -247,7 +253,9 @@ export function createPlanner(deps: PlannerDeps) {
 
   const sheetHeight = computed(() => {
     if (thinking.value || planning.value) return SHEET_HEIGHTS.thinking
-    if (!result.value) return SHEET_HEIGHTS.idle
+    // Idle can be pulled up too: what sits under the prompt (a trip, an invite, somebody else's
+    // plan) is taller than the idle sheet, and a handle that did nothing hid it.
+    if (!result.value) return sheet.value === 'full' ? SHEET_HEIGHTS.full : SHEET_HEIGHTS.idle
     if (sheet.value === 'full') return SHEET_HEIGHTS.full
     return hasSel.value ? SHEET_HEIGHTS.selected : SHEET_HEIGHTS.results
   })
@@ -373,12 +381,17 @@ export function createPlanner(deps: PlannerDeps) {
     }
   }
 
+  /** Bumped by `stopLocating`, so a fix that arrives after the person gave up is ignored. */
+  let locateSeq = 0
+
   /** Device location. `silent` is the automatic attempt on load — the gate itself explains a failure. */
   async function useDevice(options: { silent?: boolean } = {}) {
     if (locating.value) return
+    const seq = ++locateSeq
     locating.value = true
     try {
       const coords = await deps.getPosition()
+      if (seq !== locateSeq) return
       let label = coordsLabel(coords)
       let city: string | null = null
       try {
@@ -388,15 +401,29 @@ export function createPlanner(deps: PlannerDeps) {
       } catch {
         // Keep the coordinate label; the fix itself is still good.
       }
+      if (seq !== locateSeq) return
       locTyped.value = ''
       setLocation({ lat: coords.lat, lng: coords.lng, label, city }, 'device')
-    } catch {
+    } catch (err) {
+      if (seq !== locateSeq) return
       if (!options.silent) {
-        notice.value = { label: 'Location unavailable', message: 'Your device didn’t share a location — set it manually.' }
+        // A refusal is only undone in the browser's own settings; asking again changes nothing,
+        // so the message says where to go instead.
+        const refused = typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 1
+        notice.value = refused
+          ? { label: 'Location not allowed', message: 'This browser isn’t letting Odyssey use your location. Allow it for this site in the browser’s settings, or type where you are.' }
+          : { label: 'Location unavailable', message: 'Your device didn’t share a location. Type where you are instead.' }
       }
     } finally {
-      locating.value = false
+      if (seq === locateSeq) locating.value = false
     }
+  }
+
+  /** "Type a place instead" while waiting for a fix: stop waiting and show the location dialog. */
+  function stopLocating() {
+    if (!locating.value) return
+    locateSeq++
+    locating.value = false
   }
 
   async function submitLocation(text: string = locText.value) {
@@ -483,15 +510,26 @@ export function createPlanner(deps: PlannerDeps) {
     return runSearch(query)
   }
 
-  /** "New request" / "Clear": drops prompt and results, keeps the location. */
+  /** "New request": drops prompt and results, keeps the location. */
   function reset() {
     clearResults()
+    prompt.value = ''
+    sheet.value = 'half'
+  }
+
+  /** "Clear" in the prompt: the words only. Results, ticks and a built plan are left alone. */
+  function clearPrompt() {
     prompt.value = ''
   }
 
   function select(id: string) {
     selectedId.value = selectedId.value === id ? null : id
     sheet.value = 'half'
+  }
+
+  /** The venue card's ✕ and Esc. */
+  function clearSelection() {
+    selectedId.value = null
   }
 
   /** Plan stop card → show that venue (unlike `select`, a second click does not un-focus it). */
@@ -563,6 +601,11 @@ export function createPlanner(deps: PlannerDeps) {
 
   function toggleSheet() {
     sheet.value = sheet.value === 'full' ? 'half' : 'full'
+  }
+
+  /** Opens or lowers the phone sheet on purpose: an invite link, say, needs the whole sheet. */
+  function setSheet(size: SheetSize) {
+    sheet.value = size
   }
 
   /** Statuses re-derive locally; only a different *date* needs new data. */
@@ -758,7 +801,7 @@ export function createPlanner(deps: PlannerDeps) {
     locNamed, placeName, units, center, areaMoved, localTime, timeOverridden, clock, nowMinutes, nowX, hasLoc, needsLoc, idle, hasResults, radiusMeters, venues,
     selected, hasSel, sheetHeight, steps, planSteps, pickedCount, canPickMore, canPlan, showingPlan, planStale, planPath,
     // actions
-    init, useDevice, submitLocation, changeLocation, cancelLocationDialog, focusVenue, togglePick, planDay, closePlan, exportPlan, submitPrompt, reset, select, toggleSheet, setTime, useNow, tick,
+    init, useDevice, stopLocating, submitLocation, changeLocation, cancelLocationDialog, focusVenue, togglePick, planDay, closePlan, exportPlan, submitPrompt, reset, clearPrompt, select, clearSelection, toggleSheet, setSheet, setTime, useNow, tick,
     setRadius, setUnits, setTimeFormat, setTemperatureUnit, setTravelMode, refreshTravelTimes, previewRadius, previewSearchCenter, commitSearchArea, recenterSearchArea, notify, dismissNotice, openAbout, closeAbout,
   }
 }

@@ -66,7 +66,8 @@ describe('DetailCard', () => {
       await button.trigger('click')
       await flushPromises()
       expect(writeText).toHaveBeenLastCalledWith('R. Example 1, Lisboa')
-      expect(w.emitted('notify')?.[0]).toEqual([{ label: 'Copied', message: 'Address copied' }])
+      // Good news, so it goes away by itself rather than waiting to be closed.
+      expect(w.emitted('notify')?.[0]).toEqual([{ label: 'Copied', message: 'Address copied', tone: 'info' }])
     }
     expect(writeText).toHaveBeenCalledTimes(2)
   })

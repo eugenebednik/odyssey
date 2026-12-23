@@ -22,7 +22,11 @@ describe('Sign in with Google', () => {
     opened = null
     vi.stubGlobal('open', (url: string) => {
       opened = { url, closed: false }
-      return { close: () => { if (opened) opened.closed = true } } as unknown as Window
+      const record = opened
+      return {
+        close: () => { record.closed = true },
+        get closed() { return record.closed },
+      } as unknown as Window
     })
   })
 
@@ -45,6 +49,41 @@ describe('Sign in with Google', () => {
     expect(url.searchParams.get('state')).toMatch(/^[0-9a-f]{32}$/)
     expect(url.searchParams.get('nonce')).toMatch(/^[0-9a-f]{32}$/)
     expect(url.searchParams.get('state')).not.toBe(url.searchParams.get('nonce'))
+  })
+
+  // Closing Google's window sends nothing back. The button used to stay on "Waiting for Google…"
+  // until a reload.
+  it('is pressable again once the person is back and the Google window is gone', async () => {
+    vi.useFakeTimers()
+    try {
+      const w = mount(GoogleSignInButton, { props: { clientId: CLIENT_ID } })
+      await w.get('[data-test=sign-in-google]').trigger('click')
+      expect(w.get('[data-test=sign-in-google]').text()).toBe('Waiting for Google…')
+
+      opened!.closed = true
+      window.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(1500)
+
+      expect(w.get('[data-test=sign-in-google]').text()).toBe('Sign in with Google')
+      expect(w.get('[data-test=sign-in-google]').attributes('disabled')).toBeUndefined()
+      // Not an error: closing the window was the person's choice.
+      expect(w.emitted('failed')).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stays waiting while the Google window is still open behind this one', async () => {
+    vi.useFakeTimers()
+    try {
+      const w = mount(GoogleSignInButton, { props: { clientId: CLIENT_ID } })
+      await w.get('[data-test=sign-in-google]').trigger('click')
+      window.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(w.get('[data-test=sign-in-google]').text()).toBe('Waiting for Google…')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('accepts a token that answers this attempt', async () => {

@@ -14,6 +14,11 @@ const props = defineProps<{
   mobile?: boolean
   current?: { name: string; source: LocationSource } | null
   copyright?: string
+  /**
+   * True while the About panel is open on top of this dialog. Two dialogs each pulling Tab
+   * back into themselves left the key doing nothing at all; only the top one may hold focus.
+   */
+  covered?: boolean
 }>()
 const emit = defineEmits<{ 'update:modelValue': [value: string]; submit: [text: string]; 'use-device': []; cancel: []; about: [section: 'about' | 'privacy' | 'cookies' | 'legal'] }>()
 
@@ -41,6 +46,7 @@ const focusable = () =>
 
 /** Esc dismisses (change mode only); Tab cycles inside the dialog. */
 function onKeydown(event: KeyboardEvent) {
+  if (props.covered) return
   if (event.key === 'Escape' && changing.value) {
     event.preventDefault()
     event.stopPropagation()
@@ -84,7 +90,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown, true))
         <div class="ody-logo" :class="{ 'is-sm': mobile }" />
         <span style="font-weight: 500" :style="{ fontSize: mobile ? '16px' : '17px' }">Odyssey</span>
         <span v-if="changing" class="ody-mono" data-test="gate-tag" style="margin-left: auto; color: #9184d9">● Current location</span>
-        <span v-else class="ody-mono" data-test="gate-tag" style="margin-left: auto; color: #e4c78a">● {{ mobile ? 'No GPS' : 'Location unavailable' }}</span>
+        <span v-else class="ody-mono" data-test="gate-tag" style="margin-left: auto; color: #e4c78a; white-space: nowrap">● Location unavailable</span>
       </div>
 
       <h1 id="gate-title" class="ody-gate-title">
@@ -147,7 +153,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown, true))
           Cancel
         </button>
       </div>
-      <div v-if="!mobile" class="ody-mono" style="text-align: center; margin-top: 12px; letter-spacing: 0.06em; text-transform: none; font-size: 11px">
+      <div v-if="!mobile" class="ody-mono" style="text-align: center; margin-top: 12px; letter-spacing: 0.06em; text-transform: none; font-size: 11px; color: #9397ab">
         On a VPN? Device location may point elsewhere — set it manually.
       </div>
       <!-- Reachable before a location exists too: nobody should have to hand over their

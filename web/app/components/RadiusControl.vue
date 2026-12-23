@@ -75,7 +75,7 @@ function setUnit(unit: DistanceUnit) {
         v-if="open" ref="panel" class="ody-glass ody-pop ody-fx" role="dialog" aria-label="Search radius" data-test="radius-popover"
         :style="variant === 'tile'
           ? { right: 0, top: 'calc(100% + 8px)' }
-          : { left: '16px', right: '16px', top: '178px', width: 'auto' }"
+          : { left: '16px', right: '16px', top: 'calc(178px + env(safe-area-inset-top))', width: 'auto' }"
       >
         <div class="ody-hair" />
         <div style="display: flex; align-items: center; gap: 8px">

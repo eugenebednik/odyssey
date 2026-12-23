@@ -1,5 +1,5 @@
-import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { describe, expect, it, vi } from 'vitest'
 import GroupTripPanel from '~/components/GroupTripPanel.vue'
 import type { Trip } from '~/types/api'
 
@@ -25,27 +25,34 @@ const inTrip = (overrides: Partial<Trip> = {}) =>
 describe('ending a trip', () => {
   // It deletes the trip, everyone in it and every last position, and cannot be undone. One
   // stray tap used to do it.
-  it('asks twice before ending a trip for everyone', async () => {
+  // The second press is now a different button with its own words, next to a way back. "Tap
+  // again" in the same spot was easy to do by accident and gave no way to change one's mind.
+  it('asks before ending a trip for everyone, with a way back', async () => {
     const w = inTrip()
 
     await w.get('[data-test=trip-end]').trigger('click')
 
     expect(w.emitted('end')).toBeUndefined()
-    expect(w.get('[data-test=trip-end]').text()).toContain('Tap again')
     expect(w.get('[data-test=danger-note]').text()).toContain('cannot be undone')
+    expect(w.get('[data-test=trip-end-confirm]').text()).toBe('End it for everyone')
+
+    await w.get('[data-test=confirm-cancel]').trigger('click')
+    expect(w.find('[data-test=trip-end-confirm]').exists()).toBe(false)
+    expect(w.emitted('end')).toBeUndefined()
 
     await w.get('[data-test=trip-end]').trigger('click')
+    await w.get('[data-test=trip-end-confirm]').trigger('click')
     expect(w.emitted('end')).toHaveLength(1)
   })
 
-  it('asks twice before leaving, and shows only leaving to a guest', async () => {
+  it('asks before leaving, and shows only leaving to a guest', async () => {
     const w = inTrip({ youAreHost: false })
 
     expect(w.find('[data-test=trip-end]').exists()).toBe(false)
     await w.get('[data-test=trip-leave]').trigger('click')
     expect(w.emitted('leave')).toBeUndefined()
 
-    await w.get('[data-test=trip-leave]').trigger('click')
+    await w.get('[data-test=trip-leave-confirm]').trigger('click')
     expect(w.emitted('leave')).toHaveLength(1)
   })
 
@@ -144,11 +151,15 @@ describe('the plan the group agreed on', () => {
     expect(inTrip().find('[data-test=trip-plan]').exists()).toBe(false)
   })
 
-  it('can be taken back off', async () => {
+  // It is the whole group's plan: one press took it off everybody's map.
+  it('can be taken back off, after a confirm', async () => {
     const w = inTrip({ sharedPlan: shared })
 
     await w.get('[data-test=trip-plan-remove]').trigger('click')
+    expect(w.emitted('unshare-plan')).toBeUndefined()
+    expect(w.get('[data-test=unshare-confirm]').text()).toContain('Nobody in the trip')
 
+    await w.get('[data-test=trip-plan-remove-confirm]').trigger('click')
     expect(w.emitted('unshare-plan')).toHaveLength(1)
   })
 })
@@ -235,5 +246,38 @@ describe('signing in', () => {
 
     expect(w.find('[data-test=sign-in-apple]').exists()).toBe(false)
     expect(w.find('[data-test=no-providers]').exists()).toBe(true)
+  })
+})
+
+describe('an invite link, opened', () => {
+  const invited = () =>
+    mount(GroupTripPanel, { props: { ...base, joining: 'K7M2PQ4T' }, global: { stubs: { GoogleSignInButton: true } } })
+
+  it('asks for one thing, a name, and has a way to decline', async () => {
+    const w = invited()
+    expect(w.get('[data-test=join-submit]').attributes('disabled')).toBeDefined()
+    await w.get('[data-test=join-name]').setValue('Ana')
+    expect(w.get('[data-test=join-submit]').attributes('disabled')).toBeUndefined()
+
+    await w.get('[data-test=join-cancel]').trigger('click')
+    expect(w.emitted('cancel-join')).toHaveLength(1)
+    expect(w.emitted('join')).toBeUndefined()
+  })
+})
+
+describe('sending the invite', () => {
+  // Some browsers refuse the clipboard without asking; a button that did nothing left no way to
+  // invite anyone.
+  it('shows the link to copy by hand when the clipboard refuses', async () => {
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: vi.fn(async () => { throw new Error('denied') }) } })
+    try {
+      const w = inTrip()
+      expect(w.find('[data-test=trip-link-field]').exists()).toBe(false)
+      await w.get('[data-test=trip-copy]').trigger('click')
+      await flushPromises()
+      expect((w.get('[data-test=trip-link-field]').element as HTMLInputElement).value).toBe('https://odyssey.eugenebednik.com/t/K7M2PQ4T')
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

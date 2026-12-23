@@ -11,9 +11,11 @@ describe('LocationPill', () => {
     expect(w.text()).toContain('Change')
   })
 
-  it('tints a manually set location amber', () => {
-    const w = mount(LocationPill, { props: { label: 'Porto', source: 'manual' } })
+  it('tints a manually set location amber, with one pencil rather than two', () => {
+    const w = mount(LocationPill, { props: { label: 'Porto', source: 'manual', mobile: true } })
     expect(w.get('[data-test=name]').classes()).toContain('is-edited')
+    expect(w.text().match(/✎/g)).toHaveLength(1)
+    expect(w.attributes('aria-label')).toContain('edited')
   })
 
   it('no place name: shows the position itself, explicitly labelled, then the source tag', () => {

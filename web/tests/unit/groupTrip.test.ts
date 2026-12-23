@@ -157,6 +157,17 @@ describe('joining', () => {
     expect(h.api.joinTrip).toHaveBeenCalledWith('K7M2PQ4T', 'Roman')
   })
 
+  // "Not now" on the join form: the invite goes away and nobody becomes a member by it.
+  it('can decline an invite without joining', async () => {
+    const h = harness()
+    await h.trip.open('K7M2PQ4T')
+
+    h.trip.cancelJoining()
+
+    expect(h.trip.joining.value).toBeNull()
+    expect(h.api.joinTrip).not.toHaveBeenCalled()
+  })
+
   it('does not share anything just by joining', async () => {
     const h = harness()
 

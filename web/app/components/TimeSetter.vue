@@ -12,7 +12,8 @@ const emit = defineEmits<{ set: [value: LocalTime]; now: []; format: [format: Ti
 
 const open = ref(false)
 const root = ref<HTMLElement | null>(null)
-useDismiss(root, open, () => (open.value = false))
+const panel = ref<HTMLElement | null>(null)
+useDismiss([root, panel], open, () => (open.value = false))
 
 const date = computed(() => datePart(props.localTime))
 const time = computed(() => timePart(props.localTime))
@@ -60,9 +61,14 @@ function backToNow() {
       <span v-if="overridden" class="ody-clock-edited" data-test="source" aria-hidden="true">✎</span>
     </button>
 
+    <!-- On a phone it spans the screen, as the radius popover does. Anchored to the pill's right
+         edge it started off the left of a 360px screen, with the date field cut in half. -->
+    <Teleport defer to="#ody-overlays" :disabled="!mobile">
     <div
-      v-if="open" class="ody-glass ody-pop ody-fx" role="dialog" aria-label="Planning time" data-test="time-popover"
-      style="right: 0; top: calc(100% + 8px)"
+      v-if="open" ref="panel" class="ody-glass ody-pop ody-fx" role="dialog" aria-label="Planning time" data-test="time-popover"
+      :style="mobile
+        ? { left: '16px', right: '16px', top: 'calc(64px + env(safe-area-inset-top))', width: 'auto' }
+        : { right: 0, top: 'calc(100% + 8px)' }"
     >
       <div class="ody-hair" />
       <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px">
@@ -90,5 +96,6 @@ function backToNow() {
         <button type="button" class="btn btn-secondary" style="margin-left: auto; font-size: 12px; min-height: 32px" @click="open = false">Done</button>
       </div>
     </div>
+    </Teleport>
   </div>
 </template>

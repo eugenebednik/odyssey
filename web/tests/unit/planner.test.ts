@@ -105,6 +105,40 @@ describe('location gate → locating → idle', () => {
     expect(planner.notice.value?.label).toBe('Location unavailable')
   })
 
+  // A browser that has said no for this site answers at once with code 1. The fix is in the
+  // browser's settings, not in trying again, so that is what the message says.
+  it('tells a refusal apart from a device that just could not find itself', async () => {
+    const refused = setup()
+    vi.mocked(refused.deps.getPosition).mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 1 }))
+    await refused.planner.useDevice()
+    expect(refused.planner.notice.value?.label).toBe('Location not allowed')
+    expect(refused.planner.notice.value?.message).toContain('browser’s settings')
+
+    const lost = setup({ position: 'denied' })
+    await lost.planner.useDevice()
+    expect(lost.planner.notice.value?.message).toContain('Type where you are')
+  })
+
+  // The wait can be twelve seconds, behind the browser's own prompt. "Type a place instead"
+  // gives up on it, and a fix that turns up afterwards is not allowed to undo that.
+  it('can stop waiting for the device, and ignores a fix that arrives afterwards', async () => {
+    const { planner, deps } = setup()
+    const fix = deferred<{ lat: number, lng: number }>()
+    vi.mocked(deps.getPosition).mockReturnValueOnce(fix.promise)
+    const pending = planner.useDevice()
+    expect(planner.locating.value).toBe(true)
+
+    planner.stopLocating()
+    expect(planner.locating.value).toBe(false)
+    expect(planner.needsLoc.value).toBe(true) // back at the gate, typing
+
+    fix.resolve({ lat: LISBON.lat, lng: LISBON.lng })
+    await pending
+    await flush()
+    expect(planner.hasLoc.value).toBe(false)
+    expect(planner.locating.value).toBe(false)
+  })
+
   it('falls back to a coordinate label when reverse geocoding fails', async () => {
     const { planner, api } = setup()
     api.reverseLocation.mockRejectedValueOnce(new ApiError({ code: 'upstream_failed', status: 502, message: 'x' }))
@@ -237,6 +271,28 @@ describe('idle → thinking → results', () => {
     expect(planner.idle.value).toBe(true)
     expect(planner.hasSel.value).toBe(false)
     expect(planner.loc.value).toEqual(LISBON)
+    expect(planner.sheetHeight.value).toBe(SHEET_HEIGHTS.idle)
+  })
+
+  // The desktop "Clear" used to be "New request" under a smaller name and wiped the plan too.
+  it('clearPrompt clears the words and nothing else', async () => {
+    const { planner } = await located()
+    await planner.submitPrompt('museums')
+    planner.togglePick('v1')
+    planner.clearPrompt()
+    expect(planner.prompt.value).toBe('')
+    expect(planner.result.value).not.toBeNull()
+    expect(planner.pickedCount.value).toBe(1)
+  })
+
+  // A trip, an invite or somebody else's plan is taller than the idle sheet. The sheet can be
+  // pulled up while idle, and a new request puts it back.
+  it('the idle sheet can be expanded, and reset folds it back', async () => {
+    const { planner } = await located()
+    expect(planner.sheetHeight.value).toBe(SHEET_HEIGHTS.idle)
+    planner.setSheet('full')
+    expect(planner.sheetHeight.value).toBe(SHEET_HEIGHTS.full)
+    planner.reset()
     expect(planner.sheetHeight.value).toBe(SHEET_HEIGHTS.idle)
   })
 

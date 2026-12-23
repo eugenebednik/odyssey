@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useIsMobile } from '~/composables/useIsMobile'
 import { panelPadding } from '~/lib/mapCamera'
 import { usePlannerStore } from '~/stores/planner'
@@ -11,8 +11,43 @@ const isMobile = useIsMobile()
 // Group-trip pins ride on the same map as everything else.
 const trips = useTripStore()
 
+/**
+ * The desktop trip dock, folded or open. It shares the right-hand column with the venue card,
+ * so it folds while a card is open. Otherwise a trip remembers its own "Hide", and with no trip
+ * it starts folded for somebody who is not signed in: a first visit gets one place to start.
+ * `null` means nobody has chosen yet.
+ */
+const dockHiddenByHand = ref<boolean | null>(null)
+const dockQuiet = computed(() => !trips.account && !trips.trip && !trips.joining && !trips.left && !trips.notice && !trips.error)
+const dockCollapsed = computed(() => {
+  if (planner.hasSel) return true
+  if (trips.trip) return trips.panelHidden
+  return dockHiddenByHand.value ?? dockQuiet.value
+})
+// Something the dock has to say (an invite opened, a problem, a trip ending) opens it again.
+watch(() => [trips.joining, trips.error, trips.notice], (next) => {
+  if (next.some(Boolean)) {
+    dockHiddenByHand.value = false
+    trips.showPanel()
+  }
+})
+
+function expandDock(): void {
+  if (planner.hasSel) planner.clearSelection()
+  if (trips.trip) trips.showPanel()
+  dockHiddenByHand.value = false
+}
+
+function collapseDock(): void {
+  if (trips.trip) trips.hidePanel()
+  else dockHiddenByHand.value = true
+}
+
 const padding = computed(() =>
-  panelPadding({ mobile: isMobile.value, sheetHeight: planner.sheetHeight, hasDetail: planner.hasSel, hasLocation: planner.hasLoc }),
+  panelPadding({
+    mobile: isMobile.value, sheetHeight: planner.sheetHeight, hasDetail: planner.hasSel, hasLocation: planner.hasLoc,
+    hasDock: !isMobile.value && !dockCollapsed.value,
+  }),
 )
 
 // On small screens the radar has no handles and always sits on the user: the slider resizes it.
@@ -31,7 +66,7 @@ function closeAbout() {
 /** Cancel / Esc / scrim: nothing changed, and focus goes back to the pill that opened the dialog. */
 function cancelLocationDialog() {
   planner.cancelLocationDialog()
-  void nextTick(() => document.querySelector<HTMLElement>('.ody-pill[title="Change location"]')?.focus())
+  void nextTick(() => document.querySelector<HTMLElement>('[data-test=location-pill]')?.focus())
 }
 
 let clock: ReturnType<typeof setInterval> | undefined
@@ -44,6 +79,8 @@ onBeforeUnmount(() => clearInterval(clock))
 
 <template>
   <main class="ody-app" :class="{ 'is-mobile': isMobile }">
+    <!-- Every page gets a heading; the wordmark is drawn, not marked up as one. -->
+    <h1 class="ody-sr">Odyssey: what is open around you, planned into a day</h1>
     <MapCanvas
       :user="planner.loc" :center="planner.center" :venues="planner.venues" :radius="planner.radius" :radius-meters="planner.radiusMeters"
       :area-moved="planner.areaMoved" :plan-path="trips.isMember ? trips.routePath : planner.planPath"
@@ -58,31 +95,34 @@ onBeforeUnmount(() => clearInterval(clock))
     <LocationGate
       v-if="planner.needsLoc || (planner.locDialog && !planner.locating)" v-model="planner.locText" :busy="planner.locBusy" :mobile="isMobile"
       :current="planner.loc ? { name: planner.locNamed ? planner.loc.label : planner.placeName, source: planner.locSource } : null"
-      :copyright="planner.legal.copyright"
+      :copyright="planner.legal.copyright" :covered="!!planner.aboutSection"
       @submit="planner.submitLocation" @use-device="planner.useDevice()" @cancel="cancelLocationDialog"
       @about="planner.openAbout"
     />
 
+    <!-- The wait can be twelve seconds, and the browser may be showing its own permission
+         prompt, so there is always a way to stop waiting and type the place instead. -->
     <div
-      v-if="planner.locating" class="ody-glass ody-fx" role="status"
-      style="position: absolute; left: 50%; top: 50%; translate: -50% -50%; padding: 18px 26px; border-radius: 14px; display: flex; align-items: center; gap: 12px; font-size: 14px; color: #cfd3e5; white-space: nowrap; z-index: 5"
+      v-if="planner.locating" class="ody-glass ody-fx ody-locating" role="status" data-test="locating"
     >
-      <span class="ody-dot" /><span class="ody-dot" /><span class="ody-dot" />Acquiring GPS fix…
+      <span class="ody-locating-line"><span class="ody-dot" /><span class="ody-dot" /><span class="ody-dot" />Finding where you are…</span>
+      <button type="button" class="btn btn-ghost" data-test="type-instead" @click="planner.stopLocating()">Type a place instead</button>
     </div>
 
     <template v-if="planner.hasLoc && planner.loc">
       <MobileChrome v-if="isMobile" />
       <template v-else>
         <DesktopConsole />
-        <GroupTripDock />
+        <GroupTripDock :collapsed="dockCollapsed" @expand="expandDock" @collapse="collapseDock" />
+        <!-- Centred on the map between the console (430px) and the right-hand column (380px),
+             not on the window, which put it over the console's own controls below 1100px. -->
         <LocationPill
-          :label="planner.loc.label" :coords="planner.locNamed ? null : planner.loc" :source="planner.locSource" class="ody-fx"
-          style="position: absolute; left: 50%; top: 20px; translate: -50% 0; z-index: 3; max-width: min(420px, calc(100% - 40px))"
+          :label="planner.loc.label" :coords="planner.locNamed ? null : planner.loc" :source="planner.locSource" class="ody-fx ody-desk-pill"
           @change="planner.changeLocation()"
         />
         <DetailCard
-          v-if="planner.selected" :key="planner.selected.venue.id" :view="planner.selected" :mode="planner.travelMode"
-          @change-mode="planner.setTravelMode" @pick="planner.togglePick" @notify="planner.notify"
+          v-if="planner.selected" :key="planner.selected.venue.id" :view="planner.selected" :mode="planner.travelMode" class="ody-detail-under-dock"
+          @change-mode="planner.setTravelMode" @pick="planner.togglePick" @notify="planner.notify" @close="planner.clearSelection()"
         />
       </template>
     </template>
