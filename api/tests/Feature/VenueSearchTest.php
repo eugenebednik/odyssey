@@ -62,6 +62,45 @@ it('evaluates opening status against the requested local time, not the server cl
         ->and($status('2026-09-20T21:00')['Market Hall'])->toBe('Closed for today');
 });
 
+it('writes the summary in the requested time format, and keeps machine times as HH:mm', function () {
+    $twelve = search(['timeFormat' => '12h'])->assertOk()->json();
+    $default = search()->assertOk()->json();
+
+    expect($twelve['summary'])->toBe('4 places for museums nearby — 4 open at 2:20 PM.')
+        ->and($default['summary'])->toBe('4 places for museums nearby — 4 open at 14:20.')
+        ->and($twelve['venues'])->toBe($default['venues'])
+        ->and($twelve['venues'][0]['hours']['statusText'])->toMatch('/\d\d:00$/');
+
+    search(['timeFormat' => 'swatch'])->assertStatus(422)->assertJsonStructure(['error' => ['details' => ['timeFormat']]]);
+});
+
+it('writes the times in a blurb in the requested format', function () {
+    swapProvider(LlmProvider::class, new class implements LlmProvider
+    {
+        public function name(): string
+        {
+            return 'scripted';
+        }
+
+        public function plan(string $query, LocalDateTime $at, ?string $locationLabel): SearchPlan
+        {
+            return new SearchPlan('museums', 'Museums · today', ['museum']);
+        }
+
+        public function curate(string $query, SearchPlan $plan, LocalDateTime $at, ?string $locationLabel, array $candidates, int $limit): Curation
+        {
+            return Curation::fromUntrusted(['summary' => 'One museum stays open until 20:00.', 'picks' => [
+                ['id' => $candidates[0]['id'], 'kind' => 'k', 'blurb' => 'Open until 18:00, so there is time.'],
+            ]], array_column($candidates, 'id'), $limit);
+        }
+    });
+
+    $response = search(['timeFormat' => '12h'])->assertOk();
+
+    expect($response->json('summary'))->toBe('One museum stays open until 8:00 PM.')
+        ->and($response->json('venues.0.blurb'))->toBe('Open until 6:00 PM, so there is time.');
+});
+
 it('still lists relevant closed venues, but after the open ones', function () {
     $statuses = collect(search(['query' => 'dinner', 'localTime' => '2026-09-20T14:20'])->json('venues'))->pluck('hours.status');
 

@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Contracts\DayPlanner;
 use App\Contracts\RoutePlanner;
+use App\Domain\ClockFormat;
 use App\Domain\Coordinates;
 use App\Domain\DayAdvice;
 use App\Domain\LocalDateTime;
@@ -25,6 +26,9 @@ class DayPlanService
 {
     // The model's order is kept when it is within this many minutes of the optimum.
     private const ORDER_TOLERANCE_MINUTES = 5;
+
+    // Shorter waits than this are not worth a warning.
+    private const LONG_WAIT_MINUTES = 20;
 
     private const DEFAULT_DWELL = [
         '/museum|gallery|exhib|zoo|aquarium|castle|palace/i' => 90,
@@ -163,7 +167,8 @@ class DayPlanService
      */
     private function present(array $stops, array $order, DayAdvice $advice, array $matrix, ?array $route, LocalDateTime $at, string $mode, string $timeFormat, array $providers): array
     {
-        $clock = $at->minuteOfDay();
+        $start = $at->minuteOfDay();
+        $clock = $start;
         $previous = 0;
         $travelTotal = 0;
         $distanceTotal = 0;
@@ -173,10 +178,17 @@ class DayPlanService
         foreach ($order as $position => $index) {
             $stop = $stops[$index];
             $leg = $route['legs'][$position] ?? $matrix[$previous][$index + 1];
-            $dwell = $advice->dwell[$stop['id']];
+            $visit = RouteOptimizer::visit($stop['windows'], $clock + $leg['minutes'], $advice->dwell[$stop['id']]);
 
-            $arrive = $clock + $leg['minutes'];
-            [$wait, $penalty] = RouteOptimizer::doorCost($stop['windows'], $arrive, $dwell);
+            // Nobody should stand outside the first door: set off that much later instead.
+            if ($position === 0) {
+                $start += $visit['wait'];
+                $clock += $visit['wait'];
+                $visit['wait'] = 0;
+            }
+
+            $arrive = $clock + $leg['minutes'] + $visit['wait'];
+            $depart = $arrive + $visit['stay'];
 
             $timeline[] = [
                 'id' => $stop['id'],
@@ -189,18 +201,18 @@ class DayPlanService
                 'location' => $stop['location']->toArray(),
                 'travelMinutes' => $leg['minutes'],
                 'distanceMeters' => $leg['distanceMeters'],
-                'arrive' => self::clock($arrive + $wait),
-                'depart' => self::clock($arrive + $wait + $dwell),
-                'waitMinutes' => $wait,
-                'dwellMinutes' => $dwell,
-                'note' => $advice->notes[$stop['id']] ?? '',
-                'warning' => $penalty > 0 ? 'Likely closed when you get there.' : ($wait >= 20 ? 'Opens at '.DayPlanPdf::clock(self::clock($arrive + $wait), $timeFormat).' — you will wait about '.$wait.' min.' : null),
+                'arrive' => self::clock($arrive),
+                'depart' => self::clock($depart),
+                'waitMinutes' => $visit['wait'],
+                'dwellMinutes' => $visit['stay'],
+                'note' => ClockFormat::sentence($advice->notes[$stop['id']] ?? '', $timeFormat),
+                'warning' => self::warning($visit, $arrive, $timeFormat),
             ];
 
-            $clock = $arrive + $wait + $dwell;
+            $clock = $depart;
             $travelTotal += $leg['minutes'];
             $distanceTotal += $leg['distanceMeters'];
-            $waitTotal += $wait;
+            $waitTotal += $visit['wait'];
             $previous = $index + 1;
         }
 
@@ -210,13 +222,13 @@ class DayPlanService
         $end = $clock + $home['minutes'];
 
         return [
-            'headline' => $advice->headline !== '' ? $advice->headline : 'A loop through your picks, ordered to keep the road time short.',
+            'headline' => $advice->headline !== '' ? ClockFormat::sentence($advice->headline, $timeFormat) : 'A loop through your picks, ordered to keep the road time short.',
             'mode' => $mode,
             'date' => $at->date(),
-            'startTime' => $at->time(),
+            'startTime' => self::clock($start),
             'endTime' => self::clock($end),
             'endsNextDay' => $end >= 1440,
-            'totalMinutes' => $end - $at->minuteOfDay(),
+            'totalMinutes' => $end - $start,
             'travelMinutes' => $travelTotal,
             'visitMinutes' => array_sum(array_column($timeline, 'dwellMinutes')),
             'waitMinutes' => $waitTotal,
@@ -226,6 +238,30 @@ class DayPlanService
             'encodedPolyline' => $route['encodedPolyline'] ?? null,
             'meta' => ['providers' => $providers],
         ];
+    }
+
+    /**
+     * What to know before relying on a stop, in the visitor's time format.
+     *
+     * @param  array{wait: int, stay: int, closed: bool, closesAt: int|null}  $visit
+     */
+    private static function warning(array $visit, int $arrive, string $timeFormat): ?string
+    {
+        if ($visit['closed']) {
+            return 'Likely closed when you get there.';
+        }
+
+        $sentences = [];
+        if ($visit['wait'] >= self::LONG_WAIT_MINUTES) {
+            $sentences[] = 'Opens at '.ClockFormat::time(self::clock($arrive), $timeFormat).' — you will wait about '.$visit['wait'].' min.';
+        }
+        if ($visit['closesAt'] !== null) {
+            // Midnight is 24:00 here, as in the opening hours the visitor sees beside the plan.
+            $closes = $visit['closesAt'] === 1440 ? '24:00' : self::clock($visit['closesAt']);
+            $sentences[] = 'Closes at '.ClockFormat::time($closes, $timeFormat).', so this visit is cut to '.$visit['stay'].' min.';
+        }
+
+        return $sentences === [] ? null : implode(' ', $sentences);
     }
 
     /** @param array<string, mixed> $stop */

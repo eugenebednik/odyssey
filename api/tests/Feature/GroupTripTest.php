@@ -500,6 +500,30 @@ describe('a member\'s own way there', function () {
             ->assertJsonPath('stop.name', 'Old Port');
     });
 
+    // The plan as POST /v1/plans answers for an evening out: the times go past midnight.
+    it('follows an evening that goes on past midnight', function (string $localTime, string $stop) {
+        $bar = fn (string $id, float $lat, string $open, string $close) => ['id' => $id, 'name' => $id, 'kind' => 'Pub', 'lat' => $lat, 'lng' => -9.13,
+            'hours' => ['status' => 'open', 'alwaysOpen' => false, 'today' => [['open' => $open, 'close' => $close]]]];
+        $plan = test()->postJson('/v1/plans', [
+            'origin' => ['lat' => 38.7118, 'lng' => -9.13], 'localTime' => '2026-10-08T23:00', 'mode' => 'walk',
+            'stops' => [$bar('First bar', 38.712, '18:00', '02:00'), $bar('Second bar', 38.713, '18:00', '02:00'), $bar('Last bar', 38.714, '18:00', '02:00')],
+        ], bearer())->assertOk()->json();
+        expect(array_column($plan['stops'], 'depart'))->toBe(['23:41', '00:23', '01:05']);
+
+        [$host, $trip, $hostPass] = hostedTrip();
+        $stops = array_map(fn (array $s) => [...$s['location'], 'name' => $s['name'], 'arrive' => $s['arrive'], 'depart' => $s['depart']], $plan['stops']);
+        test()->putJson("/v1/trips/{$trip['code']}/plan", ['title' => 'Bars', 'plan' => ['stops' => $stops]], pass($host, $hostPass))->assertOk();
+
+        routeAt(pass($host, $hostPass), $trip['code'], $localTime)->assertOk()->assertJsonPath('stop.name', $stop);
+    })->with([
+        'that afternoon' => ['2026-10-08T16:00', 'First bar'],
+        'in the first' => ['2026-10-08T23:10', 'First bar'],
+        'in the second, before midnight' => ['2026-10-08T23:50', 'Second bar'],
+        'in the second, after midnight' => ['2026-10-09T00:20', 'Second bar'],
+        'in the last' => ['2026-10-09T00:40', 'Last bar'],
+        'just after it all ended' => ['2026-10-09T01:30', 'Last bar'],
+    ]);
+
     it('goes where you ask when you tap a different stop', function () {
         [$host, $trip, $hostPass] = hostedTrip();
         test()->putJson("/v1/trips/{$trip['code']}/plan", timetabledPlan(), pass($host, $hostPass))->assertOk();

@@ -5,16 +5,23 @@ namespace App\Domain;
 /**
  * Finds the best round trip: start → every stop once → back to start.
  *
- * "Best" is the least time on the road plus waiting at doors, where arriving
- * somewhere that will be closed costs far more than any detour. Because the trip
- * home is part of the cost, good answers come out as loops rather than
- * out-and-back zig-zags. Stops are few (≤ 8), so an exact depth-first search with
- * pruning is fast and beats any heuristic.
+ * "Best" is the least time on the road plus waiting at doors plus visiting time
+ * lost because a place closes, where arriving somewhere that will be closed costs
+ * far more than any detour. Because the trip home is part of the cost, good answers
+ * come out as loops rather than out-and-back zig-zags. Stops are few (≤ 8), so an
+ * exact depth-first search with pruning is fast and beats any heuristic.
  */
 final class RouteOptimizer
 {
     /** Minutes of "cost" for a stop that cannot be visited while it is open. */
     public const CLOSED_PENALTY = 10_000;
+
+    /**
+     * Minutes of "cost" for cutting a visit at all, on top of the minutes lost. An order
+     * this little longer is better than one that ends a visit early. It is twice the margin
+     * DayPlanService allows the model's order, so that margin cannot bring a cut back.
+     */
+    public const CUT_PENALTY = 10;
 
     /**
      * @param  list<list<int>>  $minutes  travel-time matrix; index 0 is the start/end, 1..n are the stops
@@ -44,15 +51,15 @@ final class RouteOptimizer
 
             foreach ($left as $key => $stop) {
                 $travel = $minutes[$at][$stop + 1];
-                [$wait, $penalty] = self::doorCost($windows[$stop], $clock + $travel, $dwell[$stop]);
+                $visit = self::visit($windows[$stop], $clock + $travel, $dwell[$stop]);
 
                 $remaining = $left;
                 unset($remaining[$key]);
 
                 $search(
                     $stop + 1,
-                    $clock + $travel + $wait + $dwell[$stop],
-                    $cost + $travel + $wait + $penalty,
+                    $clock + $travel + $visit['wait'] + $visit['stay'],
+                    $cost + $travel + self::visitCost($visit, $dwell[$stop]),
                     [...$order, $stop],
                     $remaining,
                 );
@@ -73,9 +80,9 @@ final class RouteOptimizer
 
         foreach ($order as $stop) {
             $travel = $minutes[$at][$stop + 1];
-            [$wait, $penalty] = self::doorCost($windows[$stop], $clock + $travel, $dwell[$stop]);
-            $clock += $travel + $wait + $dwell[$stop];
-            $cost += $travel + $wait + $penalty;
+            $visit = self::visit($windows[$stop], $clock + $travel, $dwell[$stop]);
+            $clock += $travel + $visit['wait'] + $visit['stay'];
+            $cost += $travel + self::visitCost($visit, $dwell[$stop]);
             $at = $stop + 1;
         }
 
@@ -83,27 +90,36 @@ final class RouteOptimizer
     }
 
     /**
-     * What happens when you show up at $arrival wanting to stay $dwell minutes.
+     * What happens when you show up at $arrival wanting to stay $dwell minutes: wait for
+     * the door if it is still shut, and leave when the place closes. "closesAt" is the
+     * closing minute that cut the stay short, null when nothing did.
      *
      * @param  list<array{int, int}>|null  $windows
-     * @return array{int, int} [minutes waiting for the door to open, penalty]
+     * @return array{wait: int, stay: int, closed: bool, closesAt: int|null}
      */
-    public static function doorCost(?array $windows, int $arrival, int $dwell): array
+    public static function visit(?array $windows, int $arrival, int $dwell): array
     {
-        if ($windows === null) {
-            return [0, 0];
-        }
-
-        $bestWait = null;
-        foreach ($windows as [$open, $close]) {
+        $best = null;
+        foreach ($windows ?? [] as [$open, $close]) {
             $enter = max($arrival, $open);
+            $wait = $enter - $arrival;
+            $stay = min($dwell, $close - $enter);
+
             // Must get at least half the intended visit in before closing.
-            if ($enter + intdiv($dwell, 2) <= $close) {
-                $wait = $enter - $arrival;
-                $bestWait = $bestWait === null ? $wait : min($bestWait, $wait);
+            if ($stay * 2 >= $dwell && ($best === null || $wait < $best['wait'])) {
+                $best = ['wait' => $wait, 'stay' => $stay, 'closed' => false, 'closesAt' => $stay < $dwell ? $close : null];
             }
         }
 
-        return $bestWait === null ? [0, self::CLOSED_PENALTY] : [$bestWait, 0];
+        // No hours at all means unknown or always open; hours that never fit mean closed.
+        return $best ?? ['wait' => 0, 'stay' => $dwell, 'closed' => $windows !== null, 'closesAt' => null];
+    }
+
+    /** @param array{wait: int, stay: int, closed: bool, closesAt: int|null} $visit */
+    private static function visitCost(array $visit, int $dwell): int
+    {
+        return $visit['wait']
+            + ($visit['closed'] ? self::CLOSED_PENALTY : 0)
+            + ($visit['closesAt'] !== null ? self::CUT_PENALTY + $dwell - $visit['stay'] : 0);
     }
 }

@@ -60,6 +60,14 @@ it('treats GPS jitter, case and whitespace as the same request', function () {
     expect($places->calls)->toBe(1);
 });
 
+it('answers both time formats from one cached search', function () {
+    $places = countingPlaces();
+
+    expect(search(['timeFormat' => '12h'])->json('summary'))->toEndWith('2:20 PM.')
+        ->and(search(['timeFormat' => '24h'])->json('summary'))->toEndWith('14:20.')
+        ->and($places->calls)->toBe(1);
+});
+
 it('recomputes opening status and distance on a cache hit', function () {
     $places = countingPlaces();
 

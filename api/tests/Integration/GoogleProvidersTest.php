@@ -239,6 +239,14 @@ describe('GoogleWeather', function () {
         'timeout' => [fn () => throw new ConnectionException('timed out')],
     ]);
 
+    // Google may still call India "Asia/Calcutta". Without a zone the clients judge opening hours
+    // there by the clock of whoever is looking.
+    it('knows a time zone by its older name too', function (string $zone) use ($weather, $here) {
+        Http::fake(['*' => Http::response(['temperature' => ['degrees' => 20], 'timeZone' => ['id' => $zone]])]);
+
+        expect($weather()->conditions($here)['timeZone'])->toBe($zone);
+    })->with(['Asia/Calcutta', 'Europe/Kiev', 'America/Buenos_Aires']);
+
     it('ignores a bogus timezone id', function () use ($weather, $here) {
         Http::fake(['*' => Http::response(['temperature' => ['degrees' => 20], 'timeZone' => ['id' => 'Mars/Olympus']])]);
 

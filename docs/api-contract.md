@@ -123,7 +123,8 @@ Request:
   "localTime": "2026-09-20T14:20",
   "radius": { "value": 2, "unit": "km" },
   "query": "Show me museums",
-  "limit": 8
+  "limit": 8,
+  "timeFormat": "24h"
 }
 ```
 - `location` is the **centre of the search area** (the radar on the map). It starts at the
@@ -134,6 +135,9 @@ Request:
 - `location.label` optional (≤120 chars). `query` 1–200 chars.
 - `radius.unit` is `km` or `mi`; the radius must be between 100 m and 100 mi (161 km).
 - `limit` optional, 1–20, default 8.
+- `timeFormat` *(optional)* `"24h"` (default) or `"12h"`, as in `POST /v1/plans`: only affects clock
+  times written into sentences (`summary`, `blurb`), e.g. "3 open at 2:20 PM." Everything under
+  `hours`, `statusText` included, stays `HH:mm`; clients format it.
 
 Response `200`:
 ```json
@@ -232,12 +236,14 @@ Request:
                "hours": { "status": "open", "alwaysOpen": false, "today": [ { "open": "10:00", "close": "18:00" } ] } } ]
 }
 ```
-- `origin` = the traveller's real position (start **and** end). `localTime` = when they set off.
+- `origin` = the traveller's real position (start **and** end). `localTime` = the earliest they can
+  set off; the plan may suggest leaving later (see `startTime` below).
 - `stops`: 2–8, unique ids. Pass each venue's `hours` object straight from the search response,
   and its `address` (≤240 chars), `knownFor` (≤160 chars) and `tryThis` (as received, ≤3) — all
   optional — so the plan and the PDF can show where to go, why, and what to try. Stops echo them back.
 - `timeFormat` *(optional)* `"24h"` (default) or `"12h"`: only affects clock times written into
-  sentences (`warning`). `arrive`, `depart`, `startTime`… are always `HH:mm`; clients format them.
+  sentences (`warning`, `note`, `headline`). `arrive`, `depart`, `startTime`… are always `HH:mm`;
+  clients format them.
 
 Response `200`:
 ```json
@@ -256,7 +262,37 @@ Response `200`:
 ```
 - `stops` are in visiting order; `travelMinutes`/`distanceMeters` describe the leg **to** that stop.
   Each stop echoes the `address` it was given (nullable).
-- `warning` (nullable): "Likely closed when you get there." or a long wait for opening — show it in amber.
+- `startTime` is **the time to leave**, and clients show it as that. It can be later than the
+  `localTime` asked for, never earlier: when the first stop would mean waiting at its door, the plan
+  leaves later by exactly that wait instead. The first stop's `waitMinutes` is therefore always 0,
+  and `totalMinutes` and `waitMinutes` do not count the time before leaving. Asked for 06:50, with a
+  24-minute walk to a museum that opens at 09:00, `startTime` is `08:36` and the first `arrive` is
+  `09:00`. To tell whether a plan is out of date, compare the times you asked for, not `startTime`.
+- `arrive` is **when the visit starts**, not when you reach the door: a wait is already in it.
+  **Never add `waitMinutes` to `arrive`.** For every stop, `arrive` = the previous `depart` (or
+  `startTime`) + `travelMinutes` + `waitMinutes`, and `depart` = `arrive` + `dwellMinutes`. When
+  `waitMinutes` is above 0, `arrive` is also the time the place opens. A stop with a wait, after one
+  that ended at 17:50 (17:50 + 15 min on foot = at the door at 18:05, + 55 min waiting = 19:00):
+  ```json
+  { "name": "Old Town Grill", "travelMinutes": 15, "waitMinutes": 55, "arrive": "19:00",
+    "dwellMinutes": 75, "depart": "20:15", "warning": "Opens at 19:00 — you will wait about 55 min." }
+  ```
+- **A visit ends when the place closes.** When at least half of the intended stay fits before closing
+  time, the stay is cut to what fits: `dwellMinutes`, `depart` and every later time already follow
+  from the shorter stay, and `warning` says so. When less than half fits, the place counts as closed
+  for this plan: `warning` is "Likely closed when you get there." and the stay is not cut. Hours that
+  are unknown, `alwaysOpen` or `00:00`–`24:00` never cut a visit.
+  ```json
+  { "name": "City Museum of Art", "arrive": "16:58", "dwellMinutes": 62, "depart": "18:00",
+    "warning": "Closes at 18:00, so this visit is cut to 62 min." }
+  ```
+- `warning` (nullable) — show it in amber, as sent. One of "Likely closed when you get there.",
+  "Opens at 19:00 — you will wait about 55 min." (waits of 20 minutes or more) and "Closes at 18:00,
+  so this visit is cut to 62 min." A place that opens late and closes early can need the last two
+  together; they then come as one string, in that order.
+- The order is the one with the least time on the road and at closed doors. A visiting minute lost
+  to closing time counts like a minute on the road, plus 10 for the cut itself, so an order that cuts
+  nothing wins when it is about as short.
 - `encodedPolyline` (nullable) is the road geometry of the whole loop in Google's encoded
   polyline format (precision 5). When null, draw straight segments origin → stops → origin.
 - `orderedBy`: `llm` when the model's order was kept, `optimizer` when it was corrected.
@@ -389,8 +425,8 @@ Request: `{ "origin": { "lat": 45.51, "lng": -73.56 }, "mode": "walk" | "drive",
 "localTime": "2026-10-08T14:20", "stopIndex": 2 }`
 
 `localTime` is the member's own clock, as everywhere else. Without `stopIndex` the server picks
-the stop the group is due at now or next, from the plan's own timetable — the rule lives here so
-three clients cannot each decide it differently. With `stopIndex` it routes to that stop instead,
+the stop the group is due at now or next, from the plan's own timetable, also when that runs past
+midnight — the rule lives here so three clients cannot each decide it differently. With `stopIndex` it routes to that stop instead,
 which is what tapping a different stop in the itinerary does.
 
 Response `200`:

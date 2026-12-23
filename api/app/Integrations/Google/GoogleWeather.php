@@ -4,6 +4,7 @@ namespace App\Integrations\Google;
 
 use App\Contracts\ContextProvider;
 use App\Domain\Coordinates;
+use DateTimeZone;
 use Illuminate\Http\Client\Factory as Http;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -57,10 +58,14 @@ class GoogleWeather implements ContextProvider
         $degrees = $response->json('temperature.degrees');
         $zone = $response->json('timeZone.id');
 
+        // Older names ("Asia/Calcutta") are good zones too, but PHP lists them only when asked to. A
+        // place without a zone is judged by the clock of whoever is looking.
+        $zones = timezone_identifiers_list(DateTimeZone::ALL_WITH_BC);
+
         return [
             'temperatureC' => is_numeric($degrees) ? round((float) $degrees, 1) : null,
             'condition' => $response->json('weatherCondition.description.text'),
-            'timeZone' => is_string($zone) && in_array($zone, timezone_identifiers_list(), true) ? $zone : null,
+            'timeZone' => is_string($zone) && in_array($zone, $zones, true) ? $zone : null,
         ];
     }
 }

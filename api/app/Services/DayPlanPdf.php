@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Domain\ClockFormat;
 use App\Domain\LegalContent;
 use Dompdf\Dompdf;
 use Dompdf\Options;
@@ -72,13 +73,7 @@ class DayPlanPdf
     /** "14:05" stays as is in 24-hour format, or becomes "2:05 PM". */
     public static function clock(string $time, string $format): string
     {
-        if ($format !== '12h') {
-            return $time;
-        }
-
-        $hour = (int) substr($time, 0, 2) % 24;
-
-        return sprintf('%d:%s %s', $hour % 12 === 0 ? 12 : $hour % 12, substr($time, 3, 2), $hour < 12 ? 'AM' : 'PM');
+        return ClockFormat::time($time, $format);
     }
 
     public static function duration(int $minutes): string

@@ -20,6 +20,9 @@ use Carbon\CarbonImmutable;
  */
 class TripRouteService
 {
+    /** Minutes in one. */
+    private const DAY = 1440;
+
     public function __construct(private readonly RoutePlanner $routes) {}
 
     /**
@@ -61,26 +64,46 @@ class TripRouteService
      * Past the last departure everyone is still sent to the final stop: the group has not
      * evaporated, and "you have missed everything" helps nobody find them.
      *
+     * The timetable is clock times only, so one that goes past midnight starts again at 00:00
+     * halfway. Read as minutes that keep climbing, 00:23 comes after 23:41 and not before it.
+     *
      * @param  list<array<string, mixed>>  $stops
      */
     private static function nextByClock(array $stops, CarbonImmutable $localTime): int
     {
-        $now = $localTime->format('H:i');
-
-        foreach ($stops as $index => $stop) {
-            $depart = is_string($stop['depart'] ?? null) ? $stop['depart'] : null;
-
-            // No timetable at all: the start is the only answer anyone can give.
-            if ($depart === null) {
-                return $index;
+        $departs = [];
+        $previous = 0;
+        foreach ($stops as $stop) {
+            $depart = self::minuteOf($stop['depart'] ?? null);
+            while ($depart !== null && $depart < $previous) {
+                $depart += self::DAY;
             }
+            $departs[] = $depart;
+            $previous = $depart ?? $previous;
+        }
 
-            if ($now < $depart) {
+        $now = $localTime->hour * 60 + $localTime->minute;
+        $start = self::minuteOf($stops[0]['arrive'] ?? null) ?? $departs[0] ?? 0;
+
+        // Half past midnight is the end of last night rather than the wait for tonight, as long
+        // as that end is the nearer of the two.
+        if ($previous >= self::DAY && $now + self::DAY - $previous < $start - $now) {
+            $now += self::DAY;
+        }
+
+        foreach ($departs as $index => $depart) {
+            // No timetable at all: the start is the only answer anyone can give.
+            if ($depart === null || $now < $depart) {
                 return $index;
             }
         }
 
         return max(0, count($stops) - 1);
+    }
+
+    private static function minuteOf(mixed $clock): ?int
+    {
+        return is_string($clock) ? (int) substr($clock, 0, 2) * 60 + (int) substr($clock, 3, 2) : null;
     }
 
     /** @return list<array<string, mixed>> */

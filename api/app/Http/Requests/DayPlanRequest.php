@@ -16,7 +16,7 @@ class DayPlanRequest extends ApiRequest
             'origin.label' => ['sometimes', 'nullable', 'string', 'max:120'],
             'localTime' => self::localTimeRules(),
             'mode' => ['required', 'string', 'in:walk,drive'],
-            // Only affects times written into sentences (warnings); arrive/depart stay HH:mm.
+            // Only affects times written into sentences (warnings, notes); arrive/depart stay HH:mm.
             'timeFormat' => ['sometimes', 'string', 'in:12h,24h'],
             'stops' => ['required', 'array', 'min:2', 'max:8'],
             'stops.*.id' => ['required', 'string', 'max:300', 'distinct'],
@@ -44,6 +44,12 @@ class DayPlanRequest extends ApiRequest
         return array_map(function (array $stop): array {
             $hours = $stop['hours'] ?? [];
             $unknown = ($hours['alwaysOpen'] ?? false) || ($hours['status'] ?? 'unknown') === 'unknown' || ! isset($hours['today']);
+            $windows = $unknown ? null : array_map(function (array $window): array {
+                $open = self::minutes($window['open']);
+                $close = self::minutes($window['close']);
+
+                return [$open, $close <= $open ? $close + 1440 : $close]; // closes after midnight
+            }, array_values($hours['today']));
 
             return [
                 'id' => (string) $stop['id'],
@@ -56,12 +62,9 @@ class DayPlanRequest extends ApiRequest
                 'knownFor' => isset($stop['knownFor']) && trim((string) $stop['knownFor']) !== '' ? trim((string) $stop['knownFor']) : null,
                 'address' => isset($stop['address']) && trim((string) $stop['address']) !== '' ? trim((string) $stop['address']) : null,
                 'location' => new Coordinates((float) $stop['lat'], (float) $stop['lng']),
-                'windows' => $unknown ? null : array_map(function (array $window): array {
-                    $open = self::minutes($window['open']);
-                    $close = self::minutes($window['close']);
-
-                    return [$open, $close <= $open ? $close + 1440 : $close]; // closes after midnight
-                }, array_values($hours['today'])),
+                // Open all day, as a place that never shuts from Monday to Friday is on a Tuesday:
+                // it does not close at midnight, so there is no closing time to plan around.
+                'windows' => $windows === [[0, 1440]] ? null : $windows,
             ];
         }, array_values((array) $this->input('stops')));
     }

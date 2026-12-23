@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Contracts\LlmProvider;
 use App\Contracts\PlacesProvider;
+use App\Domain\ClockFormat;
 use App\Domain\Coordinates;
 use App\Domain\Curation;
 use App\Domain\Grounding;
@@ -23,7 +24,9 @@ use Throwable;
  *
  * The expensive part (LLM + Places) is cached per normalised request. Distances
  * and opening status are always computed fresh for the caller's exact position
- * and time, so cached results never show stale "open now" information.
+ * and time, so cached results never show stale "open now" information. Sentences are
+ * cached with 24-hour times and put in the caller's time format on the way out, so
+ * both formats share one answer.
  */
 class VenueSearchService
 {
@@ -39,9 +42,10 @@ class VenueSearchService
     /**
      * @param  Coordinates  $center  middle of the search area (the "radar")
      * @param  Coordinates  $traveller  where the person is; distances and walking times start here
+     * @param  '12h'|'24h'  $timeFormat  for the times inside sentences
      * @return array<string, mixed> the contract's response body
      */
-    public function search(Coordinates $center, Coordinates $traveller, ?string $label, LocalDateTime $at, Radius $radius, string $query, int $limit): array
+    public function search(Coordinates $center, Coordinates $traveller, ?string $label, LocalDateTime $at, Radius $radius, string $query, int $limit, string $timeFormat = '24h'): array
     {
         $radiusMeters = $radius->meters();
         $bucket = max(1, (int) $this->settings['time_bucket_minutes']);
@@ -58,7 +62,7 @@ class VenueSearchService
             // A degraded answer (LLM fell back) should not be pinned for 15 minutes.
             fn (array $value) => ! $value['degraded']);
 
-        return $this->present($result, $traveller, $at, $radiusMeters);
+        return $this->present($result, $traveller, $at, $radiusMeters, $timeFormat);
     }
 
     /** @return array<string, mixed> cacheable, time-independent pipeline output */
@@ -211,7 +215,7 @@ class VenueSearchService
      * @param  array<string, mixed>  $result
      * @return array<string, mixed>
      */
-    private function present(array $result, Coordinates $origin, LocalDateTime $at, int $radiusMeters): array
+    private function present(array $result, Coordinates $origin, LocalDateTime $at, int $radiusMeters, string $timeFormat): array
     {
         $venues = [];
         foreach ($result['picks'] as $pick) {
@@ -222,7 +226,7 @@ class VenueSearchService
                 'id' => $place->id,
                 'name' => $place->name,
                 'kind' => $pick['kind'],
-                'blurb' => $pick['blurb'],
+                'blurb' => ClockFormat::sentence($pick['blurb'], $timeFormat),
                 'knownFor' => $pick['knownFor'] ?? null,
                 'tryThis' => $pick['tryThis'] ?? [],
                 'location' => $place->location->toArray(),
@@ -248,7 +252,7 @@ class VenueSearchService
 
         return [
             'intent' => ['key' => $plan['intentKey'], 'label' => $plan['intentLabel']],
-            'summary' => $result['summary'],
+            'summary' => ClockFormat::sentence($result['summary'], $timeFormat),
             'venues' => $ordered,
             'meta' => [
                 'radiusMeters' => $radiusMeters,
