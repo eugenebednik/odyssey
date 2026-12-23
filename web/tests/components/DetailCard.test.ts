@@ -13,7 +13,7 @@ describe('DetailCard', () => {
     expect(w.text()).toContain('today 10:00–18:00')
     expect(w.text()).toContain('Free entry after 16:00 today.')
     expect(w.text()).toContain('450 m')
-    expect(w.get('[data-test=rating]').text()).toBe('★ 4.6 · 1,832 · €€')
+    expect(w.get('[data-test=rating]').text()).toBe('★ 4.6 · 1,832 reviews · Moderate prices')
     expect(w.get('[data-test=rating]').classes()).toContain('ody-mono')
   })
 

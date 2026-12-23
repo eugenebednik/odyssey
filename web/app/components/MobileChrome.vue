@@ -89,7 +89,7 @@ const QUICK: { label: string; prompt: string }[] = [
 <template>
   <div class="ody-mobile-top" style="position: absolute; top: calc(12px + env(safe-area-inset-top)); left: 0; right: 0; padding: 0 16px; display: flex; flex-direction: column; gap: 10px; align-items: stretch; z-index: 3">
     <div style="display: flex; justify-content: center; gap: 8px; min-width: 0">
-      <LocationPill v-if="planner.loc" :label="planner.loc.label" :coords="planner.locNamed ? null : planner.loc" :source="planner.locSource" mobile style="min-width: 0" @change="planner.changeLocation()" />
+      <LocationPill v-if="planner.loc" :label="planner.naming ? planner.placeName : planner.loc.label" :coords="planner.locNamed || planner.naming ? null : planner.loc" :source="planner.locSource" mobile style="min-width: 0" @change="planner.changeLocation()" />
       <TimeSetter :local-time="planner.localTime" :overridden="planner.timeOverridden" :format="planner.timeFormat" mobile style="flex: none" @set="planner.setTime" @now="planner.useNow" @format="planner.setTimeFormat" />
     </div>
     <form v-if="!trips.isMember" style="position: relative" @submit.prevent="planner.submitPrompt()">
@@ -165,7 +165,7 @@ const QUICK: { label: string; prompt: string }[] = [
       <!-- Idle only: in the results and plan states the sheet belongs to the list. -->
       <div class="ody-hair" style="opacity: 0.35; margin-top: 12px" />
       <GroupTripPanel
-        :account="trips.account" :trip="trips.trip" :my-trips="trips.myTrips" :sharing="trips.sharing" :awaiting-fix="trips.awaitingFix"
+        :account="trips.account" :trip="trips.trip" :my-trips="trips.myTrips" :sharing="trips.sharing" :awaiting-fix="trips.awaitingFix" :still-on-map="trips.stillOnMap"
         :busy="trips.busy" :error="trips.error" :notice="trips.notice" :joining="trips.joining" :panel-hidden="trips.panelHidden" :left="trips.left" :providers="trips.providers"
         :google-client-id="config.public.googleClientId" :apple-services-id="config.public.appleServicesId" style="padding-left: 0; padding-right: 0"
         @sign-in="signIn" @google-credential="signInWithGoogle" @apple-credential="signInWithApple" @sign-out="trips.signOut" @show="trips.showPanel" @create="trips.create" @join="trips.join"

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { makeHours } from '../fixtures'
 import { deriveStatus, hoursText } from '~/utils/hours'
-import { addMinutes, defaultTimeFormat, formatClock, formatClockRange, joinClock, splitClock, stepHour, stepMinute } from '~/utils/time'
+import { defaultTimeFormat, formatClock, formatClockRange, joinClock, splitClock, stepHour, stepMinute } from '~/utils/time'
 
 describe('formatClock', () => {
   it.each([
@@ -86,10 +86,5 @@ describe('time control maths', () => {
     expect(stepMinute('14:22', -1)).toBe('14:20')
     expect(stepMinute('14:55', 1)).toBe('14:00')
     expect(stepMinute('14:00', -1)).toBe('14:55')
-  })
-
-  it('addMinutes wraps past midnight', () => {
-    expect(addMinutes('09:40', 35)).toBe('10:15')
-    expect(addMinutes('23:50', 20)).toBe('00:10')
   })
 })

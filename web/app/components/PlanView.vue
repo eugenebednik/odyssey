@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { DistanceUnit, PlanResponse, PlanStop } from '~/types/api'
+import type { DistanceUnit, PlanResponse } from '~/types/api'
 import { formatDistance, formatDuration, formatPlanDate, formatWalk } from '~/utils/format'
-import { addMinutes, formatClock, type TimeFormat } from '~/utils/time'
+import { formatClock, reclock, type TimeFormat } from '~/utils/time'
 
 // The day, as a loop: headline, four summary tiles, then a timeline of legs and numbered stops that
 // ends back where the traveller started. Replaces the results list (desktop console / mobile sheet).
@@ -25,17 +25,6 @@ defineEmits<{ export: []; back: []; replan: []; focus: [id: string]; share: [] }
 const verb = computed(() => (props.plan.mode === 'drive' ? 'Drive' : 'Walk'))
 const leg = (minutes: number, meters: number) => `${verb.value} ${formatWalk(minutes)} · ${formatDistance(meters, props.unit)}`
 const clock = (hhmm: string) => formatClock(hhmm, props.timeFormat)
-/**
- * The API wrote its warning in the clock format of the moment the plan was made. A long wait is
- * re-worded here so it follows the current preference; any other warning is shown as sent.
- */
-function warningFor(stop: PlanStop): string | null {
-  if (!stop.warning) return null
-  if (stop.waitMinutes >= 20 && /^Opens at /.test(stop.warning)) {
-    return `Opens at ${clock(addMinutes(stop.arrive, stop.waitMinutes))} — you will wait about ${stop.waitMinutes} min.`
-  }
-  return stop.warning
-}
 const n2 = (n: number) => String(n).padStart(2, '0')
 </script>
 
@@ -98,7 +87,9 @@ const n2 = (n: number) => String(n).padStart(2, '0')
                 <span v-if="stop.tryThis?.length" data-test="plan-try" style="display: block; font-size: 12.5px; color: #cfd3e5; line-height: 1.45; margin-top: 4px">
                   <span class="ody-mono" style="color: #9184d9">Try</span> {{ stop.tryThis.map((item) => item.name).join(' · ') }}
                 </span>
-                <span v-if="warningFor(stop)" class="ody-tl-warn" data-test="plan-warning">▲ {{ warningFor(stop) }}</span>
+                <!-- As sent: it can hold two sentences, and `arrive` already includes the wait. Only its
+                     clock times follow the current 12h / 24h choice. -->
+                <span v-if="stop.warning" class="ody-tl-warn" data-test="plan-warning">▲ {{ reclock(stop.warning, timeFormat) }}</span>
               </span>
             </button>
           </li>

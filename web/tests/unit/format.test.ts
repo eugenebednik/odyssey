@@ -117,15 +117,17 @@ describe('walking', () => {
 
 describe('tiles and detail lines', () => {
   it('rating', () => {
-    expect(formatRating(4.6, 1832)).toBe('★ 4.6 · 1,832')
+    expect(formatRating(4.6, 1832)).toBe('★ 4.6 · 1,832 reviews')
+    expect(formatRating(4.6, 1)).toBe('★ 4.6 · 1 review')
     expect(formatRating(5, null)).toBe('★ 5.0')
     expect(formatRating(null, 10)).toBeNull()
   })
 
-  it('price level', () => {
+  // The API gives a level and no currency, so no currency sign can be right everywhere.
+  it('price level, in words that hold in Lisbon and in New York', () => {
     expect(formatPriceLevel(null)).toBeNull()
-    expect(formatPriceLevel(0)).toBe('Free')
-    expect(formatPriceLevel(3)).toBe('€€€')
+    expect([0, 1, 2, 3, 4].map(formatPriceLevel)).toEqual(['Free', 'Inexpensive', 'Moderate prices', 'Expensive', 'Very expensive'])
+    expect(formatPriceLevel(9)).toBeNull()
   })
 
   it('temperature has its own unit', () => {

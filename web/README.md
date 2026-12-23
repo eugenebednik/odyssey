@@ -42,7 +42,11 @@ In Docker: `docker compose --profile test run --rm web-test`.
 
 - `app/lib/planner.ts` — the screen's state machine (gate → locating → idle → thinking → results),
   framework-free and fully unit-tested. `app/stores/planner.ts` only wires it to the browser.
-- `app/lib/apiClient.ts` — contract client; session token in memory only, one retry on 401.
+- `app/lib/groupTrip.ts` — the same for group trips; `app/stores/trip.ts` wires it and stops
+  sharing while the page is hidden.
+- `app/lib/apiClient.ts` — contract client; session token in memory only, one retry when a 401 says
+  the session is dead. The page has one client: take it from `browserApi()` in
+  `app/lib/browserDeps.ts`, a second one means a second session.
 - `app/lib/radar.ts` — the radar *is* the search area: metres ↔ pixels, knob snapping, moving the
   centre, unit systems. Desktop drags it (resize knob, centre handle); mobile uses the slider only.
 - `app/lib/mapCamera.ts` — pan / zoom / re-centre / panel-padding logic shared by both maps.
@@ -51,5 +55,7 @@ In Docker: `docker compose --profile test run --rm web-test`.
 - `app/assets/css/odyssey.css` — Nocturne rules lifted from the mockup, plus the additions the
   mockups did not draw: time setter, radius control, map controls, toast.
 
-Nothing about the user is stored. The only `localStorage` entry (`odyssey.prefs`) holds three
-preferences: radius, unit system (km / mi) and travel mode (walk / drive).
+Planning without signing in stores nothing about the user: `odyssey.prefs` in `localStorage` holds
+display preferences (radius and units, travel mode, clock, temperature). Signing in and group trips
+add the sign-in token (`odyssey.auth`), one pass per trip (`odyssey.trip.*`) and the last trip that
+was left (`odyssey.left-trip`); signing out removes all three.

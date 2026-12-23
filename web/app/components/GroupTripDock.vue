@@ -55,7 +55,7 @@ const summary = computed(() => {
     v-if="props.collapsed" type="button" class="ody-glass ody-fx ody-trip-dock-pill" data-test="trip-dock-pill"
     :aria-label="`Group trip: ${summary}. Open the group trip panel`" @click="emit('expand')"
   >
-    <span class="ody-trip-dot" :class="{ 'is-on': trips.sharing && !trips.awaitingFix }" />
+    <span class="ody-trip-dot" :class="{ 'is-on': trips.sharing ? !trips.awaitingFix : trips.stillOnMap }" />
     <span class="ody-mono" style="color: #b2b6ca">Group trip</span>
     <span class="ody-trip-dock-pill-summary">{{ summary }}</span>
   </button>
@@ -63,7 +63,7 @@ const summary = computed(() => {
     v-else class="ody-glass ody-fx ody-trip-dock" aria-label="Group trip" data-test="trip-dock"
   >
     <GroupTripPanel
-      :account="trips.account" :trip="trips.trip" :my-trips="trips.myTrips" :sharing="trips.sharing" :awaiting-fix="trips.awaitingFix"
+      :account="trips.account" :trip="trips.trip" :my-trips="trips.myTrips" :sharing="trips.sharing" :awaiting-fix="trips.awaitingFix" :still-on-map="trips.stillOnMap"
       :busy="trips.busy" :error="trips.error" :notice="trips.notice" :joining="trips.joining" :panel-hidden="false" :left="trips.left" :providers="trips.providers"
       :google-client-id="config.public.googleClientId" :apple-services-id="config.public.appleServicesId" collapsible
       @sign-in="signIn" @google-credential="signInWithGoogle" @apple-credential="signInWithApple" @sign-out="trips.signOut" @show="emit('expand')" @create="trips.create" @join="trips.join"

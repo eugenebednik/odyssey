@@ -1,7 +1,6 @@
 import { defineStore } from 'pinia'
 import { onScopeDispose, watch } from 'vue'
-import { ApiClient } from '~/lib/apiClient'
-import { leftTrips, tripPasses, watchDevicePosition } from '~/lib/browserDeps'
+import { browserApi, leftTrips, tripPasses, watchDevicePosition } from '~/lib/browserDeps'
 import { createGroupTrip } from '~/lib/groupTrip'
 import { usePlannerStore } from '~/stores/planner'
 
@@ -12,18 +11,17 @@ import { usePlannerStore } from '~/stores/planner'
  *
  * A hidden tab, a locked phone or a switched app all stop the device reporting. That is the
  * difference between "share where I am while I am using this" and background tracking, which
- * Odyssey deliberately does not do.
+ * Odyssey deliberately does not do. Back on screen it goes on with what was turned on here, and
+ * asks at once what the others see by now.
  */
 export const useTripStore = defineStore('trip', () => {
   const config = useRuntimeConfig()
-  const api = new ApiClient({ baseUrl: config.public.apiBase })
-
   // Where the person is, what they travel by, and what time it is where they are standing:
   // the planner already knows all three, and a member's route is asked in exactly those terms.
   const planner = usePlannerStore()
 
   const trip = createGroupTrip({
-    api,
+    api: browserApi(config.public.apiBase),
     watchPosition: watchDevicePosition,
     passes: tripPasses,
     leftTrips,
@@ -52,14 +50,21 @@ export const useTripStore = defineStore('trip', () => {
 
   if (typeof document !== 'undefined') {
     const onVisibility = () => {
-      if (document.visibilityState === 'hidden') trip.stopWatching()
+      if (document.visibilityState === 'hidden') {
+        trip.stopWatching()
+        return
+      }
+      trip.resumeSharing()
+      void trip.refresh()
     }
     document.addEventListener('visibilitychange', onVisibility)
     // Backgrounding an iPhone fires pagehide rather than visibilitychange in some cases.
     window.addEventListener('pagehide', trip.stopWatching)
+    window.addEventListener('pageshow', trip.resumeSharing)
     onScopeDispose(() => {
       document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('pagehide', trip.stopWatching)
+      window.removeEventListener('pageshow', trip.resumeSharing)
     })
   }
 

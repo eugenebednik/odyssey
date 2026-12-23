@@ -117,7 +117,7 @@ onBeforeUnmount(() => clearInterval(clock))
         <!-- Centred on the map between the console (430px) and the right-hand column (380px),
              not on the window, which put it over the console's own controls below 1100px. -->
         <LocationPill
-          :label="planner.loc.label" :coords="planner.locNamed ? null : planner.loc" :source="planner.locSource" class="ody-fx ody-desk-pill"
+          :label="planner.naming ? planner.placeName : planner.loc.label" :coords="planner.locNamed || planner.naming ? null : planner.loc" :source="planner.locSource" class="ody-fx ody-desk-pill"
           @change="planner.changeLocation()"
         />
         <DetailCard

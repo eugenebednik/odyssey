@@ -53,12 +53,14 @@ export function formatWalk(minutes: number): string {
 export function formatRating(rating: number | null, count: number | null): string | null {
   if (rating == null) return null
   const stars = `★ ${rating.toFixed(1)}`
-  return count == null ? stars : `${stars} · ${count.toLocaleString('en-US')}`
+  return count == null ? stars : `${stars} · ${count.toLocaleString('en-US')} ${count === 1 ? 'review' : 'reviews'}`
 }
 
+/** Google's five levels, in words: the API names no currency, and "€€" in New York is wrong. */
+const PRICE_LEVELS = ['Free', 'Inexpensive', 'Moderate prices', 'Expensive', 'Very expensive']
+
 export function formatPriceLevel(level: number | null): string | null {
-  if (level == null) return null
-  return level === 0 ? 'Free' : '€'.repeat(Math.min(4, level))
+  return level == null ? null : PRICE_LEVELS[level] ?? null
 }
 
 export type TemperatureUnit = 'c' | 'f'

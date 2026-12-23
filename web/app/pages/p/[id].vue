@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ApiClient, ApiError } from '~/lib/apiClient'
+import { ApiError } from '~/lib/apiClient'
+import { browserApi } from '~/lib/browserDeps'
 import type { PlanLink } from '~/types/api'
 import { defaultTimeFormat, type TimeFormat } from '~/utils/time'
 
@@ -8,7 +9,7 @@ import { defaultTimeFormat, type TimeFormat } from '~/utils/time'
 // everyone else gets the plan read-only here. The website keeps its PDF for making one.
 const route = useRoute()
 const config = useRuntimeConfig()
-const api = new ApiClient({ baseUrl: config.public.apiBase })
+const api = browserApi(config.public.apiBase)
 
 const state = ref<'loading' | 'ready' | 'gone' | 'offline'>('loading')
 const link = ref<PlanLink | null>(null)

@@ -64,6 +64,8 @@ export interface VenueSearchRequest {
   radius: Radius
   query: string
   limit?: number
+  /** For the clock times inside `summary` and `blurb`; everything under `hours` stays 24-hour. */
+  timeFormat?: '12h' | '24h'
 }
 
 export type IntentKey = 'cycling' | 'museums' | 'eating' | 'exploring' | 'other'
@@ -165,7 +167,7 @@ export interface PlanRequest {
   mode: TravelMode
   /** 2–8, unique ids. */
   stops: PlanStopRequest[]
-  /** So the API's warning sentences read in the user's clock. */
+  /** So the times inside the API's sentences (warnings, notes, headline) read in the user's clock. */
   timeFormat?: '12h' | '24h'
 }
 
@@ -178,9 +180,11 @@ export interface PlanStop {
   /** The leg TO this stop. */
   travelMinutes: number
   distanceMeters: number
+  /** When the visit starts. A wait at the door is already in it: never add `waitMinutes`. */
   arrive: string
   depart: string
   waitMinutes: number
+  /** Already shortened when the place closes before the stay is over. */
   dwellMinutes: number
   note: string
   warning: string | null
@@ -194,6 +198,7 @@ export interface PlanResponse {
   headline: string
   mode: TravelMode
   date: string
+  /** The time to leave. Can be later than the `localTime` asked for: never compare the two. */
   startTime: string
   endTime: string
   endsNextDay: boolean

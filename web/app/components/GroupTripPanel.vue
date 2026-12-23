@@ -10,6 +10,8 @@ const props = defineProps<{
   sharing: boolean
   /** Asked to share, but no position has reached the server yet. */
   awaitingFix?: boolean
+  /** The others see a position of yours that this page is not keeping current. */
+  stillOnMap?: boolean
   busy: boolean
   error: string | null
   /** What became of a trip that is no longer here — an event, not a failure. */
@@ -96,6 +98,25 @@ const ordered = computed<TripMember[]>(() =>
 )
 
 const onMap = computed(() => ordered.value.filter((m) => m.position !== null).length)
+
+/** On, and really so: this page is sending, or the last position is still on everyone's map. */
+const switchedOn = computed(() => (props.sharing ? !props.awaitingFix : !!props.stillOnMap))
+
+const shareLabel = computed(() => {
+  if (props.sharing) return props.awaitingFix ? 'Finding your position…' : 'You are on the map'
+  return props.stillOnMap ? 'The others still see you' : 'Put me on the map'
+})
+
+const shareNote = computed(() => {
+  if (props.awaitingFix) {
+    return props.stillOnMap
+      ? 'Waiting for your device. Until then, the others see your last position.'
+      : 'Waiting for your device. The others cannot see you yet.'
+  }
+  return !props.sharing && props.stillOnMap
+    ? 'This page has stopped sending where you are, so they see where you were. Press to take yourself off the map. Press again to share where you are now.'
+    : 'Only while this page is open. Switch it off and your position is erased.'
+})
 
 function statusOf(member: TripMember): string {
   if (member.position !== null) return 'On the map'
@@ -240,18 +261,14 @@ function carryOut(action: Confirmable): void {
       <!-- The label follows what has actually reached the server: a switch claiming you are on
            the map when you are not is worse than one that admits it failed. -->
       <button
-        type="button" class="ody-trip-share" :class="{ 'is-on': sharing, 'is-waiting': awaitingFix }" :disabled="busy"
-        :aria-pressed="sharing && !awaitingFix" data-test="trip-share-toggle"
-        @click="sharing ? emit('stop-sharing') : emit('start-sharing')"
+        type="button" class="ody-trip-share" :class="{ 'is-on': sharing || stillOnMap, 'is-waiting': awaitingFix }" :disabled="busy"
+        :aria-pressed="switchedOn" data-test="trip-share-toggle"
+        @click="sharing || stillOnMap ? emit('stop-sharing') : emit('start-sharing')"
       >
         <span class="ody-trip-dot" />
-        <span>{{ !sharing ? 'Put me on the map' : awaitingFix ? 'Finding your position…' : 'You are on the map' }}</span>
+        <span>{{ shareLabel }}</span>
       </button>
-      <p class="ody-trip-note">
-        {{ awaitingFix
-          ? 'Waiting for your device. Nothing has been shared yet.'
-          : 'Only while this page is open. Switch it off and your position is erased.' }}
-      </p>
+      <p class="ody-trip-note" data-test="trip-share-note">{{ shareNote }}</p>
 
       <!-- What the group agreed to do, if anyone has said. Above the roster because a plan is
            the reason to look at the panel; the roster is who is coming. -->

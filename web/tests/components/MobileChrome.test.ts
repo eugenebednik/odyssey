@@ -34,6 +34,16 @@ describe('MobileChrome — location naming', () => {
     expect(w.text()).toContain('Change')
   })
 
+  // The position is in use a second before its name is known. Coordinates that turn into a name
+  // under your eyes look like something is still wrong.
+  it('a device fix whose name is on its way: "Current location", not its coordinates', async () => {
+    const { w, planner } = mountWith({ label: '38.7118, -9.1300', city: null, lat: 38.7118, lng: -9.13 }, 'device')
+    planner.naming = true
+    await w.vm.$nextTick()
+    expect(w.find('.ody-pill [data-test=coords]').exists()).toBe(false)
+    expect(w.get('.ody-pill [data-test=name]').text()).toBe('Current location')
+  })
+
   it('manual location: shows what the user picked, in the results header too', async () => {
     const { w, planner } = mountWith({ label: 'Ribeira · Porto', city: 'Porto', lat: 41.14, lng: -8.61 }, 'manual', 'porto')
     expect(w.get('[data-test=located]').text()).toBe('Ribeira · Porto')

@@ -1,12 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError } from '~/lib/apiClient'
-import { MAX_STOPS, SEARCH_AREA_DEBOUNCE_MS, SHEET_HEIGHTS, createPlanner, isCoordinateLabel, type PlannerDeps, type Prefs } from '~/lib/planner'
+import { MAX_STOPS, SEARCH_AREA_DEBOUNCE_MS, SHEET_HEIGHTS, ZONE_WAIT_MS, createPlanner, isCoordinateLabel, type PlannerDeps, type Prefs } from '~/lib/planner'
 import type {
-  LocationSearchResponse, PlanPdfRequest, PlanRequest, PlanResponse, ReverseLocationResponse, TravelTimesRequest, TravelTimesResponse, VenueSearchRequest, VenueSearchResponse,
+  ContextResponse, Coordinates, LocationSearchResponse, PlanPdfRequest, PlanRequest, PlanResponse, ReverseLocationResponse, TravelTimesRequest, TravelTimesResponse, VenueSearchRequest, VenueSearchResponse,
 } from '~/types/api'
 import { BUNDLED_LEGAL } from '~/lib/legalBundle'
-import { LISBON, makeHours, makePlan, makeResponse, makeVenue } from '../fixtures'
+import { LISBON, makeContext, makeHours, makePlan, makeResponse, makeVenue } from '../fixtures'
 
+const LISBON_ZONE = 'Europe/Lisbon'
 const LIVE_LEGAL = { ...BUNDLED_LEGAL, year: 2031, copyright: '© 2031 Fresh from the API.' }
 
 function deferred<T>() {
@@ -23,8 +24,10 @@ const flush = async () => {
   for (let i = 0; i < 5; i++) await Promise.resolve()
 }
 
-function setup(options: { position?: 'ok' | 'denied'; saved?: Partial<Prefs> | null; locale?: string } = {}) {
-  const clock = { now: new Date(2026, 8, 20, 14, 20) }
+/** Unless a test says otherwise the visitor's device is where the place is: in Lisbon. */
+function setup(options: { position?: 'ok' | 'denied'; saved?: Partial<Prefs> | null; locale?: string; deviceZone?: string; now?: Date } = {}) {
+  vi.stubEnv('TZ', options.deviceZone ?? LISBON_ZONE)
+  const clock = { now: options.now ?? new Date(2026, 8, 20, 14, 20) }
   const saved: Prefs[] = []
   const files: { blob: Blob; filename: string }[] = []
   const fixes: ((c: { lat: number, lng: number }) => void)[] = []
@@ -33,11 +36,7 @@ function setup(options: { position?: 'ok' | 'denied'; saved?: Partial<Prefs> | n
   const api = {
     searchLocations: vi.fn(async (query: string): Promise<LocationSearchResponse> => ({ results: [{ ...LISBON, label: `${query} (found)` }] })),
     reverseLocation: vi.fn(async (): Promise<ReverseLocationResponse> => ({ location: LISBON })),
-    context: vi.fn(async () => ({
-      weather: { temperatureC: 22, temperatureF: 71.6, condition: 'Clear' },
-      daylight: { sunrise: '07:21', sunset: '19:48', remainingMinutes: 328 },
-      timeZone: 'Europe/Lisbon',
-    })),
+    context: vi.fn(async (_at: Coordinates, _localTime: string): Promise<ContextResponse> => makeContext()),
     searchVenues: vi.fn(async (_request: VenueSearchRequest): Promise<VenueSearchResponse> => makeResponse()),
     planDay: vi.fn(async (request: PlanRequest): Promise<PlanResponse> => makePlan({ mode: request.mode })),
     planPdf: vi.fn(async (_request: PlanPdfRequest) => ({ blob: new Blob(['%PDF']), filename: 'odyssey-day-plan-2026-09-20.pdf' as string | null })),
@@ -221,7 +220,16 @@ describe('idle → thinking → results', () => {
       localTime: '2026-09-20T14:20',
       radius: { value: 2, unit: 'km' },
       query: 'Show me museums',
+      timeFormat: '24h',
     })
+  })
+
+  // Without it the API writes "3 open at 14:20" above a list that says "Open until 6:00 PM".
+  it('asks for the summary in the clock the rest of the page uses', async () => {
+    const { planner, api } = await located()
+    planner.setTimeFormat('12h')
+    await planner.submitPrompt('Show me museums')
+    expect(api.searchVenues).toHaveBeenCalledWith(expect.objectContaining({ timeFormat: '12h', localTime: '2026-09-20T14:20' }))
   })
 
   it('a chip submits its text immediately and fills the prompt', async () => {
@@ -1357,5 +1365,620 @@ describe('following the device as it moves', () => {
 
     expect(ctx.stopFix).toHaveBeenCalled()
     expect(ctx.planner.following.value).toBe(false)
+  })
+})
+
+// The report's case: a computer in Los Angeles, planning Lisbon. It was 7:06 AM at the desk and
+// 3:06 PM there, and the site said "none open" about four open museums.
+describe('what time it is at the place, not on the desk', () => {
+  const LOS_ANGELES = 'America/Los_Angeles'
+  /** 7:06 AM in Los Angeles, 3:06 PM in Lisbon, on the same Wednesday. */
+  const AT_THE_DESK_7_06 = new Date(Date.UTC(2026, 11, 23, 15, 6))
+  /** 8:30 PM on Tuesday in Los Angeles; in Lisbon it is already 4:30 AM on Wednesday. */
+  const TUESDAY_EVENING = new Date(Date.UTC(2026, 11, 23, 4, 30))
+
+  const fromLosAngeles = (options: Parameters<typeof setup>[0] = {}) =>
+    setup({ deviceZone: LOS_ANGELES, now: AT_THE_DESK_7_06, position: 'denied', ...options })
+
+  it('a typed place is judged by its own clock', async () => {
+    const { planner, api } = fromLosAngeles()
+    await planner.submitLocation('Lisbon')
+    await flush()
+    expect(planner.localTime.value).toBe('2026-12-23T15:06')
+
+    await planner.submitPrompt('Show me museums')
+    expect(api.searchVenues).toHaveBeenCalledWith(expect.objectContaining({ localTime: '2026-12-23T15:06' }))
+    expect(planner.venues.value.map((v) => v.status.statusText)).toEqual(['Open until 18:00', 'Open until 20:00'])
+    expect(planner.nowMinutes.value).toBe(15 * 60 + 6)
+  })
+
+  it('says so when the clocks differ, and says nothing when they do not', async () => {
+    const { planner, api } = fromLosAngeles()
+    expect(planner.placeClock.value).toBeNull() // no place, nothing to compare
+
+    await planner.submitLocation('Lisbon')
+    await flush()
+    expect(planner.timeZone.value).toBe('Europe/Lisbon')
+    expect(planner.zoneDiffers.value).toBe(true)
+    planner.setTimeFormat('12h')
+    expect(planner.placeClock.value).toBe('3:06 PM in Lisbon')
+
+    // Another name for the clock the visitor already has is not worth a word.
+    api.context.mockResolvedValueOnce(makeContext({ timeZone: 'America/Tijuana' }))
+    await planner.submitLocation('Tijuana')
+    await flush()
+    expect(planner.timeZone.value).toBe('America/Tijuana')
+    expect(planner.zoneDiffers.value).toBe(false)
+    expect(planner.placeClock.value).toBeNull()
+  })
+
+  it('"today" is the day it is there', async () => {
+    const { planner, api } = fromLosAngeles({ now: TUESDAY_EVENING })
+    await planner.submitLocation('Lisbon')
+    await flush()
+    expect(planner.today.value).toBe('2026-12-23')
+    await planner.setTime('2026-12-25T10:00')
+    expect(planner.today.value).toBe('2026-12-23')
+    await planner.useNow()
+    expect(planner.localTime.value).toBe('2026-12-23T04:30')
+
+    // Sunrise and sunset were first asked for on the desk's date; the last request has the right one.
+    expect(api.context.mock.calls[0]![1]).toBe('2026-12-22T20:30')
+    expect(api.context.mock.lastCall![1]).toBe('2026-12-23T04:30')
+  })
+
+  it('the live clock keeps running there', async () => {
+    const { planner, clock } = fromLosAngeles()
+    await planner.submitLocation('Lisbon')
+    await flush()
+    clock.now = new Date(Date.UTC(2026, 11, 23, 15, 21))
+    await planner.tick()
+    expect(planner.localTime.value).toBe('2026-12-23T15:21')
+  })
+
+  it('a search started before the zone is known waits for it', async () => {
+    const { planner, api } = fromLosAngeles()
+    const context = deferred<ContextResponse>()
+    api.context.mockReturnValueOnce(context.promise)
+    await planner.submitLocation('Lisbon')
+
+    const pending = planner.submitPrompt('Show me museums')
+    await flush()
+    expect(planner.thinking.value).toBe(true) // the screen moves on at once
+    expect(api.searchVenues).not.toHaveBeenCalled()
+
+    context.resolve(makeContext())
+    await pending
+    expect(api.searchVenues).toHaveBeenCalledTimes(1)
+    expect(api.searchVenues).toHaveBeenCalledWith(expect.objectContaining({ localTime: '2026-12-23T15:06' }))
+  })
+
+  it('but not for longer than three seconds, and a late answer corrects the times without touching the results', async () => {
+    vi.useFakeTimers()
+    try {
+      const { planner, api } = fromLosAngeles()
+      const context = deferred<ContextResponse>()
+      api.context.mockReturnValueOnce(context.promise)
+      await planner.submitLocation('Lisbon')
+
+      const pending = planner.submitPrompt('Show me museums')
+      await vi.advanceTimersByTimeAsync(ZONE_WAIT_MS - 1)
+      expect(api.searchVenues).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await pending
+      expect(ZONE_WAIT_MS).toBe(3_000)
+      expect(api.searchVenues).toHaveBeenCalledWith(expect.objectContaining({ localTime: '2026-12-23T07:06' }))
+      planner.togglePick('v1')
+      planner.select('v2')
+
+      context.resolve(makeContext())
+      await flush()
+      expect(planner.localTime.value).toBe('2026-12-23T15:06')
+      expect(planner.venues.value.map((v) => v.status.statusText)).toEqual(['Open until 18:00', 'Open until 20:00'])
+      expect(planner.context.value?.weather?.condition).toBe('Clear')
+      expect(planner.pickedIds.value).toEqual(['v1'])
+      expect(planner.selectedId.value).toBe('v2')
+      expect(api.searchVenues).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a zone that could not be fetched is asked for again by the next search', async () => {
+    const { planner, api } = fromLosAngeles()
+    api.context.mockRejectedValueOnce(new ApiError({ code: 'network_error', status: 0, message: 'x' }))
+    await planner.submitLocation('Lisbon')
+    await flush()
+    expect(planner.timeZone.value).toBeNull()
+
+    await planner.submitPrompt('Show me museums')
+    expect(api.context).toHaveBeenCalledTimes(2)
+    expect(api.searchVenues).toHaveBeenCalledWith(expect.objectContaining({ localTime: '2026-12-23T15:06' }))
+  })
+
+  it('no zone in the answer, or one this browser does not know: the device clock stands in', async () => {
+    for (const timeZone of [null, 'Mars/Olympus_Mons']) {
+      const { planner, api } = fromLosAngeles()
+      api.context.mockResolvedValue(makeContext({ timeZone }))
+      await planner.submitLocation('Lisbon')
+      await planner.submitPrompt('Show me museums')
+      expect(planner.timeZone.value).toBeNull()
+      expect(planner.zoneDiffers.value).toBe(false)
+      expect(api.searchVenues).toHaveBeenCalledWith(expect.objectContaining({ localTime: '2026-12-23T07:06' }))
+    }
+  })
+
+  it('a place the device gave needs no waiting: its own clock is right until the answer', async () => {
+    const { planner, api } = fromLosAngeles({ position: 'ok' })
+    api.context.mockReturnValueOnce(deferred<ContextResponse>().promise)
+    await planner.useDevice()
+    await planner.submitPrompt('Show me museums')
+    expect(api.searchVenues).toHaveBeenCalledWith(expect.objectContaining({ localTime: '2026-12-23T07:06' }))
+  })
+
+  // A laptop that travelled and still shows the time at home.
+  it('a place the device gave follows the zone of the place once that is known', async () => {
+    const { planner } = fromLosAngeles({ position: 'ok' })
+    await planner.useDevice()
+    await flush()
+    expect(planner.localTime.value).toBe('2026-12-23T15:06')
+  })
+
+  it('a date and time the person chose is the time there, whatever the zone turns out to be', async () => {
+    const { planner, api } = fromLosAngeles()
+    const context = deferred<ContextResponse>()
+    api.context.mockReturnValueOnce(context.promise)
+    await planner.submitLocation('Lisbon')
+    await planner.setTime('2026-12-24T10:00')
+    await planner.submitPrompt('Show me museums') // nothing to wait for
+    expect(api.searchVenues).toHaveBeenCalledWith(expect.objectContaining({ localTime: '2026-12-24T10:00' }))
+
+    context.resolve(makeContext())
+    await flush()
+    expect(planner.localTime.value).toBe('2026-12-24T10:00')
+    expect(planner.placeClock.value).toBe('10:00 in Lisbon')
+    await planner.submitLocation('Porto')
+    expect(planner.localTime.value).toBe('2026-12-24T10:00')
+  })
+
+  it('a new place forgets the zone, the weather and the daylight of the old one', async () => {
+    const { planner, api } = fromLosAngeles()
+    await planner.submitLocation('Lisbon')
+    await flush()
+    api.context.mockReturnValueOnce(deferred<ContextResponse>().promise)
+    await planner.submitLocation('Tokyo')
+    expect(planner.timeZone.value).toBeNull()
+    expect(planner.context.value).toBeNull()
+  })
+
+  it('a plan waits for the zone too, and one made on the wrong clock is out of date once the zone is known', async () => {
+    vi.useFakeTimers()
+    try {
+      const { planner, api } = fromLosAngeles()
+      const context = deferred<ContextResponse>()
+      api.context.mockReturnValueOnce(context.promise)
+      await planner.submitLocation('Lisbon')
+      const search = planner.submitPrompt('Show me museums')
+      await vi.advanceTimersByTimeAsync(ZONE_WAIT_MS)
+      await search
+      planner.togglePick('v1')
+      planner.togglePick('v2')
+
+      const first = planner.planDay()
+      expect(planner.planning.value).toBe(true)
+      expect(api.planDay).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(ZONE_WAIT_MS)
+      await first
+      expect(api.planDay).toHaveBeenLastCalledWith(expect.objectContaining({ localTime: '2026-12-23T07:06' }))
+      expect(planner.planStale.value).toBe(false)
+
+      context.resolve(makeContext())
+      await flush()
+      expect(planner.showingPlan.value).toBe(true) // never dropped, never redone by itself
+      expect(planner.planStale.value).toBe(true)
+
+      await planner.planDay()
+      expect(api.planDay).toHaveBeenLastCalledWith(expect.objectContaining({ localTime: '2026-12-23T15:06' }))
+      expect(planner.planStale.value).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a time changed while the plan was being made counts as a change', async () => {
+    const { planner, api } = fromLosAngeles()
+    await planner.submitLocation('Lisbon')
+    await flush()
+    await planner.submitPrompt('Show me museums')
+    planner.togglePick('v1')
+    planner.togglePick('v2')
+    const slow = deferred<PlanResponse>()
+    api.planDay.mockReturnValueOnce(slow.promise)
+    const pending = planner.planDay()
+    await flush()
+    expect(api.planDay).toHaveBeenCalledWith(expect.objectContaining({ localTime: '2026-12-23T15:06' }))
+    await planner.setTime('2026-12-23T17:00')
+    slow.resolve(makePlan())
+    await pending
+    expect(planner.planStale.value).toBe(true)
+  })
+
+  // The tab stays open over a flight: the pin follows the device, so the clock has to as well.
+  it('asks again once the person is far from where the zone was asked for', async () => {
+    const ctx = fromLosAngeles({ position: 'ok' })
+    await ctx.planner.useDevice()
+    await flush()
+    ctx.api.context.mockClear()
+
+    ctx.fix({ lat: LISBON.lat + 0.004, lng: LISBON.lng }) // a walk
+    expect(ctx.api.context).not.toHaveBeenCalled()
+
+    ctx.api.context.mockResolvedValueOnce(makeContext({ timeZone: 'America/New_York' }))
+    ctx.fix({ lat: 40.72, lng: -74.0 })
+    await flush()
+    expect(ctx.api.context).toHaveBeenCalledTimes(1)
+    expect(ctx.planner.localTime.value).toBe('2026-12-23T10:06')
+  })
+
+  it('walking about in a place without a known zone does not ask again at every step', async () => {
+    const ctx = fromLosAngeles({ position: 'ok' })
+    ctx.api.context.mockResolvedValue(makeContext({ timeZone: null }))
+    await ctx.planner.useDevice()
+    await flush()
+    for (const step of [1, 2, 3]) ctx.fix({ lat: LISBON.lat + step * 0.001, lng: LISBON.lng })
+    await flush()
+    expect(ctx.api.context).toHaveBeenCalledTimes(1)
+  })
+
+  // Over there it is already tomorrow. The hours that came back are yesterday's, and swapping them
+  // later, under someone who is ticking places, would cost them their ticks.
+  it('a zone that arrives during a search for the wrong day has it searched for the right one', async () => {
+    vi.useFakeTimers()
+    try {
+      const { planner, api } = fromLosAngeles({ now: TUESDAY_EVENING })
+      const context = deferred<ContextResponse>()
+      api.context.mockReturnValueOnce(context.promise)
+      await planner.submitLocation('Lisbon')
+      const slow = deferred<VenueSearchResponse>()
+      api.searchVenues.mockReturnValueOnce(slow.promise)
+      const pending = planner.submitPrompt('Show me museums')
+      await vi.advanceTimersByTimeAsync(ZONE_WAIT_MS)
+      expect(api.searchVenues.mock.lastCall![0].localTime).toBe('2026-12-22T20:30')
+
+      context.resolve(makeContext())
+      await flush()
+      slow.resolve(makeResponse([makeVenue({ id: 'yesterday' })]))
+      await pending
+      expect(api.searchVenues.mock.lastCall![0].localTime).toBe('2026-12-23T04:30')
+      expect(planner.venues.value.map((v) => v.venue.id)).toEqual(['v1', 'v2'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // Midnight in Lisbon is 4 in the afternoon in Los Angeles: the middle of the visitor's day, with
+  // a plan or half a selection on the screen, and nobody touched anything.
+  describe('midnight over there', () => {
+    const JUST_BEFORE = new Date(Date.UTC(2026, 11, 23, 23, 59))
+    const MIDNIGHT = new Date(Date.UTC(2026, 11, 24, 0, 0))
+
+    async function ticked() {
+      const ctx = fromLosAngeles({ now: JUST_BEFORE })
+      await ctx.planner.submitLocation('Lisbon')
+      await ctx.planner.submitPrompt('Show me museums')
+      expect(ctx.api.searchVenues.mock.lastCall![0].localTime).toBe('2026-12-23T23:59')
+      ctx.planner.togglePick('v1')
+      ctx.planner.togglePick('v2')
+      return ctx
+    }
+
+    it('leaves a finished plan alone, and fetches the new day once the plan is closed', async () => {
+      const { planner, api, clock } = await ticked()
+      await planner.planDay()
+
+      clock.now = MIDNIGHT
+      await planner.tick()
+      expect(planner.showingPlan.value).toBe(true)
+      expect(planner.planStale.value).toBe(false)
+      expect(api.searchVenues).toHaveBeenCalledTimes(1)
+
+      planner.closePlan()
+      await planner.tick()
+      expect(api.searchVenues.mock.lastCall![0].localTime).toBe('2026-12-24T00:00')
+      expect(planner.pickedIds.value).toEqual(['v1', 'v2'])
+    })
+
+    it('does not drop a plan that is being made', async () => {
+      const { planner, api, clock } = await ticked()
+      const slow = deferred<PlanResponse>()
+      api.planDay.mockReturnValueOnce(slow.promise)
+      const pending = planner.planDay()
+      await flush()
+      clock.now = MIDNIGHT
+      await planner.tick()
+      slow.resolve(makePlan())
+      await pending
+      expect(planner.showingPlan.value).toBe(true)
+    })
+
+    it('fetches the new day for a list, and keeps the ticks of the places still in it', async () => {
+      const { planner, api, clock } = await ticked()
+      api.searchVenues.mockResolvedValueOnce(makeResponse([makeVenue({ id: 'v2' }), makeVenue({ id: 'v9' })]))
+      clock.now = MIDNIGHT
+      await planner.tick()
+      expect(api.searchVenues.mock.lastCall![0].localTime).toBe('2026-12-24T00:00')
+      expect(planner.venues.value.map((v) => v.venue.id)).toEqual(['v2', 'v9'])
+      expect(planner.pickedIds.value).toEqual(['v2'])
+    })
+
+    it('keeps the ticks for "Try again" when the new day could not be fetched', async () => {
+      const { planner, api, clock } = await ticked()
+      api.searchVenues.mockRejectedValueOnce(new ApiError({ code: 'network_error', status: 0, message: 'x' }))
+      clock.now = MIDNIGHT
+      await planner.tick()
+      expect(planner.notice.value?.retry).toBeDefined()
+      await planner.retry()
+      expect(planner.pickedIds.value).toEqual(['v1', 'v2'])
+    })
+  })
+
+  it('a late zone where it is another day keeps the plan, and says it is out of date', async () => {
+    vi.useFakeTimers()
+    try {
+      const { planner, api } = fromLosAngeles({ now: TUESDAY_EVENING })
+      const context = deferred<ContextResponse>()
+      api.context.mockReturnValueOnce(context.promise)
+      await planner.submitLocation('Lisbon')
+      const search = planner.submitPrompt('Show me museums')
+      await vi.advanceTimersByTimeAsync(ZONE_WAIT_MS)
+      await search
+      planner.togglePick('v1')
+      planner.togglePick('v2')
+      const planned = planner.planDay()
+      await vi.advanceTimersByTimeAsync(ZONE_WAIT_MS)
+      await planned
+
+      context.resolve(makeContext())
+      await flush()
+      expect(planner.localTime.value).toBe('2026-12-23T04:30')
+      expect(planner.showingPlan.value).toBe(true)
+      expect(planner.planStale.value).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('learning the zone while a plan is made changes nothing when the clock reads the same', async () => {
+    const { planner, api } = setup() // the device is in Lisbon, and so is the place
+    const context = deferred<ContextResponse>()
+    api.context.mockReturnValueOnce(context.promise)
+    await planner.useDevice()
+    await planner.submitPrompt('Show me museums')
+    planner.togglePick('v1')
+    planner.togglePick('v2')
+    const slow = deferred<PlanResponse>()
+    api.planDay.mockReturnValueOnce(slow.promise)
+    const pending = planner.planDay()
+    await flush()
+    context.resolve(makeContext())
+    await flush()
+    slow.resolve(makePlan())
+    await pending
+    expect(planner.timeZone.value).toBe('Europe/Lisbon')
+    expect(planner.planStale.value).toBe(false)
+  })
+
+  it('a place without a name still says its time is local', async () => {
+    const { planner, api } = fromLosAngeles()
+    planner.setTimeFormat('12h')
+    api.searchLocations.mockResolvedValueOnce({ results: [{ lat: 38.7118, lng: -9.13, label: '38.7118, -9.1300', city: null }] })
+    await planner.submitLocation('38.7118, -9.13')
+    await flush()
+    expect(planner.placeClock.value).toBe('3:06 PM local time')
+  })
+
+  it('a search area dragged far away is searched on the clock over there', async () => {
+    vi.useFakeTimers()
+    try {
+      const { planner, api } = fromLosAngeles({ position: 'ok' })
+      await planner.useDevice()
+      await planner.submitPrompt('Show me museums')
+      api.searchVenues.mockClear()
+      api.context.mockResolvedValueOnce(makeContext({ timeZone: 'Europe/Madrid' }))
+      planner.previewSearchCenter({ lat: 41.39, lng: 2.17 })
+      planner.commitSearchArea()
+      await vi.advanceTimersByTimeAsync(SEARCH_AREA_DEBOUNCE_MS)
+      await flush()
+      expect(api.searchVenues).toHaveBeenCalledWith(expect.objectContaining({ localTime: '2026-12-23T16:06' }))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('the position first, its name after', () => {
+  it('the search box is there as soon as the device answers', async () => {
+    const { planner, api } = setup()
+    const name = deferred<ReverseLocationResponse>()
+    api.reverseLocation.mockReturnValueOnce(name.promise)
+    const pending = planner.init()
+    await flush()
+
+    expect(planner.hasLoc.value).toBe(true)
+    expect(planner.locating.value).toBe(false)
+    expect(planner.loc.value).toMatchObject({ lat: LISBON.lat, lng: LISBON.lng })
+    expect(planner.placeName.value).toBe('Current location')
+    expect(planner.naming.value).toBe(true)
+    expect(api.context).toHaveBeenCalledTimes(1) // the weather does not wait for the name either
+
+    name.resolve({ location: LISBON })
+    await pending
+    expect(planner.naming.value).toBe(false)
+    expect(planner.placeName.value).toBe('Lisbon')
+    expect(planner.loc.value).toEqual(LISBON)
+  })
+
+  it('a name that arrives late touches nothing but the name', async () => {
+    const ctx = setup()
+    const { planner, api } = ctx
+    const name = deferred<ReverseLocationResponse>()
+    api.reverseLocation.mockReturnValueOnce(name.promise)
+    void planner.init()
+    await flush()
+    await planner.submitPrompt('Show me museums')
+    planner.togglePick('v1')
+    planner.previewSearchCenter({ lat: LISBON.lat + 0.02, lng: LISBON.lng })
+    ctx.fix({ lat: LISBON.lat + 0.004, lng: LISBON.lng }) // walked on meanwhile
+
+    name.resolve({ location: LISBON })
+    await flush()
+    expect(planner.placeName.value).toBe('Lisbon')
+    expect(planner.loc.value?.lat).toBeCloseTo(LISBON.lat + 0.004, 5)
+    expect(planner.hasResults.value).toBe(true)
+    expect(planner.pickedIds.value).toEqual(['v1'])
+    expect(planner.searchCenter.value).not.toBeNull()
+    expect(api.context).toHaveBeenCalledTimes(1)
+  })
+
+  // A position is not a place name: the label goes into what the language model reads.
+  it('a search made before the name is known sends no name', async () => {
+    const { planner, api } = setup()
+    api.reverseLocation.mockReturnValueOnce(deferred<ReverseLocationResponse>().promise)
+    void planner.init()
+    await flush()
+    await planner.submitPrompt('Show me museums')
+    expect(api.searchVenues.mock.calls[0]![0].location).toEqual({ lat: LISBON.lat, lng: LISBON.lng })
+  })
+
+  it('a name for a place the person has left is dropped', async () => {
+    const { planner, api } = setup()
+    const name = deferred<ReverseLocationResponse>()
+    api.reverseLocation.mockReturnValueOnce(name.promise)
+    void planner.init()
+    await flush()
+    await planner.submitLocation('Porto')
+    expect(planner.naming.value).toBe(false)
+    name.resolve({ location: LISBON })
+    await flush()
+    expect(planner.loc.value?.label).toBe('Porto (found)')
+  })
+})
+
+describe('a message goes when the trouble is over', () => {
+  const offline = () => new ApiError({ code: 'network_error', status: 0, message: 'Network request failed.' })
+
+  async function offlineSearch() {
+    const ctx = setup()
+    await ctx.planner.init()
+    ctx.api.searchVenues.mockRejectedValueOnce(offline())
+    await ctx.planner.submitPrompt('museums')
+    expect(ctx.planner.notice.value?.label).toBe('Offline')
+    return ctx
+  }
+
+  it('a search that works takes away what the last one said', async () => {
+    const { planner } = await offlineSearch()
+    await planner.submitPrompt('museums')
+    expect(planner.hasResults.value).toBe(true)
+    expect(planner.notice.value).toBeNull()
+  })
+
+  it('so do a new place, a finished plan and an export', async () => {
+    const place = await offlineSearch()
+    await place.planner.submitLocation('Porto')
+    expect(place.planner.notice.value).toBeNull()
+
+    const { planner, api } = setup()
+    await planner.init()
+    await planner.submitPrompt('museums')
+    planner.togglePick('v1')
+    planner.togglePick('v2')
+    api.planDay.mockRejectedValueOnce(offline())
+    await planner.planDay()
+    expect(planner.notice.value?.label).toBe('Offline')
+    await planner.planDay()
+    expect(planner.showingPlan.value).toBe(true)
+    expect(planner.notice.value).toBeNull()
+
+    api.planPdf.mockRejectedValueOnce(offline())
+    await planner.exportPlan()
+    expect(planner.notice.value?.label).toBe('Offline')
+    await planner.exportPlan()
+    expect(planner.notice.value).toBeNull()
+  })
+
+  it('"Try again" does the thing that failed', async () => {
+    const { planner, api } = await offlineSearch()
+    planner.prompt.value = 'half a new thou' // typing meanwhile does not change what is retried
+    await planner.retry()
+    expect(api.searchVenues).toHaveBeenLastCalledWith(expect.objectContaining({ query: 'museums' }))
+    expect(planner.hasResults.value).toBe(true)
+    expect(planner.notice.value).toBeNull()
+
+    planner.togglePick('v1')
+    planner.togglePick('v2')
+    api.planDay.mockRejectedValueOnce(new ApiError({ code: 'upstream_failed', status: 502, message: 'x' }))
+    await planner.planDay()
+    await planner.retry()
+    expect(planner.showingPlan.value).toBe(true)
+
+    api.planPdf.mockRejectedValueOnce(offline())
+    await planner.exportPlan()
+    await planner.retry()
+    expect(api.planPdf).toHaveBeenCalledTimes(2)
+
+    api.searchLocations.mockRejectedValueOnce(offline())
+    await planner.submitLocation('Porto')
+    expect(planner.loc.value).toEqual(LISBON)
+    await planner.retry()
+    expect(planner.loc.value?.label).toBe('Porto (found)')
+  })
+
+  it('is only offered when doing it again can help', async () => {
+    const { planner, api, deps } = setup()
+    await planner.init()
+    api.searchLocations.mockResolvedValueOnce({ results: [] })
+    await planner.submitLocation('Nowhereville')
+    expect(planner.notice.value?.retry).toBeUndefined()
+
+    api.searchVenues.mockRejectedValueOnce(new ApiError({ code: 'validation_failed', status: 422, message: 'The given data was invalid.' }))
+    await planner.submitPrompt('museums')
+    expect(planner.notice.value?.retry).toBeUndefined()
+
+    vi.mocked(deps.getPosition).mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 1 }))
+    await planner.useDevice()
+    expect(planner.notice.value?.retry).toBeUndefined() // only the browser's settings can change this
+    vi.mocked(deps.getPosition).mockRejectedValueOnce(Object.assign(new Error('timeout'), { code: 3 }))
+    await planner.useDevice()
+    expect(planner.notice.value?.retry).toBeDefined()
+    await planner.retry() // nothing left to retry afterwards
+    await planner.retry()
+    expect(deps.getPosition).toHaveBeenCalledTimes(4)
+  })
+
+  it('goes with the thing it was about', async () => {
+    const { planner, api } = setup()
+    await planner.init()
+    await planner.submitPrompt('museums')
+    planner.togglePick('v1')
+    planner.togglePick('v2')
+    await planner.planDay()
+    api.planPdf.mockRejectedValueOnce(offline())
+    await planner.exportPlan()
+    planner.closePlan()
+    expect(planner.notice.value).toBeNull() // no plan left to export
+
+    api.planDay.mockRejectedValueOnce(offline())
+    await planner.planDay()
+    planner.reset()
+    expect(planner.notice.value).toBeNull()
+  })
+
+  it('leaves a confirmation alone', async () => {
+    const { planner } = setup()
+    await planner.init()
+    planner.notify({ label: 'Copied', message: 'Address copied', tone: 'info' })
+    await planner.submitPrompt('museums')
+    expect(planner.notice.value?.label).toBe('Copied')
   })
 })

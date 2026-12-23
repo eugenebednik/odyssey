@@ -108,6 +108,17 @@ export function describeError(err: unknown): { label: string; message: string } 
   }
 }
 
+/**
+ * Whether doing exactly the same thing again can work: no connection, too many requests, or a
+ * server that is having trouble. Everything else needs something to change first.
+ */
+export function canRetry(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return false
+  // A 503, but not a passing one: this deployment has no such sign-in.
+  if (err.code === 'sign_in_unavailable') return false
+  return err.status === 0 || err.status === 429 || err.status >= 500
+}
+
 export interface DownloadedFile {
   blob: Blob
   filename: string | null
@@ -370,7 +381,7 @@ export class ApiClient {
     try {
       return await call(await this.ensureToken())
     } catch (err) {
-      if (!(err instanceof ApiError) || !err.isAuth) throw err
+      if (!(err instanceof ApiError) || !err.isAuth || !this.sessionIsDead(err)) throw err
       // A dead account token cannot be refreshed — the person has to sign in again — so drop it
       // and fall back to an anonymous session rather than retrying it forever.
       if (this.accountToken) this.signOut()
@@ -378,6 +389,16 @@ export class ApiClient {
       this.token = null
       return call(await this.ensureToken())
     }
+  }
+
+  /**
+   * 401 is also the answer to a trip pass that is no longer good, and to a guest asking for
+   * something that needs an account. Neither says anything about the token that was sent: taking
+   * them for a dead session signed people out because of an old trip.
+   */
+  private sessionIsDead(err: ApiError): boolean {
+    if (err.code === 'not_a_member') return false
+    return err.code !== 'sign_in_required' || this.accountToken !== null
   }
 
   private ensureToken(): Promise<string> {

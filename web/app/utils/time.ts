@@ -5,8 +5,26 @@ const LOCAL_TIME_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/
 
 const pad = (n: number) => String(n).padStart(2, '0')
 
-export function toLocalTime(d: Date): LocalTime {
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+/** That instant on the wall clock of `timeZone`; without one, on this device's own. */
+export function toLocalTime(d: Date, timeZone?: string | null): LocalTime {
+  if (!timeZone) return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+  const parts = new Intl.DateTimeFormat('en-US', {
+    // h23, not `hour12: false`: that one calls midnight "24".
+    timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  }).formatToParts(d)
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? ''
+  return `${part('year')}-${part('month')}-${part('day')}T${part('hour')}:${part('minute')}`
+}
+
+/** A zone id this browser can tell the time in. An old browser may not know a new id. */
+export function isTimeZone(zone: string | null | undefined): zone is string {
+  if (!zone) return false
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: zone })
+    return true
+  } catch {
+    return false
+  }
 }
 
 export function isLocalTime(value: string): value is LocalTime {
@@ -65,6 +83,19 @@ export function formatClockRange(open: string, close: string, format: TimeFormat
   return `${formatClock(open, format)}–${formatClock(close, format)}`
 }
 
+/**
+ * The clock times inside a sentence the API wrote, in the chosen format: the sentence keeps the
+ * format that was chosen when it was written. Only the times change, never the words around them.
+ */
+export function reclock(sentence: string, format: TimeFormat): string {
+  return sentence.replace(/\b(\d{1,2}):(\d{2})(?: ([AP])M)?\b/g, (_, h: string, m: string, half: string | undefined, at: number) => {
+    const hour = half === undefined ? Number(h) : (Number(h) % 12) + (half === 'P' ? 12 : 0)
+    // A place that closes at midnight closes at 24:00, as its card says; 00:00 is this morning.
+    const midnightClose = hour === 0 && m === '00' && sentence.slice(0, at).endsWith('Closes at ')
+    return formatClock(midnightClose ? '24:00' : `${pad(hour)}:${m}`, format)
+  })
+}
+
 /** First-run default: locales whose hour cycle is h11 / h12 read 12-hour clocks. */
 export function defaultTimeFormat(locale: string | undefined | null): TimeFormat {
   if (!locale) return '24h'
@@ -115,8 +146,4 @@ export function stepMinute(hhmm: string, direction: 1 | -1, step = 5): string {
   const [h = 0, m = 0] = hhmm.split(':').map(Number)
   const next = direction > 0 ? Math.floor(m / step) * step + step : Math.ceil(m / step) * step - step
   return `${pad(h)}:${pad(((next % 60) + 60) % 60)}`
-}
-
-export function addMinutes(hhmm: string, minutes: number): string {
-  return minutesToHhmm(hhmmToMinutes(hhmm) + minutes)
 }

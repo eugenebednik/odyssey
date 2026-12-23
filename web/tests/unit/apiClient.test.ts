@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { ApiClient, ApiError, describeError, filenameFromDisposition } from '~/lib/apiClient'
+import { ApiClient, ApiError, canRetry, describeError, filenameFromDisposition } from '~/lib/apiClient'
 import { makePlan } from '../fixtures'
 
 type Call = { url: string; init: RequestInit }
@@ -176,6 +176,34 @@ describe('which sign-in providers the deployment has', () => {
     expect(auth(calls[1]!)).toBe('Bearer account-token')
   })
 
+  // 401 is also how the API says "that is not your trip". It used to cost the person their
+  // sign-in: opening a trip with an old pass signed them out.
+  it('a trip pass that is no longer good does not sign anybody out', async () => {
+    const { client, calls } = signedIn([json(401, { error: { code: 'not_a_member', message: 'That trip pass is not valid any more.' } })])
+
+    await expect(client.trip('K7M2PQ4T', 'old-pass')).rejects.toMatchObject({ code: 'not_a_member', status: 401 })
+
+    expect(client.isSignedIn).toBe(true)
+    expect(paths(calls)).toEqual(['/v1/trips/K7M2PQ4T'])
+  })
+
+  it('an account that is gone does', async () => {
+    const gone = () => json(401, { error: { code: 'sign_in_required', message: 'That account no longer exists.' } })
+    const { client } = signedIn([gone(), withProviders('anonymous'), gone()])
+
+    await expect(client.me()).rejects.toMatchObject({ code: 'sign_in_required' })
+
+    expect(client.isSignedIn).toBe(false)
+  })
+
+  it('a guest who has to sign in is told so at once: another session would not change it', async () => {
+    const { client, calls } = setup([withProviders(), json(401, { error: { code: 'sign_in_required', message: 'Sign in first.' } })])
+
+    await expect(client.myTrips()).rejects.toMatchObject({ code: 'sign_in_required' })
+
+    expect(paths(calls)).toEqual(['/v1/session', '/v1/trips'])
+  })
+
   it('asks once, and signing out afterwards reuses that session', async () => {
     const { client, calls } = signedIn([withProviders('anonymous'), json(200, { results: [] })])
 
@@ -252,6 +280,19 @@ describe('plans', () => {
     expect(filenameFromDisposition("attachment; filename*=UTF-8''%E0%A4%A")).toBeNull()
     expect(filenameFromDisposition('attachment')).toBeNull()
     expect(filenameFromDisposition(null)).toBeNull()
+  })
+})
+
+describe('canRetry', () => {
+  const error = (code: string, status: number) => new ApiError({ code, status, message: 'x' })
+
+  it('is for trouble that passes by itself', () => {
+    for (const passing of [error('network_error', 0), error('rate_limited', 429), error('upstream_failed', 502), error('server_error', 500)]) {
+      expect(canRetry(passing)).toBe(true)
+    }
+    for (const lasting of [error('validation_failed', 422), error('trip_ended', 410), error('not_a_member', 401), error('sign_in_unavailable', 503), new TypeError('x is undefined')]) {
+      expect(canRetry(lasting)).toBe(false)
+    }
   })
 })
 

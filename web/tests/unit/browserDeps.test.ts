@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DEVICE_FIX_DEADLINE_MS, getDevicePosition, plannerPrefs, watchDevicePosition } from '~/lib/browserDeps'
+import { DEVICE_FIX_DEADLINE_MS, browserApi, browserDeps, getDevicePosition, plannerPrefs, tripPasses, watchDevicePosition } from '~/lib/browserDeps'
 
 function stubGeolocation(impl: Geolocation['getCurrentPosition'] | null) {
   vi.stubGlobal('navigator', impl ? { geolocation: { getCurrentPosition: impl } } : {})
@@ -216,6 +216,37 @@ describe('getDevicePosition, while a watch is running', () => {
 
     await expect(getDevicePosition()).resolves.toEqual({ lat: 41.1, lng: -8.6 })
     expect(browser.getCurrentPosition).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('browserApi', () => {
+  // Each client asks for a session of its own, and one of them signing out would be news to nobody.
+  it('is one client for the whole page', () => {
+    expect(browserApi('http://api.test')).toBe(browserApi('http://api.test'))
+    expect(browserDeps('http://api.test').api).toBe(browserApi('http://api.test'))
+    expect(browserApi('http://other.test')).not.toBe(browserApi('http://api.test'))
+  })
+})
+
+describe('tripPasses', () => {
+  it('keeps one per trip, and forgets them all together with nothing else', () => {
+    tripPasses.write('K7M2PQ4T', 'pass-1')
+    tripPasses.write('AAAA2222', 'pass-2')
+    localStorage.setItem('odyssey.prefs', '{}')
+    localStorage.setItem('odyssey.left-trip', '{}')
+    expect(tripPasses.read('K7M2PQ4T')).toBe('pass-1')
+
+    tripPasses.clear()
+
+    expect(tripPasses.read('K7M2PQ4T')).toBeNull()
+    expect(tripPasses.read('AAAA2222')).toBeNull()
+    expect(Object.keys(localStorage).sort()).toEqual(['odyssey.left-trip', 'odyssey.prefs'])
+  })
+
+  it('survives blocked storage', () => {
+    vi.stubGlobal('localStorage', new Proxy({}, { get() { throw new Error('blocked') }, ownKeys() { throw new Error('blocked') } }))
+    expect(() => tripPasses.clear()).not.toThrow()
+    vi.unstubAllGlobals()
   })
 })
 

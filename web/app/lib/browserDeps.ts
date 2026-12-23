@@ -238,11 +238,34 @@ export const tripPasses = {
       // Storage blocked: the person is asked for a name again next time, which is survivable.
     }
   },
+  clear(): void {
+    try {
+      const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
+      for (const key of keys) if (key?.startsWith(TRIP_PASS_PREFIX)) localStorage.removeItem(key)
+    } catch {
+      // Storage blocked: then there is none in it either.
+    }
+  },
+}
+
+const clients = new Map<string, ApiClient>()
+
+/**
+ * The one API client of this page, whichever part of it asks. Each client gets a session of its
+ * own, so a planner and a trip panel with one each asked for two before anything else, and one
+ * of them did not hear when the other signed out.
+ */
+export function browserApi(apiBase: string): ApiClient {
+  const known = clients.get(apiBase)
+  if (known) return known
+  const client = new ApiClient({ baseUrl: apiBase })
+  clients.set(apiBase, client)
+  return client
 }
 
 export function browserDeps(apiBase: string): PlannerDeps {
   return {
-    api: new ApiClient({ baseUrl: apiBase }),
+    api: browserApi(apiBase),
     getPosition: getDevicePosition,
     watchPosition: watchDevicePosition,
     now: () => new Date(),

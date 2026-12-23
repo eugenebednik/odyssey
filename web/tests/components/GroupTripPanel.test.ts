@@ -122,6 +122,35 @@ describe('what the panel tells you', () => {
     expect(toggle.text()).toContain('Finding your position')
     expect(toggle.attributes('aria-pressed')).toBe('false')
   })
+
+  // After a reload: the server still shows the last position, and this page sends nothing. The
+  // switch used to say "You are on the map" and, pressed, did what the person did not expect.
+  it('says so when the others still see you and this page is not sending', async () => {
+    const w = mount(GroupTripPanel, {
+      props: { ...base, trip: trip(), sharing: false, stillOnMap: true },
+      global: { stubs: { GoogleSignInButton: true } },
+    })
+
+    const toggle = w.get('[data-test=trip-share-toggle]')
+    expect(toggle.text()).toBe('The others still see you')
+    expect(toggle.attributes('aria-pressed')).toBe('true')
+    expect(w.get('[data-test=trip-share-note]').text()).toContain('has stopped sending')
+
+    await toggle.trigger('click')
+    expect(w.emitted('stop-sharing')).toHaveLength(1)
+    expect(w.emitted('start-sharing')).toBeUndefined()
+  })
+
+  it('says what the others see while it is still looking', async () => {
+    const w = mount(GroupTripPanel, {
+      props: { ...base, trip: trip(), sharing: true, awaitingFix: true, stillOnMap: true },
+      global: { stubs: { GoogleSignInButton: true } },
+    })
+    expect(w.get('[data-test=trip-share-note]').text()).toContain('the others see your last position')
+
+    await w.setProps({ stillOnMap: false })
+    expect(w.get('[data-test=trip-share-note]').text()).toContain('cannot see you yet')
+  })
 })
 
 describe('the plan the group agreed on', () => {

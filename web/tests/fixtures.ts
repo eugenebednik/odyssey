@@ -1,4 +1,4 @@
-import type { PlanResponse, Venue, VenueHours, VenueSearchResponse } from '~/types/api'
+import type { ContextResponse, PlanResponse, Venue, VenueHours, VenueSearchResponse } from '~/types/api'
 import type { VenueView } from '~/lib/planner'
 import { barSegments, deriveStatus, hoursText } from '~/utils/hours'
 import { directionsUrl, formatDistance, formatTravel, padIndex } from '~/utils/format'
@@ -7,6 +7,16 @@ export const LISBON = { lat: 38.7118, lng: -9.13, label: 'Alfama · Lisbon', cit
 
 export function makeHours(overrides: Partial<VenueHours> = {}): VenueHours {
   return { status: 'open', statusText: 'Open until 18:00', alwaysOpen: false, today: [{ open: '10:00', close: '18:00' }], ...overrides }
+}
+
+/** What the API says about Lisbon: the zone is what decides which clock its hours are read by. */
+export function makeContext(overrides: Partial<ContextResponse> = {}): ContextResponse {
+  return {
+    weather: { temperatureC: 22, temperatureF: 71.6, condition: 'Clear' },
+    daylight: { sunrise: '07:21', sunset: '19:48', remainingMinutes: 328 },
+    timeZone: 'Europe/Lisbon',
+    ...overrides,
+  }
 }
 
 export function makeVenue(overrides: Partial<Venue> = {}): Venue {

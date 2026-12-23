@@ -6,14 +6,14 @@ import { BUNDLED_LEGAL } from './legalBundle'
 import type { LegalContent, LegalLoader } from './legal'
 import { decodePolyline } from './polyline'
 import type { ApiClient } from './apiClient'
-import { describeError } from './apiClient'
+import { canRetry, describeError } from './apiClient'
 import { barSegments, deriveStatus, hoursText, nowMarkerX, type BarSegment, type DerivedStatus } from '~/utils/hours'
 import {
   DEFAULT_RADIUS, RADIUS_LIMITS, clampRadius, defaultTemperatureUnit, directionsUrl, formatDistance, formatTravel, padIndex, radiusToMeters,
   type TemperatureUnit,
 } from '~/utils/format'
 import { convertRadiusTo, defaultUnits, distanceMeters, isMoved, metersPerUnit, snapRadius, stepFor, unitFor, unitsFor, type Units } from './radar'
-import { datePart, defaultTimeFormat, formatClock, isLocalTime, minutesOfDay, timePart, toLocalTime, type LocalTime, type TimeFormat } from '~/utils/time'
+import { datePart, defaultTimeFormat, formatClock, isLocalTime, isTimeZone, minutesOfDay, timePart, toLocalTime, type LocalTime, type TimeFormat } from '~/utils/time'
 
 export type LocationSource = 'device' | 'manual'
 export type SheetSize = 'half' | 'full'
@@ -58,6 +58,12 @@ export interface Notice {
    * a slow reader, or anyone who looked away, has read what to do about it.
    */
   tone?: 'error' | 'info'
+  /**
+   * Does again what failed, for a "Try again" beside the message (call it through `retry()`).
+   * Absent when the same thing would only fail the same way: a place that does not exist, a
+   * location the browser refuses to give.
+   */
+  retry?: () => Promise<void>
 }
 
 export interface AgentStep {
@@ -102,6 +108,11 @@ export const MIN_STOPS = 2
 /** Dragging the radar re-queries this long after the drag ends. */
 export const SEARCH_AREA_DEBOUNCE_MS = 400
 
+/** The longest a search or a plan waits to learn what time it is at a typed place. */
+export const ZONE_WAIT_MS = 3_000
+/** Further than this from where the zone was asked for, it may be another one. */
+const ZONE_REACH_METRES = 10_000
+
 /** The API's (and our own) fallback label when a place has no name: "42.2076, -83.3608". */
 export function isCoordinateLabel(label: string | null | undefined): boolean {
   return !label || /^\s*-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?\s*$/.test(label)
@@ -122,10 +133,20 @@ export function createPlanner(deps: PlannerDeps) {
   const locText = ref('')
   /** What the user typed or tapped for a manual location — the last-resort name for it. */
   const locTyped = ref('')
+  /** The position is in use and its name is still on the way. */
+  const naming = ref(false)
+  /** Bumped by `setLocation`: an answer about the place before does not count for this one. */
+  let placeSeq = 0
 
-  // — time: live device clock unless the user overrides it —
+  // — time: the live clock AT THE PLACE unless the user overrides it. What the user picks is the
+  //   time there too, so an override never moves with the zone —
   const deviceNow = ref<Date>(deps.now())
   const timeOverride = ref<LocalTime | null>(null)
+  /** The place's time zone, from the context answer. Null = not known (yet): the device's clock stands in. */
+  const timeZone = ref<string | null>(null)
+  /** Where that zone was learned, and where the context was last asked for. */
+  let zoneAt: Coordinates | null = null
+  let contextAt: Coordinates | null = null
 
   // — prompt / results —
   const prompt = ref('')
@@ -173,7 +194,12 @@ export function createPlanner(deps: PlannerDeps) {
   const temperatureUnit = ref<TemperatureUnit>('c')
   let areaTimer: ReturnType<typeof setTimeout> | undefined
 
-  const localTime = computed<LocalTime>(() => timeOverride.value ?? toLocalTime(deviceNow.value))
+  const liveTime = computed<LocalTime>(() => toLocalTime(deviceNow.value, timeZone.value))
+  const localTime = computed<LocalTime>(() => timeOverride.value ?? liveTime.value)
+  /** The date it is at the place now, whatever date is being planned for. */
+  const today = computed(() => datePart(liveTime.value))
+  /** The clocks there and here disagree. Two zones that read the same (Lisbon, London) do not count. */
+  const zoneDiffers = computed(() => liveTime.value !== toLocalTime(deviceNow.value))
   const timeOverridden = computed(() => timeOverride.value !== null)
   /** The planning time as shown (header clock / mobile pill), in the chosen format. */
   const clock = computed(() => formatClock(timePart(localTime.value), timeFormat.value))
@@ -193,6 +219,17 @@ export function createPlanner(deps: PlannerDeps) {
     const city = at.city?.trim() || null
     if (locSource.value === 'device') return city ?? label ?? 'Current location'
     return label ?? city ?? (locTyped.value.trim() || 'Chosen location')
+  })
+
+  /**
+   * "3:06 PM in Lisbon", for when the time shown is not the time on the visitor's own clock; else
+   * null. "3:06 PM local time" where the place has no name: "in Current location" says nothing.
+   */
+  const placeClock = computed(() => {
+    if (!zoneDiffers.value) return null
+    const typed = locSource.value === 'manual' && !isCoordinateLabel(locTyped.value) ? locTyped.value.trim() : ''
+    const place = loc.value?.city?.trim() || (locNamed.value ? loc.value?.label : typed)
+    return place ? `${clock.value} in ${place}` : `${clock.value} local time`
   })
 
   const hasLoc = computed(() => loc.value !== null)
@@ -280,8 +317,25 @@ export function createPlanner(deps: PlannerDeps) {
       : [],
   )
 
-  function fail(err: unknown) {
-    notice.value = describeError(err)
+  /** `again` is what failed, to be offered as "Try again" when that can help. */
+  function fail(err: unknown, again?: () => Promise<void>) {
+    notice.value = { ...describeError(err), ...(again && canRetry(err) ? { retry: again } : {}) }
+  }
+
+  /**
+   * The person has moved on, or is trying again: the last problem is no longer news. Not done for
+   * what the app fetches by itself, which would take a message away before it was read. A
+   * confirmation ("Address copied") goes by its own clock.
+   */
+  function clearError() {
+    if (notice.value?.tone !== 'info') notice.value = null
+  }
+
+  /** "Try again" on the message. */
+  async function retry() {
+    const again = notice.value?.retry
+    clearError()
+    await again?.()
   }
 
   /** A quiet toast from a component (e.g. "Address copied"). */
@@ -312,6 +366,7 @@ export function createPlanner(deps: PlannerDeps) {
     selectedId.value = null
     lastQuery = ''
     resultDate = ''
+    clearError()
   }
 
   /**
@@ -338,6 +393,8 @@ export function createPlanner(deps: PlannerDeps) {
     if (distanceMeters({ lat: loc.value.lat, lng: loc.value.lng }, next) < MIN_MOVE_METRES) return
 
     loc.value = { ...loc.value, lat: next.lat, lng: next.lng }
+    // Not a walk but a journey: the weather and the clock here may be others.
+    if (!areaMoved.value && isFarFrom(contextAt)) void refreshContext()
   }
 
   /** Starts following. Safe to call repeatedly; only ever one watch. */
@@ -356,8 +413,14 @@ export function createPlanner(deps: PlannerDeps) {
 
   function setLocation(next: NamedLocation, source: LocationSource) {
     clearResults()
+    placeSeq++
+    naming.value = false
     locDialog.value = false
     searchCenter.value = null
+    // The clock, the weather and the daylight belong to the place that was left.
+    timeZone.value = null
+    zoneAt = null
+    context.value = null
     loc.value = next
     locSource.value = source
     locText.value = ''
@@ -366,19 +429,70 @@ export function createPlanner(deps: PlannerDeps) {
     void refreshContext()
   }
 
-  async function refreshContext() {
+  /** The context request under way, for whoever needs the zone it brings. */
+  let contextRequest: Promise<void> | null = null
+
+  function refreshContext(): Promise<void> {
     const at = center.value
-    if (!at) return
+    if (!at) return Promise.resolve()
+    const request = loadContext(at).finally(() => {
+      if (contextRequest === request) contextRequest = null
+    })
+    contextRequest = request
+    return request
+  }
+
+  async function loadContext(at: Coordinates) {
     const seq = ++contextSeq
+    const place = placeSeq
     const time = localTime.value
+    contextAt = { lat: at.lat, lng: at.lng }
     contextDate = datePart(time)
     try {
       const next = await deps.api.context(at, time)
       if (seq === contextSeq) context.value = next
+      // The zone does not depend on the time asked about, so an overtaken answer still has it.
+      if (place === placeSeq && (seq === contextSeq || !timeZone.value)) setZone(next.timeZone, at)
     } catch {
       // The tiles are garnish — they fall back to "—" rather than interrupting the user.
-      if (seq === contextSeq) context.value = null
+      if (seq !== contextSeq) return
+      context.value = null
+      setZone(null, at)
     }
+  }
+
+  const isFarFrom = (known: Coordinates | null) => !known || !center.value || distanceMeters(known, center.value) > ZONE_REACH_METRES
+
+  /**
+   * The place's own clock takes over. Only the time changes: deliberately not `setLocation`, which
+   * would throw away results and ticks for an answer that merely took its time.
+   */
+  function setZone(zone: string | null, at: Coordinates) {
+    const known = isTimeZone(zone)
+    // No zone in the answer: what we know already still holds, unless it is about somewhere else.
+    if (!known && !isFarFrom(zoneAt)) return
+    const before = localTime.value
+    timeZone.value = known ? zone : null
+    zoneAt = known ? { lat: at.lat, lng: at.lng } : null
+    if (localTime.value === before) return
+    if (plan.value) planTimeChanged.value = true
+    void afterTimeChange(true)
+  }
+
+  /**
+   * Waits, briefly, until we know what time it is at the place. Asking "what is open" by the
+   * clock on the visitor's desk gets a certain-looking wrong answer: at 7 AM in Los Angeles every
+   * museum in Lisbon was "closed" at 3 in the afternoon. A time the person picked needs no zone,
+   * and the device's own clock is right for where the device is.
+   */
+  async function zoneReady() {
+    const deviceKnows = locSource.value === 'device' && !areaMoved.value && !timeZone.value
+    if (timeOverride.value || deviceKnows || !isFarFrom(zoneAt)) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const patience = new Promise<void>((resolve) => (timer = setTimeout(resolve, ZONE_WAIT_MS)))
+    // Nothing under way: the last attempt failed, so this is also the moment to ask again.
+    await Promise.race([contextRequest ?? refreshContext(), patience])
+    clearTimeout(timer)
   }
 
   /** Bumped by `stopLocating`, so a fix that arrives after the person gave up is ignored. */
@@ -389,21 +503,14 @@ export function createPlanner(deps: PlannerDeps) {
     if (locating.value) return
     const seq = ++locateSeq
     locating.value = true
+    clearError()
+    let at: Coordinates
     try {
-      const coords = await deps.getPosition()
-      if (seq !== locateSeq) return
-      let label = coordsLabel(coords)
-      let city: string | null = null
-      try {
-        const named = (await deps.api.reverseLocation(coords)).location
-        label = named.label
-        city = named.city ?? null
-      } catch {
-        // Keep the coordinate label; the fix itself is still good.
-      }
+      at = await deps.getPosition()
       if (seq !== locateSeq) return
       locTyped.value = ''
-      setLocation({ lat: coords.lat, lng: coords.lng, label, city }, 'device')
+      // Everything works from here on: what the place is called is not worth waiting for.
+      setLocation({ lat: at.lat, lng: at.lng, label: coordsLabel(at), city: null }, 'device')
     } catch (err) {
       if (seq !== locateSeq) return
       if (!options.silent) {
@@ -412,10 +519,32 @@ export function createPlanner(deps: PlannerDeps) {
         const refused = typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 1
         notice.value = refused
           ? { label: 'Location not allowed', message: 'This browser isn’t letting Odyssey use your location. Allow it for this site in the browser’s settings, or type where you are.' }
-          : { label: 'Location unavailable', message: 'Your device didn’t share a location. Type where you are instead.' }
+          : { label: 'Location unavailable', message: 'Your device didn’t share a location. Type where you are instead.', retry: () => useDevice() }
       }
+      return
     } finally {
       if (seq === locateSeq) locating.value = false
+    }
+    await nameLocation(at)
+  }
+
+  /**
+   * What the device's position is called. It follows the position, which is in use by now, so it
+   * changes the name and nothing else: never through `setLocation`, and never the coordinates,
+   * which may have moved on with the person.
+   */
+  async function nameLocation(at: Coordinates) {
+    const place = placeSeq
+    naming.value = true
+    try {
+      const named = (await deps.api.reverseLocation({ lat: at.lat, lng: at.lng })).location
+      if (place !== placeSeq || !loc.value) return
+      loc.value.label = named.label
+      loc.value.city = named.city ?? null
+    } catch {
+      // Keep the coordinate label; the position itself is still good.
+    } finally {
+      if (place === placeSeq) naming.value = false
     }
   }
 
@@ -430,6 +559,7 @@ export function createPlanner(deps: PlannerDeps) {
     const query = text.trim()
     if (!query || locBusy.value) return
     locBusy.value = true
+    clearError()
     try {
       const { results } = await deps.api.searchLocations(query)
       const first = results[0]
@@ -440,7 +570,7 @@ export function createPlanner(deps: PlannerDeps) {
       locTyped.value = query
       setLocation(first, 'manual')
     } catch (err) {
-      fail(err)
+      fail(err, () => submitLocation(query))
     } finally {
       locBusy.value = false
     }
@@ -464,30 +594,40 @@ export function createPlanner(deps: PlannerDeps) {
     locText.value = ''
   }
 
-  async function runSearch(query: string) {
+  /** `keepTicks`: nobody asked for this one, so the places still in the answer stay ticked. */
+  async function runSearch(query: string, keepTicks = false) {
     const at = loc.value
     if (!at) return
     const seq = ++searchSeq
-    const time = localTime.value
+    clearError()
     thinking.value = true
     result.value = null
     selectedId.value = null
     // A new result set: yesterday's ticks and plan do not carry over.
     clearPlan()
-    pickedIds.value = []
+    if (!keepTicks) pickedIds.value = []
+    await zoneReady()
+    if (seq !== searchSeq) return
+    const time = localTime.value
     try {
       const moved = areaMoved.value && searchCenter.value
       const response = await deps.api.searchVenues({
         // Centred: the user's own (labelled) position. Moved: the radar centre, plus where the
-        // traveller really is so distances still read from them.
-        location: moved ? { lat: moved.lat, lng: moved.lng } : { lat: at.lat, lng: at.lng, label: at.label.slice(0, 120) },
+        // traveller really is so distances still read from them. A place with no name is sent
+        // without one: the label is read by the language model, and coordinates are not a name.
+        location: moved ? { lat: moved.lat, lng: moved.lng } : { lat: at.lat, lng: at.lng, ...(locNamed.value ? { label: at.label.slice(0, 120) } : {}) },
         ...(moved ? { origin: { lat: at.lat, lng: at.lng } } : {}),
         localTime: time,
         radius: { ...radius.value },
         query,
+        timeFormat: timeFormat.value,
       })
       if (seq !== searchSeq) return
+      // Meanwhile it became another day: the person picked one, or the place's zone arrived. These
+      // are the wrong day's hours, and nobody has seen them yet.
+      if (datePart(localTime.value) !== datePart(time)) return runSearch(query, keepTicks)
       result.value = response
+      pickedIds.value = pickedIds.value.filter((id) => response.venues.some((v) => v.id === id))
       travelTimes.value = null
       void refreshTravelTimes()
       lastQuery = query
@@ -498,7 +638,7 @@ export function createPlanner(deps: PlannerDeps) {
     } catch (err) {
       if (seq !== searchSeq) return
       thinking.value = false
-      fail(err)
+      fail(err, () => runSearch(query, keepTicks))
     }
   }
 
@@ -552,7 +692,13 @@ export function createPlanner(deps: PlannerDeps) {
     const stops = (result.value?.venues ?? []).filter((v) => pickedIds.value.includes(v.id))
     if (!at || stops.length < MIN_STOPS || planning.value) return
     const seq = ++planSeq
+    clearError()
     planning.value = true
+    await zoneReady()
+    if (seq !== planSeq) return
+    const asked = { override: timeOverride.value, zone: timeZone.value }
+    /** Another zone that reads the same is no change: at home it usually arrives a moment late. */
+    const reads = (zone: string | null) => toLocalTime(deviceNow.value, zone)
     try {
       const response = await deps.api.planDay({
         origin: { lat: at.lat, lng: at.lng, label: (locNamed.value ? at.label : placeName.value).slice(0, 120) },
@@ -567,20 +713,22 @@ export function createPlanner(deps: PlannerDeps) {
       })
       if (seq !== planSeq) return
       plan.value = response
-      planTimeChanged.value = false
+      // The time may have been changed, or put right, while this was being made.
+      planTimeChanged.value = timeOverride.value !== asked.override || (!asked.override && reads(timeZone.value) !== reads(asked.zone))
       selectedId.value = null
       sheet.value = 'full'
       planning.value = false
     } catch (err) {
       if (seq !== planSeq) return
       planning.value = false
-      fail(err)
+      fail(err, planDay)
     }
   }
 
   /** "Back to results": the ticks stay. */
   function closePlan() {
     clearPlan()
+    clearError()
     sheet.value = 'half'
   }
 
@@ -589,11 +737,12 @@ export function createPlanner(deps: PlannerDeps) {
     const current = plan.value
     if (!current || exporting.value) return
     exporting.value = true
+    clearError()
     try {
       const file = await deps.api.planPdf({ units: units.value, timeFormat: timeFormat.value, locationLabel: placeName.value.slice(0, 120), plan: current })
       deps.saveFile?.(file.blob, file.filename ?? `odyssey-day-plan-${current.date}.pdf`)
     } catch (err) {
-      fail(err)
+      fail(err, exportPlan)
     } finally {
       exporting.value = false
     }
@@ -608,11 +757,17 @@ export function createPlanner(deps: PlannerDeps) {
     sheet.value = size
   }
 
-  /** Statuses re-derive locally; only a different *date* needs new data. */
-  function afterTimeChange() {
+  /**
+   * Statuses re-derive locally; only a different *date* needs new data. `byItself` is the clock
+   * moving on, or the place's zone arriving: midnight over there can fall in the middle of the
+   * visitor's afternoon, and nothing they made may disappear because of it. A plan stays, and the
+   * new day is fetched once it is closed; a list is fetched again with its ticks kept.
+   */
+  function afterTimeChange(byItself = false) {
     const date = datePart(localTime.value)
     if (loc.value && contextDate && date !== contextDate) void refreshContext()
-    if (result.value && lastQuery && !thinking.value && date !== resultDate) return runSearch(lastQuery)
+    if (byItself && (plan.value || planning.value)) return Promise.resolve()
+    if (result.value && lastQuery && !thinking.value && date !== resultDate) return runSearch(lastQuery, byItself)
     return Promise.resolve()
   }
 
@@ -623,7 +778,7 @@ export function createPlanner(deps: PlannerDeps) {
     return afterTimeChange()
   }
 
-  /** Back to the live device clock. */
+  /** Back to the live clock. */
   function useNow() {
     if (plan.value && timeOverride.value) planTimeChanged.value = true
     timeOverride.value = null
@@ -633,7 +788,7 @@ export function createPlanner(deps: PlannerDeps) {
 
   function tick() {
     deviceNow.value = deps.now()
-    return timeOverride.value ? Promise.resolve() : afterTimeChange()
+    return timeOverride.value ? Promise.resolve() : afterTimeChange(true)
   }
 
   /** A live preview changed the radius without persisting it yet. */
@@ -748,8 +903,9 @@ export function createPlanner(deps: PlannerDeps) {
     areaTimer = setTimeout(() => {
       if (!loc.value) return
       // `thinking` counts too: a search already in flight is for the old area and must be superseded.
-      if (lastQuery && (result.value || thinking.value)) void runSearch(lastQuery)
-      else if (!thinking.value) void refreshContext()
+      const searching = !!lastQuery && (!!result.value || thinking.value)
+      if (searching ? isFarFrom(contextAt) : !thinking.value) void refreshContext()
+      if (searching) void runSearch(lastQuery)
     }, deps.debounceMs ?? SEARCH_AREA_DEBOUNCE_MS)
   }
 
@@ -796,13 +952,13 @@ export function createPlanner(deps: PlannerDeps) {
     // state
     loc, locSource, locating, locBusy, locText, prompt, thinking, result, selectedId, sheet, radius, context, notice,
     following, startFollowing, stopFollowing: stopFollowingNow, nudgeLocation,
-    timeOverride, searchCenter, locTyped, travelMode, travelTimes, pickedIds, plan, planning, exporting, locDialog, timeFormat, temperatureUnit, legal, aboutSection,
+    naming, timeZone, timeOverride, searchCenter, locTyped, travelMode, travelTimes, pickedIds, plan, planning, exporting, locDialog, timeFormat, temperatureUnit, legal, aboutSection,
     // derived
-    locNamed, placeName, units, center, areaMoved, localTime, timeOverridden, clock, nowMinutes, nowX, hasLoc, needsLoc, idle, hasResults, radiusMeters, venues,
+    locNamed, placeName, units, center, areaMoved, localTime, today, zoneDiffers, placeClock, timeOverridden, clock, nowMinutes, nowX, hasLoc, needsLoc, idle, hasResults, radiusMeters, venues,
     selected, hasSel, sheetHeight, steps, planSteps, pickedCount, canPickMore, canPlan, showingPlan, planStale, planPath,
     // actions
     init, useDevice, stopLocating, submitLocation, changeLocation, cancelLocationDialog, focusVenue, togglePick, planDay, closePlan, exportPlan, submitPrompt, reset, clearPrompt, select, clearSelection, toggleSheet, setSheet, setTime, useNow, tick,
-    setRadius, setUnits, setTimeFormat, setTemperatureUnit, setTravelMode, refreshTravelTimes, previewRadius, previewSearchCenter, commitSearchArea, recenterSearchArea, notify, dismissNotice, openAbout, closeAbout,
+    setRadius, setUnits, setTimeFormat, setTemperatureUnit, setTravelMode, refreshTravelTimes, previewRadius, previewSearchCenter, commitSearchArea, recenterSearchArea, notify, dismissNotice, retry, openAbout, closeAbout,
   }
 }
 

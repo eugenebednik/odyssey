@@ -91,14 +91,23 @@ describe('PlanView', () => {
     expect(w.get('[data-test=plan-return]').text()).toBe('Drive 14 min · 0.7 mi · home by 6:05 PM')
   })
 
-  it('a long wait is re-worded in the current clock (the API sentence may be in the old one)', async () => {
+  // From the API's own answer to a plan at 16:30. `arrive` is when the visit starts, so it is
+  // already the opening time: adding the wait to it made this "Opens at 7:53 PM", and replacing
+  // the sentence lost the second one.
+  it('a warning is shown whole and as sent, in the current clock', async () => {
     const plan = makePlan()
-    plan.stops[0] = { ...plan.stops[0]!, arrive: '09:40', waitMinutes: 35, warning: 'Opens at 10:15 — you will wait about 35 min.' }
+    plan.stops[1] = {
+      ...plan.stops[1]!, name: 'Old Town Grill', arrive: '19:00', depart: '20:00', waitMinutes: 53, dwellMinutes: 60,
+      warning: 'Opens at 7:00 PM — you will wait about 53 min. Closes at 8:00 PM, so this visit is cut to 60 min.',
+    }
     const w = mountPlan({ plan, timeFormat: '12h' })
-    expect(w.findAll('[data-test=plan-warning]')[0]!.text()).toBe('▲ Opens at 10:15 AM — you will wait about 35 min.')
+    expect(w.get('[data-test=plan-warning]').text())
+      .toBe('▲ Opens at 7:00 PM — you will wait about 53 min. Closes at 8:00 PM, so this visit is cut to 60 min.')
+    expect(w.findAll('[data-test=plan-times]')[1]!.text()).toBe('7:00 PM–8:00 PM')
+
     await w.setProps({ timeFormat: '24h' })
-    expect(w.findAll('[data-test=plan-warning]')[0]!.text()).toBe('▲ Opens at 10:15 — you will wait about 35 min.')
-    expect(w.findAll('[data-test=plan-warning]')[1]!.text()).toBe('▲ Likely closed when you get there.') // kept as sent
+    expect(w.get('[data-test=plan-warning]').text())
+      .toBe('▲ Opens at 19:00 — you will wait about 53 min. Closes at 20:00, so this visit is cut to 60 min.')
   })
 
   it('clicking a stop card asks to focus that venue; the focused one is highlighted', async () => {
