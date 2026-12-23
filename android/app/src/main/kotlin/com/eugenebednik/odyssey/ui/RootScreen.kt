@@ -1,439 +1,215 @@
 package com.eugenebednik.odyssey.ui
 
-import android.Manifest
-import android.content.Intent
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.calculateEndPadding
-import androidx.compose.foundation.layout.calculateStartPadding
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SheetValue
-import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.max
-import androidx.compose.ui.unit.min
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
-import com.eugenebednik.odyssey.AppViewModel
-import com.eugenebednik.odyssey.core.PlannerPhase
-import com.eugenebednik.odyssey.map.MapCanvas
-import com.eugenebednik.odyssey.map.MapScene
-import com.eugenebednik.odyssey.map.RecenterButton
+import com.eugenebednik.odyssey.core.AppModel
+import com.eugenebednik.odyssey.core.LegalModel
+import com.eugenebednik.odyssey.core.MapCameraModel
+import com.eugenebednik.odyssey.core.MapScene
+import com.eugenebednik.odyssey.core.PlanLinkModel
+import com.eugenebednik.odyssey.core.PlannerModel
+import com.eugenebednik.odyssey.core.Screen
+import com.eugenebednik.odyssey.core.Search
+import com.eugenebednik.odyssey.core.Sheet
+import com.eugenebednik.odyssey.core.TravelMode
+import com.eugenebednik.odyssey.core.TripMember
+import com.eugenebednik.odyssey.theme.LinkButton
 import com.eugenebednik.odyssey.theme.Nocturne
-import com.eugenebednik.odyssey.theme.SheetHandle
-import com.eugenebednik.odyssey.theme.SheetShape
-import com.eugenebednik.odyssey.theme.glass
-import java.time.Instant
-import kotlinx.coroutines.delay
+import com.eugenebednik.odyssey.theme.Strip
+import com.eugenebednik.odyssey.theme.textBreaks
 import kotlinx.coroutines.launch
 
 /**
- * Design 2b: full-bleed map, location gate first, then the glass sheet over the map. One state
- * machine (`PlannerModel`) drives every layer. The Compose twin of the iPhone's RootView.
+ * All of Odyssey: which screen is up, in the one frame they share, with the choices and the texts over
+ * it. The screens are the three steps of a day, a group trip, and a day somebody sent.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RootScreen(app: AppViewModel, onSignIn: () -> Unit) {
-    val model = app.planner
+fun RootScreen(
+    app: AppModel<*>,
+    legal: LegalModel,
+    page: LegalPage?,
+    onPage: (LegalPage?) -> Unit,
+    /** Asks the phone, if need be, and shows this person to the others in the trip. */
+    onShareLocation: () -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Nocturne.canvasDeep)) {
+        val frame = FrameLayout.of(maxWidth, maxHeight, textBreaks())
+        CompositionLocalProvider(LocalFrame provides frame) {
+            BackHandler(enabled = page != null || app.canGoBack) { if (page != null) onPage(null) else app.back() }
+            // Until it is known whether there is a day to come back to, nothing: the question would flash up.
+            if (app.planner.ready) {
+                Screens(app, onPrivacy = { onPage(LegalPage.Privacy) }, onShareLocation)
+                if (page == null) SheetLayer(app, sharedDay(app), onPage)
+            }
+            if (page != null) LegalPanelView(legal, page, onDone = { onPage(null) })
+        }
+    }
+}
+
+/** What "Start a group trip with this day" is about, while such a day is open. */
+private fun sharedDay(app: AppModel<*>): TripStart? =
+    app.links.link?.let { TripStart(it.title, if (it.plan.mode == null) it.plan.copy(mode = TravelMode.Walk) else it.plan) }
+
+@Composable
+private fun Screens(app: AppModel<*>, onPrivacy: () -> Unit, onShareLocation: () -> Unit) {
+    val planner = app.planner
     val trips = app.trips
-    val legal = app.legal
     val links = app.links
+    val camera = remember { MapCameraModel() }
+    var look by remember { mutableStateOf<Look?>(null) }
+    /** The stop of a sent day whose pin was pressed. */
+    var pressed by remember(links.openId) { mutableStateOf<Look?>(null) }
     val scope = LocalAppScope.current
-    val context = LocalContext.current
 
-    var showTimeSetter by rememberSaveable { mutableStateOf(false) }
-    var showRadius by rememberSaveable { mutableStateOf(false) }
-    var showTrip by rememberSaveable { mutableStateOf(false) }
-    var legalSection by rememberSaveable { mutableStateOf<LegalPanelSection?>(null) }
-    var unitsInTopRow by remember { mutableStateOf(true) }
-    /** "Start a group trip from this" closes the plan sheet first; the trip sheet follows. */
-    var tripAfterPlanLink by remember { mutableStateOf(false) }
+    // Left or ended: there is nothing on that screen any more, and what happened is in the message.
+    val isOver = trips.viewing && trips.trip == null && trips.joining == null && !trips.dead && !trips.opening && !trips.busy && trips.error == null
+    LaunchedEffect(isOver) { if (isOver) trips.leaveView() }
 
-    // The location provider asks through app.locationPermission and waits; only a screen can
-    // show the system dialog, so it is shown from here. After a refusal Android may answer
-    // straight away without a dialog, and the gate explains what to do instead.
-    val permission = app.locationPermission
-    val askForLocation = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-        permission.answer(result.values.any { it })
-    }
-    LaunchedEffect(permission.pending) {
-        if (permission.pending != null && !permission.isShowing) {
-            permission.isShowing = true
-            askForLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-        }
-    }
-    val useMyLocation: () -> Unit = { scope.launch { model.useDeviceLocation() } }
-
-    // On launch, try the device first; the gate appears only if that fails.
-    LaunchedEffect(Unit) {
-        if (!app.triedDeviceLocation) {
-            app.triedDeviceLocation = true
-            useMyLocation()
-        }
+    // They were in it a moment ago: for them it is no invite that does not work.
+    var wasIn by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(trips.trip != null, trips.viewing) {
+        if (trips.trip != null) wasIn = trips.viewing else if (!trips.viewing) wasIn = false
     }
 
-    // Keeps the clocks current, waking on each minute boundary while Odyssey is on screen.
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                val now = Instant.now()
-                model.tick(now)
-                delay(60_000L - now.toEpochMilli() % 60_000L)
+    val view = when {
+        links.openId != null -> linkView(app, pressed)
+        trips.viewing && !isOver -> tripView(app, wasIn, onShareLocation, onShow = { look = Look(it?.id, look?.times?.plus(1) ?: 0) })
+        else -> plannerView(app, onPrivacy)
+    }
+    val scene = lookedAt(app.mapScene(compact = !LocalFrame.current.wide), look.takeIf { trips.viewing })
+    AppFrame(
+        view.withMessage(app), scene, camera, planner.announcement,
+        onPin = { id ->
+            val stop = id.removePrefix("stop-").toIntOrNull()
+            when {
+                links.openId != null -> pressed = Look(id, pressed?.times?.plus(1) ?: 0)
+                trips.viewing -> if (stop != null) scope.launch { trips.showStop(stop) }
+                else -> press(planner, id)
             }
+        },
+        onPerson = { look = Look(it, look?.times?.plus(1) ?: 0) },
+        looks = look?.times,
+    )
+}
+
+/** Somebody pressed "Show", or something on the map. Counted, so that pressing it again moves the map again. */
+internal data class Look(val id: String?, val times: Int)
+
+/** The map looks at one person, or at everyone who is on it. */
+private fun lookedAt(scene: MapScene?, look: Look?): MapScene? {
+    if (scene == null || look == null) return scene
+    val people = scene.people.map { it.id to it.at }
+    // This person has no pin among the others, but a white dot.
+    val at = if (look.id == null) people.map { it.second } + scene.marks.map { it.at } else listOfNotNull(people.firstOrNull { it.first == look.id }?.second ?: scene.marks.firstOrNull()?.at)
+    return if (at.isEmpty()) scene else scene.copy(fit = at, focus = "person ${look.id} ${look.times}")
+}
+
+private fun press(planner: PlannerModel, id: String) {
+    when (planner.screen) {
+        Screen.Day -> planner.openStop(id)
+        // A list that is about to be replaced cannot be opened, on the map as little as in the panel.
+        Screen.Pick -> if (!planner.searching && planner.current?.state != Search.State.Empty) planner.openRow(id)
+        else -> {}
+    }
+}
+
+/** One message at a time, above the next thing to do; or by itself, where there is none. */
+private fun FrameView.withMessage(app: AppModel<*>): FrameView {
+    val message = app.planner.message ?: return this
+    val action = bar
+    return copy(bar = {
+        MessageStrip(app.planner, message)
+        action?.invoke()
+    })
+}
+
+// region The three steps
+
+private fun plannerView(app: AppModel<*>, onPrivacy: () -> Unit): FrameView {
+    val planner = app.planner
+    // A trip goes on while somebody plans. This is the way back to it.
+    val trip = app.trips.trip
+    val strip: (@Composable () -> Unit)? = trip?.let { { Strip(AnnotatedString("Your group trip is running"), Modifier.padding(bottom = 12.dp)) { LinkButton("Open it", rememberAction { app.trips.open(it.code) }) } } }
+    val top: @Composable () -> Unit = { StepBar(planner) }
+    return when (planner.screen) {
+        Screen.Say -> FrameView("say", "Say it", PanelShape.Card, top = top, bar = null) { SayScreen(planner, it, onPrivacy, strip) }
+        Screen.Where -> FrameView("where", "Where should I look?", PanelShape.Card, top = top, bar = null) { WhereScreen(planner, it, onBack = { app.back() }) }
+        // Each list is a screen of its own, with its own place to be scrolled to.
+        Screen.Pick -> FrameView(
+            "pick ${planner.current?.id ?: 0}", "Pick places", if (planner.pickIsShort) PanelShape.Content else PanelShape.Sheet, 0.67f to 0.69f, top, pickBar(planner),
+            // While something new is looked for, that is said at the top.
+            listKey = "pick ${planner.current?.id ?: 0} ${planner.searching}",
+        ) { PickScreen(planner, it, strip) }
+        Screen.Day -> FrameView("day", "Your day", PanelShape.Sheet, 0.67f to 0.72f, top, dayBar(app)) { DayScreen(planner, it, strip) }
+    }
+}
+
+// endregion
+
+// region From a link
+
+private fun linkView(app: AppModel<*>, pressed: Look?): FrameView {
+    val links = app.links
+    val menu = { app.planner.openSheet(Sheet.Menu) }
+    fun message(key: String, title: String, text: String?, button: String?, run: @Composable () -> () -> Unit) =
+        FrameView("link $key", title, PanelShape.Card, top = null, bar = null) { LinkMessage(it, title, text, button, run()) }
+    return when (val state = links.state) {
+        PlanLinkModel.State.Loading -> message("opening", "Opening the day", null, null) { {} }
+        PlanLinkModel.State.Gone ->
+            message("gone", "This link doesn't work any more", "Shared days are deleted after 30 days. Ask your friend to send it again.", ownDayText(app)) { links::close }
+        is PlanLinkModel.State.Failed -> message("failed", "I couldn't open this day", state.text, "Try again") { rememberAction(links::retry) }
+        is PlanLinkModel.State.Ready -> FrameView(
+            "link ${state.link.id}", state.link.title, PanelShape.Sheet, 0.67f to 0.72f, top = { TripBar("Odyssey", onMyDay = null, menu) }, bar = planLinkBar(app),
+        ) { PlanLinkView(app, state.link, it, pressed) }
+    }
+}
+
+private fun tripView(app: AppModel<*>, wasIn: Boolean, onShareLocation: () -> Unit, onShow: (TripMember?) -> Unit): FrameView {
+    val trips = app.trips
+    val planner = app.planner
+    fun message(key: String, title: String, text: String?, button: String?, run: @Composable () -> () -> Unit) =
+        FrameView("trip $key", title, PanelShape.Card, top = null, bar = null) { LinkMessage(it, title, text, button, run()) }
+    val trip = trips.trip
+    val code = trips.joining
+    val error = trips.error
+    return when {
+        trips.dead -> if (wasIn) {
+            message("ended", "The host ended this trip", "Everyone's place on the map is deleted, and the link doesn't work any more.", OWN_DAY) { trips::leaveView }
+        } else {
+            message("dead", "This invite doesn't work any more", "The trip has ended, or part of the link is missing. Ask your friend to send it again.", OWN_DAY) { trips::leaveView }
         }
-    }
-
-    // Debug builds: a panel named on the launch intent (see MainActivity).
-    LaunchedEffect(app.debugPanel) {
-        val raw = app.debugPanel ?: return@LaunchedEffect
-        if (raw == "trip") showTrip = true else legalSection = LegalPanelSection.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
-        app.debugPanel = null
-    }
-
-    // An invite link was opened: the next step is joining, so it is what comes up, rather than a
-    // row somebody would have to notice first.
-    LaunchedEffect(trips.joiningCode) {
-        if (trips.joiningCode != null) showTrip = true
-    }
-
-    // The plan sheet stepped aside for "Start a group trip from this": the trip sheet takes its place.
-    LaunchedEffect(links.openId) {
-        if (links.openId == null && tripAfterPlanLink) {
-            tripAfterPlanLink = false
-            showTrip = true
-        }
-    }
-
-    val sharePlan: () -> Unit = {
-        scope.launch {
-            val url = model.sharePlanLink() ?: return@launch
-            // Messages, Gmail, Quick Share, Copy…: the system share sheet, with the plan's link.
-            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url)
-            context.startActivity(Intent.createChooser(send, null))
-        }
-    }
-
-    // Back undoes the topmost thing, the way people expect on Android: the change-location
-    // sheet, then a shown plan, then a selected venue. With none of those, back leaves the app.
-    BackHandler(enabled = model.isChangingLocation && model.hasLocation) { model.cancelChangeLocation() }
-    BackHandler(enabled = !model.isChangingLocation && model.isShowingPlan && !model.isPlanning) { model.backToResults() }
-    BackHandler(enabled = !model.isChangingLocation && !model.isShowingPlan && model.hasSelection) {
-        model.selectedVenue?.let { model.toggleSelection(it.id) }
-    }
-
-    BoxWithConstraints(Modifier.fillMaxSize().background(Nocturne.canvas)) {
-        val safe = WindowInsets.safeDrawing.asPaddingValues()
-        val direction = LocalLayoutDirection.current
-        val screenHeight = maxHeight
-        val sidebar = prefersSidebar(maxWidth)
-        val sidebarWidth = sidebarWidth(maxWidth) + safe.calculateStartPadding(direction)
-        var topControlsHeight by remember { mutableStateOf(0.dp) }
-        val topInset = safe.calculateTopPadding() + topControlsHeight + 12.dp
-
-        // The camera frames content between the top controls and the sheet.
-        LaunchedEffect(topInset) { model.camera.topInset = topInset.value.toDouble() }
-
-        val dim by animateFloatAsState(if (model.isMapDimmed) 1f else 0f, tween(600), label = "mapDim")
-        MapCanvas(
-            scene = MapScene.of(
-                model = model,
-                safe = safe,
-                trip = trips.trip,
-                // Landscape only: the sidebar covers this much of the map.
-                leadingInset = if (sidebar) sidebarWidth else 0.dp,
-                memberRoute = trips.routePath(model.location?.coordinate),
-                headingFor = trips.route?.stop?.index,
-            ),
-            camera = model.camera,
-            onSelect = model::toggleSelection,
-            modifier = Modifier.fillMaxSize(),
-        )
-        // The gate dims the map (on the web: brightness .55, saturate .6, blur 2px over .6s). A
-        // scrim does it here: a Google map draws on its own surface, which colour filters miss.
-        if (dim > 0f) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.5f * dim))
-                    // While dimmed the map is scenery: touches stop here.
-                    .then(if (model.isMapDimmed) Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } } else Modifier),
-            )
-        }
-
-        when (model.phase) {
-            PlannerPhase.NeedsLocation -> LocationGateView(model, bottomInset = safe.calculateBottomPadding(), onUseMyLocation = useMyLocation)
-            // State B: the centred glass toast, as on the iPhone.
-            PlannerPhase.Locating -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LocatingToast(model.locatingMessage) }
-            else -> if (sidebar) {
-                SidebarLayers(
-                    app = app,
-                    width = sidebarWidth,
-                    onChangeTime = { showTimeSetter = true },
-                    onUnitsInTopRow = { unitsInTopRow = it },
-                    showsUnits = !unitsInTopRow,
-                    onChangeRadius = { showRadius = true },
-                    onOpenTrip = { showTrip = true },
-                    onOpenLegal = { legalSection = it },
-                    onSharePlan = sharePlan,
+        trip != null -> FrameView(
+            "trip ${trip.code}", "Group trip: ${trip.name}", PanelShape.Sheet, 0.62f to 0.66f,
+            top = {
+                TripBar(
+                    trip.name,
+                    onMyDay = if (planner.hasOwnDay) ({
+                        trips.leaveView()
+                        if (planner.day != null && planner.screen != Screen.Day) planner.goTo(Screen.Day)
+                    }) else null,
+                    onMenu = { planner.openSheet(Sheet.Menu) },
                 )
-            } else {
-                // Top controls, measured so the sheet and the camera know what they cover.
-                val density = LocalDensity.current
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(top = safe.calculateTopPadding() + 6.dp)
-                        .onSizeChanged { topControlsHeight = with(density) { it.height.toDp() } },
-                ) {
-                    TopControls(model, onChangeTime = { showTimeSetter = true }, isTripMember = trips.isMember, onUnitsInTopRow = { unitsInTopRow = it })
-                }
-
-                // Appears once the user has panned away; returns to their position.
-                AnimatedVisibility(
-                    visible = model.camera.hasPannedAway,
-                    enter = fadeIn() + scaleIn(initialScale = 0.85f),
-                    exit = fadeOut() + scaleOut(targetScale = 0.85f),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 16.dp, bottom = min(model.sheetHeight.dp, screenHeight * 0.6f) + 12.dp),
-                ) { RecenterButton(onClick = { model.recenterMap() }) }
-
-                // Rises with the keyboard, so the field being typed in stays visible.
-                Box(Modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.BottomCenter) {
-                    BottomSheet(
-                        model = model,
-                        maxHeight = max(200.dp, screenHeight - topControlsHeight - safe.calculateTopPadding() - 24.dp),
-                        bottomInset = safe.calculateBottomPadding(),
-                        showsUnits = !unitsInTopRow,
-                        onChangeRadius = { showRadius = true },
-                        legal = legal,
-                        trips = trips,
-                        onOpenTrip = { showTrip = true },
-                        onOpenLegal = { legalSection = it },
-                        onSharePlan = sharePlan,
-                    )
-                }
-            }
-        }
-
-        // Change-location sheet over everything: map, results, selection and plan stay exactly
-        // as they are underneath until a new location actually resolves.
-        AnimatedVisibility(
-            visible = model.isChangingLocation && model.hasLocation,
-            enter = fadeIn() + slideInVertically { it / 3 },
-            exit = fadeOut() + slideOutVertically { it / 3 },
-        ) {
-            LocationGateView(model, bottomInset = safe.calculateBottomPadding(), onUseMyLocation = useMyLocation)
-        }
-
-        val toast = model.toast
-        AnimatedVisibility(
-            visible = toast != null,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = topInset + 4.dp, start = 16.dp, end = 16.dp),
-        ) {
-            if (toast != null) ToastView(toast, onDismiss = { model.dismissToast() })
-        }
-    }
-
-    if (showTimeSetter) {
-        GlassSheet(onDismiss = { showTimeSetter = false }) { TimeSetterView(model, onDone = { showTimeSetter = false }) }
-    }
-    if (showRadius) {
-        GlassSheet(onDismiss = { showRadius = false }) { RadiusSheet(model, onDone = { showRadius = false }) }
-    }
-    legalSection?.let { section ->
-        GlassSheet(onDismiss = { legalSection = null }, full = true) {
-            LegalPanelView(legal, section, onDone = { legalSection = null })
-        }
-    }
-    // A plan someone sent. Its one button starts a group trip from it, which is the trip sheet's
-    // job, so this sheet steps aside first and the trip sheet takes its place.
-    if (links.openId != null) {
-        GlassSheet(onDismiss = { links.close() }, scrolls = true) {
-            PlanLinkView(
-                links = links,
-                trips = trips,
-                timeFormat = model.timeFormat,
-                onStartTrip = { link ->
-                    scope.launch {
-                        if (trips.trip != null) trips.sharePlan(link.title, link.tripStops) else trips.startTrip(link.title, link.tripStops)
-                    }
-                    tripAfterPlanLink = true
-                    links.close()
-                },
-                onDone = { links.close() },
-            )
-        }
-    }
-    // The group trip, in a sheet of its own: it scrolls and rises above the keyboard.
-    if (showTrip) {
-        GlassSheet(
-            onDismiss = {
-                showTrip = false
-                // Closed without signing in: "Start a group trip from this" is off.
-                trips.forgetPendingPlan()
             },
-            scrolls = true,
-        ) {
-            GroupTripView(trips, onSignIn = onSignIn, onDone = {
-                showTrip = false
-                trips.forgetPendingPlan()
-            })
-        }
+            bar = tripBar(trips),
+        ) { TripScreen(app, it, onShareLocation, onShow) }
+        code != null -> FrameView("invite $code", "A friend invited you to a group trip", PanelShape.Card, top = null, bar = null) { InviteScreen(trips, code, it) }
+        error != null -> message("failed", "I couldn't open this trip", error, "Try again") { rememberAction(trips::retry) }
+        else -> message("opening", "Opening the trip", null, null) { {} }
     }
 }
 
-/**
- * Wide enough for a sidebar beside the map, rather than a sheet over it. The question is the
- * width actually given, not the orientation: a tablet in split screen is landscape while holding
- * a slice narrower than a phone, and a tablet in portrait is wider than a phone held sideways.
- */
-private fun prefersSidebar(width: Dp): Boolean = width >= 700.dp
-
-/** Never less than a portrait phone's width, or the controls row squeezes; never so much of a tablet that the map becomes the smaller half. */
-private fun sidebarWidth(width: Dp): Dp = min(460.dp, max(400.dp, width * 0.38f))
-
-/**
- * A bottom sheet over a short, wide screen eats most of it and leaves a letterbox of map. Given
- * the width, the same content becomes a left sidebar instead: the shape the desktop web console
- * already uses, for the same reason. The map is the thing, and it wants the width.
- */
-@Composable
-private fun SidebarLayers(
-    app: AppViewModel,
-    width: Dp,
-    onChangeTime: () -> Unit,
-    onUnitsInTopRow: (Boolean) -> Unit,
-    showsUnits: Boolean,
-    onChangeRadius: () -> Unit,
-    onOpenTrip: () -> Unit,
-    onOpenLegal: (LegalPanelSection) -> Unit,
-    onSharePlan: () -> Unit,
-) {
-    val model = app.planner
-    val safe = WindowInsets.safeDrawing.asPaddingValues()
-    val direction = LocalLayoutDirection.current
-    Row(Modifier.fillMaxSize()) {
-        // The panel runs under the status bar and the camera cut-out so no strip of map shows
-        // along either edge; the content is inset instead.
-        Column(
-            Modifier
-                .width(width)
-                .fillMaxHeight()
-                .glass(androidx.compose.ui.graphics.RectangleShape, tint = 0.88f)
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(
-                    start = safe.calculateStartPadding(direction),
-                    top = safe.calculateTopPadding() + 10.dp,
-                    bottom = safe.calculateBottomPadding(),
-                ),
-        ) {
-            TopControls(model, onChangeTime = onChangeTime, isTripMember = app.trips.isMember, onUnitsInTopRow = onUnitsInTopRow)
-            SheetContent(
-                model = model,
-                showsUnits = showsUnits,
-                onChangeRadius = onChangeRadius,
-                legal = app.legal,
-                trips = app.trips,
-                onOpenTrip = onOpenTrip,
-                onOpenLegal = onOpenLegal,
-                onSharePlan = onSharePlan,
-            )
-        }
-        Box(Modifier.width(1.dp).fillMaxHeight().background(Nocturne.hairline()))
-        Box(
-            Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .padding(end = safe.calculateEndPadding(direction) + 16.dp, bottom = safe.calculateBottomPadding() + 16.dp),
-            contentAlignment = Alignment.BottomEnd,
-        ) {
-            androidx.compose.animation.AnimatedVisibility(
-                visible = model.camera.hasPannedAway,
-                enter = fadeIn() + scaleIn(initialScale = 0.85f),
-                exit = fadeOut() + scaleOut(targetScale = 0.85f),
-            ) { RecenterButton(onClick = { model.recenterMap() }) }
-        }
-    }
-}
-
-/** The system sheet dressed as a Nocturne glass panel. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun GlassSheet(
-    onDismiss: () -> Unit,
-    full: Boolean = false,
-    scrolls: Boolean = false,
-    content: @Composable () -> Unit,
-) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        // A full sheet opens all the way; the others can rest half open.
-        sheetState = rememberBottomSheetState(
-            SheetValue.Hidden,
-            if (full) setOf(SheetValue.Hidden, SheetValue.Expanded) else setOf(SheetValue.Hidden, SheetValue.PartiallyExpanded, SheetValue.Expanded),
-        ),
-        shape = SheetShape,
-        containerColor = Nocturne.glassTint.copy(alpha = 0.97f),
-        contentColor = Nocturne.text,
-        scrimColor = Color.Black.copy(alpha = 0.45f),
-        dragHandle = { SheetHandle(Modifier.padding(top = 8.dp, bottom = 4.dp)) },
-    ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .then(if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier),
-        ) { content() }
-    }
-}
+// endregion

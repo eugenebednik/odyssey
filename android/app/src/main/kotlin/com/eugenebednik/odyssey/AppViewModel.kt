@@ -2,96 +2,160 @@ package com.eugenebednik.odyssey
 
 import android.app.Activity
 import android.app.Application
+import android.text.format.DateFormat
+import androidx.browser.auth.AuthTabIntent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.DefaultLifecycleObserver
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.viewModelScope
 import com.eugenebednik.odyssey.core.ApiClient
-import com.eugenebednik.odyssey.core.AppLink
+import com.eugenebednik.odyssey.core.AppModel
+import com.eugenebednik.odyssey.core.HandOver
 import com.eugenebednik.odyssey.core.LegalModel
-import com.eugenebednik.odyssey.core.PlanLinkModel
-import com.eugenebednik.odyssey.core.PlannerModel
-import com.eugenebednik.odyssey.core.TripModel
+import com.eugenebednik.odyssey.core.Message
+import com.eugenebednik.odyssey.core.PermissionState
+import com.eugenebednik.odyssey.core.TimeFormat
 import com.eugenebednik.odyssey.services.AppConfig
+import com.eugenebednik.odyssey.services.AppleSignIn
 import com.eugenebednik.odyssey.services.FusedLocationProvider
-import com.eugenebednik.odyssey.services.FusedLocationWatcher
 import com.eugenebednik.odyssey.services.GoogleSignIn
+import com.eugenebednik.odyssey.services.Identity
 import com.eugenebednik.odyssey.services.KeystoreTokenStore
 import com.eugenebednik.odyssey.services.LocationPermission
 import com.eugenebednik.odyssey.services.SharedPreferencesLegalStore
 import com.eugenebednik.odyssey.services.SharedPreferencesStore
 import com.eugenebednik.odyssey.services.SharedPreferencesTrips
+import com.eugenebednik.odyssey.services.SignInFailure
+import com.eugenebednik.odyssey.services.dayFile
+import com.eugenebednik.odyssey.services.fusedLocationWatch
+import com.eugenebednik.odyssey.ui.LegalPage
+import com.eugenebednik.odyssey.ui.Phone
 import kotlinx.coroutines.launch
 
 /**
  * The app's models, built once and kept across rotation, the counterpart of OdysseyApp's @State.
- * Their work runs in [viewModelScope], on the main thread.
+ * Their work runs in [viewModelScope], on the main thread. When the system closes the app in the
+ * background all of this goes; the day comes back from its file (`dayFile`).
  */
 class AppViewModel(application: Application) : AndroidViewModel(application) {
-    val api = ApiClient(AppConfig.apiBaseUrl, accountStore = KeystoreTokenStore(application))
-    val locationPermission = LocationPermission()
-    val planner = PlannerModel(api, FusedLocationProvider(application, locationPermission), SharedPreferencesStore(application))
-    val legal = LegalModel(api, SharedPreferencesLegalStore(application))
+    private val api = ApiClient(AppConfig.apiBaseUrl, accountStore = KeystoreTokenStore(application))
     private val tripStore = SharedPreferencesTrips(application)
-    val trips = TripModel(api, FusedLocationWatcher(application), tripStore, tripStore, viewModelScope)
-    val links = PlanLinkModel(api)
     private val google = GoogleSignIn()
+    private val apple = AppleSignIn()
+    val locationPermission = LocationPermission()
+    val legal = LegalModel(api, SharedPreferencesLegalStore(application))
 
-    /**
-     * Whether the launch-time "try the device first" has run. Kept here, not in the screen, so
-     * turning the phone (which rebuilds the screen) does not locate again.
-     */
-    var triedDeviceLocation = false
+    val app = AppModel(
+        api = api,
+        location = FusedLocationProvider(application, locationPermission),
+        watcher = fusedLocationWatch(application),
+        preferences = SharedPreferencesStore(application),
+        dayStore = dayFile(application),
+        passes = tripStore,
+        leftTrips = tripStore,
+        scope = viewModelScope,
+        defaultTimeFormat = if (DateFormat.is24HourFormat(application)) TimeFormat.H24 else TimeFormat.H12,
+    )
 
-    /** Debug builds only: a panel to open on launch, from `adb shell am start -e odysseyPanel privacy`. */
-    var debugPanel: String? by mutableStateOf(null)
+    /** One of the four texts about Odyssey is open, over everything else. */
+    var page: LegalPage? by mutableStateOf(null)
 
-    /**
-     * Sharing runs only while Odyssey is on screen. Leaving it stops the device reporting
-     * without withdrawing consent (the position already sent ages out on its own), which is
-     * what lets the privacy policy say "only while the app is open". The process lifecycle,
-     * not the activity's, so turning the phone does not count as leaving.
-     */
-    private val leaving = object : DefaultLifecycleObserver {
-        override fun onStop(owner: LifecycleOwner) = trips.stopWatching()
-    }
+    // region The location
 
-    init {
-        ProcessLifecycleOwner.get().lifecycle.addObserver(leaving)
-        viewModelScope.launch { trips.restore() }
-    }
+    /** What the phone says now. Each time the app comes to the front, and after its own question. */
+    fun checkPermission() = app.permissionChanged(locationPermission.state(getApplication<Application>()))
 
-    val canSignIn: Boolean get() = google.isConfigured
+    /** The phone's own question has been answered. */
+    fun answered(granted: Boolean) = locationPermission.answer(granted, ::checkPermission)
 
-    /** A tapped trip or plan link: through App Links for https, or the odyssey:// scheme. */
-    fun open(link: AppLink) {
+    /** "Show me on the map". Pressing it is what the location is asked for, so the question comes now. */
+    fun shareLocation() {
         viewModelScope.launch {
-            when (link) {
-                is AppLink.Trip -> trips.open(link.code)
-                is AppLink.Plan -> links.open(link.id)
-            }
+            if (locationPermission.state(getApplication<Application>()) != PermissionState.Granted) locationPermission.request()
+            checkPermission()
+            app.trips.startSharing()
         }
     }
 
-    /** Carries out "Sign in with Google" and hands the identity token to the trip model. */
-    fun signIn(activity: Activity) {
+    // endregion
+
+    // region Signing in
+
+    /** Something before the API was asked. What the API says is in `trips.error`. */
+    var signInProblem: String? by mutableStateOf(null)
+        private set
+
+    /** Apple's page is open in the browser for this attempt. */
+    private var attempt: AppleSignIn.Attempt? = null
+
+    private fun signIn(provider: Phone.Provider, ask: suspend () -> Identity) {
+        signInProblem = null
+        app.trips.dismissError()
         viewModelScope.launch {
             try {
-                val identity = google.signIn(activity)
-                trips.signIn("google", identity.idToken, identity.displayName)
-            } catch (_: GoogleSignIn.Failure.Cancelled) {
-                // Backing out of the sheet is not an error worth shouting about.
-            } catch (failure: GoogleSignIn.Failure) {
-                trips.reportSignInProblem(failure.message ?: "Could not sign in with Google. Try again.")
+                val identity = ask()
+                app.trips.signIn(provider.wire, identity.idToken, identity.displayName)
+            } catch (_: SignInFailure.Cancelled) {
+                // Backing out is a choice.
+            } catch (failure: SignInFailure) {
+                signInProblem = failure.message
             }
         }
     }
 
-    override fun onCleared() {
-        ProcessLifecycleOwner.get().lifecycle.removeObserver(leaving)
+    fun signInWithGoogle(activity: Activity) = signIn(Phone.Provider.Google) {
+        if (AppConfig.googleWebClientId.isEmpty() && AppConfig.hasMockIdentity) mock(Phone.Provider.Google) else google.signIn(activity)
     }
+
+    /** [open] shows Apple's page in the browser that is named. The answer comes to [appleAnswered]. */
+    fun signInWithApple(activity: Activity, open: (AppleSignIn.Attempt, browser: String) -> Unit) {
+        if (AppConfig.hasMockIdentity) return signIn(Phone.Provider.Apple) { mock(Phone.Provider.Apple) }
+        signInProblem = null
+        app.trips.dismissError()
+        try {
+            val browser = AppleSignIn.browser(activity) ?: throw SignInFailure.Because(AppleSignIn.NEEDS_CHROME)
+            open(apple.begin().also { attempt = it }, browser)
+        } catch (failure: SignInFailure) {
+            signInProblem = failure.message
+        }
+    }
+
+    fun appleAnswered(resultCode: Int, answer: String?) {
+        // None: the system closed the app while Apple's page was open. There is nothing to check the
+        // answer against, so it is not used.
+        val asked = attempt ?: return
+        attempt = null
+        signIn(Phone.Provider.Apple) {
+            if (resultCode != AuthTabIntent.RESULT_OK || answer == null) throw AppleSignIn.failure(resultCode)
+            apple.finish(asked, answer)
+        }
+    }
+
+    /** What the API of a development machine takes for a sign-in. */
+    private fun mock(provider: Phone.Provider) = Identity("mock:${provider.wire}-local:local@example.com:Traveller", null)
+
+    // endregion
+
+    // region Handing over
+
+    /** The phone's own menu is up for this. Kept here, so that a rebuilt screen does not open it again. */
+    var inMenu: HandOver? = null
+
+    /** The share menu is closed. [sent] = something was chosen in it. */
+    fun linkHandedOver(sent: Boolean) {
+        if (app.planner.handOver !is HandOver.Link) return
+        if (sent) app.planner.closeSheet()
+        app.planner.handedOver(sent)
+    }
+
+    /** [open] = the file can be looked at; null = nobody chose where to put it, or it did not work. */
+    fun pdfSaved(open: (() -> Unit)?) {
+        if (app.planner.handOver !is HandOver.Pdf) return
+        if (open != null) app.planner.closeSheet()
+        app.planner.handedOver(open != null)
+        if (open != null) app.planner.tell(Message("Your day is saved as a PDF.", action = Message.Action("Open", open), seconds = 10))
+    }
+
+    // endregion
 }

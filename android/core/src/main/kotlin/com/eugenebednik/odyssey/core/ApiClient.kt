@@ -1,15 +1,19 @@
 package com.eugenebednik.odyssey.core
 
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.time.Instant
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.ceil
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -26,39 +30,65 @@ import okhttp3.Response
 
 // region Errors
 
-sealed class ApiError(message: String) : Exception(message) {
-    data class Unauthenticated(override val message: String) : ApiError(message)
-    data class TokenExpired(override val message: String) : ApiError(message)
-    data class Validation(override val message: String, val details: Map<String, List<String>>) : ApiError(message)
-    data class NotFound(val code: String, override val message: String) : ApiError(message)
-
-    /** The trip is gone and you were in it: the host ended it early. */
-    data class TripEnded(override val message: String) : ApiError(message)
-
-    /** [retryAfter] is in seconds, from the `Retry-After` header. */
-    data class RateLimited(val retryAfter: Double?, override val message: String) : ApiError(message)
-    data class Upstream(override val message: String) : ApiError(message)
-    data class Server(val status: Int, val code: String, override val message: String) : ApiError(message)
-    data class Transport(override val message: String) : ApiError(message)
-    data class Decoding(override val message: String) : ApiError(message)
-
-    /** Short copy that is safe to show in the UI. */
+/** Anything that went wrong with a request. [code] is the API's own, or one of those below when there was no answer. */
+class ApiError(
+    val code: String,
+    /** The HTTP status; 0 when no answer came. */
+    val status: Int = 0,
+    override val message: String = "Request failed.",
+    val details: Map<String, List<String>> = emptyMap(),
+    /** Seconds, from `Retry-After` on 429. */
+    val retryAfter: Int? = null,
+) : Exception(message) {
+    /** Short, human copy. It never echoes server internals. */
     val userMessage: String
-        get() = when (this) {
-            is Unauthenticated, is TokenExpired -> "Your session expired. Please try again."
-            is Validation -> details.values.firstOrNull()?.firstOrNull() ?: message
-            is NotFound ->
-                if (code == "location_not_found") "I couldn’t find that place. Try a city or neighbourhood." else message
-            is TripEnded -> message
-            is RateLimited ->
-                if (retryAfter != null && retryAfter > 0) "Too many requests — try again in ${ceil(retryAfter).toInt()}s."
-                else "Too many requests — try again in a moment."
-            is Upstream -> "The venue service is unavailable right now. Try again shortly."
-            is Server -> "Something went wrong on our side. Try again."
-            is Transport -> "Can’t reach Odyssey. Check your connection."
-            is Decoding -> "Odyssey sent something I couldn’t read."
+        get() = when (code) {
+            OFFLINE -> "You seem to be offline."
+            TIMEOUT -> "It took too long."
+            "rate_limited" ->
+                if (retryAfter != null) "That was a lot at once. Try again in $retryAfter seconds." else "That was a lot at once. Try again in a moment."
+            "location_not_found" -> "I couldn't find that place. Try a city or neighbourhood."
+            "validation_failed" -> details.values.firstOrNull()?.firstOrNull() ?: message
+            "upstream_failed" -> "Venue data is unavailable right now. Try again shortly."
+            // Group trips and accounts.
+            "trip_ended" -> "The host ended this trip."
+            "trip_not_found" -> "This invite doesn't work any more."
+            "not_a_member" -> "Open the invite link again to rejoin this trip."
+            "not_the_host" -> "Only the person who started this trip can end it."
+            "trip_full" -> "This trip is full. Ask your friend to make room."
+            "sign_in_required" -> "Sign in to start a group trip."
+            "sign_in_unavailable" -> "That way of signing in is not set up yet."
+            "identity_rejected" -> "That sign-in could not be verified. Try again."
+            // The API writes its 4xx messages for people. A 5xx can carry internals (a driver's
+            // SQLSTATE, a stack frame), and those are never shown, whatever the server said.
+            else ->
+                if (status in 400..499) message.trim().ifEmpty { "Please try again." } else "Something went wrong on our side. Try again in a moment."
         }
+
+    /**
+     * Whether doing exactly the same thing again can work: no connection, too many requests, or a
+     * server that is having trouble. Everything else needs something to change first.
+     */
+    val canRetry: Boolean
+        // A missing sign-in is a 503, but not a passing one: this deployment has no such sign-in.
+        get() = code != "sign_in_unavailable" && (status == 0 || status == 429 || status >= 500)
+
+    override fun toString(): String = "ApiError($code, $status)"
+
+    companion object {
+        const val OFFLINE = "network_error"
+        const val TIMEOUT = "timeout"
+
+        /** It answered, but not with what the contract says. */
+        const val UNREADABLE = "unreadable"
+    }
 }
+
+/** What to tell somebody about any failure at all. One that is not the API's is a fault in our own code, and says so. */
+fun describeError(error: Throwable): String =
+    (error as? ApiError)?.userMessage ?: "Odyssey hit an unexpected problem. Closing the app and opening it again usually clears it."
+
+fun canRetry(error: Throwable): Boolean = (error as? ApiError)?.canRetry == true
 
 // endregion
 
@@ -121,9 +151,10 @@ class OkHttpTransport(private val client: OkHttpClient = defaultClient()) : Http
     }
 
     companion object {
+        /** Its own limits lie above those of [ApiClient], which knows how long each question may take. */
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
-            .callTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(60, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
             .build()
     }
 }
@@ -132,20 +163,60 @@ class OkHttpTransport(private val client: OkHttpClient = defaultClient()) : Http
 
 // region API surface
 
-/** What the planner needs from the backend; [ApiClient] in production, fakes in tests. */
+/**
+ * What the planner needs from the backend; [ApiClient] in production, fakes in tests. A request
+ * nobody is waiting for any more is stopped by cancelling the coroutine that made it.
+ */
 interface OdysseyApi {
     suspend fun searchLocations(query: String): List<LocationResult>
     suspend fun reverseGeocode(coordinate: Coordinate): LocationResult
     suspend fun context(location: Coordinate, localTime: String): ContextResponse
     suspend fun searchVenues(request: VenueSearchRequest): VenueSearchResponse
     suspend fun travelTimes(request: TravelTimesRequest): TravelTimesResponse
-    suspend fun plan(request: PlanRequest): PlanResult
+    suspend fun plan(request: PlanRequest): DayPlan
 
-    /** Keeps the plan for 30 days under a link anyone can open. Pressing Share is the request. */
-    suspend fun createPlanLink(title: String, plan: PlanLinkPlan): CreatedPlanLink
+    /** The bytes of a PDF. */
+    suspend fun planPdf(request: PlanPdfRequest): ByteArray
 
-    /** Public endpoint: no session, no token. */
-    suspend fun legal(ifNoneMatch: String?): LegalFetch
+    /** Makes /p/{id}: the stops and their times, for 30 days, for anyone who has the link. */
+    suspend fun createPlanLink(title: String, plan: TripPlan): CreatedPlanLink
+
+    /** Opens /p/{id}. An expired link and a wrong one both come back as `shared_plan_not_found`. */
+    suspend fun planLink(id: String): PlanLink
+
+    /** Gets the session before anybody needs it, which also wakes the API. Never throws. */
+    suspend fun warmUp()
+}
+
+/** What the group trip needs from it. */
+interface TripApi {
+    val isSignedIn: Boolean
+
+    /** Which providers this deployment can use; empty until a session response has been read. */
+    val signInProviders: List<String>
+    suspend fun loadSignInProviders(): List<String>
+    suspend fun signIn(provider: String, idToken: String, name: String?): Account
+    fun signOut()
+    suspend fun me(): Account
+    suspend fun deleteAccount()
+
+    suspend fun createTrip(name: String): TripResponse
+    suspend fun myTrips(): List<Trip>
+    suspend fun joinTrip(code: String, displayName: String): TripResponse
+
+    /**
+     * Whether an invite still leads anywhere, asked before anybody types a name for it. The answer
+     * is yes or no: not what the trip is called, whose it is, or how many are in it.
+     */
+    suspend fun tripIsOpen(code: String): Boolean
+    suspend fun trip(code: String, pass: String): Trip
+    suspend fun putPosition(code: String, pass: String, lat: Double, lng: Double, accuracyM: Int?): Trip
+    suspend fun stopSharing(code: String, pass: String): Trip
+    suspend fun leaveTrip(code: String, pass: String)
+    suspend fun endTrip(code: String, pass: String)
+    suspend fun sharePlan(code: String, pass: String, title: String, plan: TripPlan): Trip
+    suspend fun unsharePlan(code: String, pass: String): Trip
+    suspend fun memberRoute(code: String, pass: String, origin: Coordinate, mode: TravelMode, localTime: String, stopIndex: Int? = null): MemberRoute
 }
 
 // endregion
@@ -158,7 +229,7 @@ class ApiClient(
     private val now: () -> Instant = { Instant.now() },
     private val accountStore: AccountTokenStoring = InMemoryAccountTokenStore(),
     private val client: ClientKind = ClientKind.Android,
-) : OdysseyApi {
+) : OdysseyApi, TripApi, LegalFetching {
     private val baseUrl = baseUrl.trimEnd('/')
 
     // The anonymous session token lives in memory only, never on disk.
@@ -178,9 +249,9 @@ class ApiClient(
     /** Whether a session response has been read yet: only that says which providers exist. */
     @Volatile private var providersKnown = false
 
-    val isSignedIn: Boolean get() = accountToken != null
+    override val isSignedIn: Boolean get() = accountToken != null
 
-    val signInProviders: List<String> get() = providers
+    override val signInProviders: List<String> get() = providers
 
     /**
      * The same list, asked for when no session response has been read yet. A launch that starts
@@ -188,7 +259,7 @@ class ApiClient(
      * list would still be empty at the one moment it is needed: right after signing out, when
      * the trip screen would then say that signing in is not set up.
      */
-    suspend fun loadSignInProviders(): List<String> {
+    override suspend fun loadSignInProviders(): List<String> {
         if (providersKnown) return providers
         return freshSession(force = true).signInProviders
     }
@@ -200,7 +271,7 @@ class ApiClient(
      * account. The API verifies the token's signature against the provider's published keys
      * before believing any of it.
      */
-    suspend fun signIn(provider: String, idToken: String, name: String?): Account {
+    override suspend fun signIn(provider: String, idToken: String, name: String?): Account {
         val body = buildJsonObject {
             put("provider", provider)
             put("idToken", idToken)
@@ -215,15 +286,15 @@ class ApiClient(
         return result.account
     }
 
-    fun signOut() {
+    override fun signOut() {
         accountToken = null
         accountStore.write(null)
     }
 
-    suspend fun me(): Account = decode(AccountWrapper.serializer(), send("v1/me", null, method = "GET")).account
+    override suspend fun me(): Account = decode(AccountWrapper.serializer(), send("v1/me", null, method = "GET")).account
 
-    /** Erasure: the account, its trips, everyone's position inside them, and its saved plans. */
-    suspend fun deleteAccount() {
+    /** Erasure: the account, its trips, and everyone's positions in them. */
+    override suspend fun deleteAccount() {
         send("v1/me", null, method = "DELETE")
         signOut()
     }
@@ -232,21 +303,29 @@ class ApiClient(
 
     // region Group trips
 
-    suspend fun createTrip(name: String): TripResponse =
+    override suspend fun createTrip(name: String): TripResponse =
         decode(TripResponse.serializer(), send("v1/trips", encode(buildJsonObject { put("name", name) })))
 
-    suspend fun myTrips(): List<Trip> = decode(TripsWrapper.serializer(), send("v1/trips", null, method = "GET")).trips
+    override suspend fun myTrips(): List<Trip> = decode(TripsWrapper.serializer(), send("v1/trips", null, method = "GET")).trips
 
-    suspend fun joinTrip(code: String, displayName: String): TripResponse = decode(
+    override suspend fun joinTrip(code: String, displayName: String): TripResponse = decode(
         TripResponse.serializer(),
         send("v1/trips/${Url.pathSegment(code)}/join", encode(buildJsonObject { put("displayName", displayName) })),
     )
 
-    suspend fun trip(code: String, pass: String): Trip =
+    override suspend fun tripIsOpen(code: String): Boolean = try {
+        send("v1/trips/${Url.pathSegment(code)}/open", null, method = "GET")
+        true
+    } catch (error: ApiError) {
+        if (error.code != "trip_not_found" && error.code != "trip_ended") throw error
+        false
+    }
+
+    override suspend fun trip(code: String, pass: String): Trip =
         decode(TripWrapper.serializer(), send("v1/trips/${Url.pathSegment(code)}", null, method = "GET", headers = pass(pass))).trip
 
     /** Overwrites the one position held for you. There is no second row to write. */
-    suspend fun putPosition(code: String, pass: String, lat: Double, lng: Double, accuracyM: Int?): Trip {
+    override suspend fun putPosition(code: String, pass: String, lat: Double, lng: Double, accuracyM: Int?): Trip {
         val body = encode(PositionBody.serializer(), PositionBody(lat, lng, accuracyM))
         return decode(
             TripWrapper.serializer(),
@@ -255,16 +334,16 @@ class ApiClient(
     }
 
     /** Withdrawing: the coordinates are erased on the server, not merely no longer sent. */
-    suspend fun stopSharing(code: String, pass: String): Trip = decode(
+    override suspend fun stopSharing(code: String, pass: String): Trip = decode(
         TripWrapper.serializer(),
         send("v1/trips/${Url.pathSegment(code)}/me/position", null, method = "DELETE", headers = pass(pass)),
     ).trip
 
-    suspend fun leaveTrip(code: String, pass: String) {
+    override suspend fun leaveTrip(code: String, pass: String) {
         send("v1/trips/${Url.pathSegment(code)}/me", null, method = "DELETE", headers = pass(pass))
     }
 
-    suspend fun endTrip(code: String, pass: String) {
+    override suspend fun endTrip(code: String, pass: String) {
         send("v1/trips/${Url.pathSegment(code)}", null, method = "DELETE", headers = pass(pass))
     }
 
@@ -272,8 +351,8 @@ class ApiClient(
      * Puts the day plan on the trip, where everyone in it sees the same one. A trip holds one, so
      * this replaces whatever was there.
      */
-    suspend fun sharePlan(code: String, pass: String, title: String, stops: List<SharedPlanStop>): Trip {
-        val body = encode(SharePlanBody.serializer(), SharePlanBody(title, SharedPlanPayload(stops)))
+    override suspend fun sharePlan(code: String, pass: String, title: String, plan: TripPlan): Trip {
+        val body = encode(TitledPlan.serializer(), TitledPlan(title, plan))
         return decode(
             TripWrapper.serializer(),
             send("v1/trips/${Url.pathSegment(code)}/plan", body, method = "PUT", headers = pass(pass)),
@@ -284,13 +363,13 @@ class ApiClient(
      * Your own way to where the group is going. Without [stopIndex] the server reads the plan's
      * timetable, so three clients cannot disagree about where the group is.
      */
-    suspend fun memberRoute(
+    override suspend fun memberRoute(
         code: String,
         pass: String,
         origin: Coordinate,
         mode: TravelMode,
         localTime: String,
-        stopIndex: Int? = null,
+        stopIndex: Int?,
     ): MemberRoute {
         val body = encode(MemberRouteBody.serializer(), MemberRouteBody(origin, mode.wire, localTime, stopIndex))
         return decode(
@@ -299,7 +378,7 @@ class ApiClient(
         )
     }
 
-    suspend fun unsharePlan(code: String, pass: String): Trip = decode(
+    override suspend fun unsharePlan(code: String, pass: String): Trip = decode(
         TripWrapper.serializer(),
         send("v1/trips/${Url.pathSegment(code)}/plan", null, method = "DELETE", headers = pass(pass)),
     ).trip
@@ -327,23 +406,23 @@ class ApiClient(
         post("v1/context", ContextRequest.serializer(), ContextRequest(location, localTime), ContextResponse.serializer())
 
     override suspend fun searchVenues(request: VenueSearchRequest): VenueSearchResponse =
-        post("v1/venues/search", VenueSearchRequest.serializer(), request, VenueSearchResponse.serializer())
+        post("v1/venues/search", VenueSearchRequest.serializer(), request, VenueSearchResponse.serializer(), SLOW_TIMEOUT)
 
     override suspend fun travelTimes(request: TravelTimesRequest): TravelTimesResponse =
         post("v1/travel-times", TravelTimesRequest.serializer(), request, TravelTimesResponse.serializer())
 
-    override suspend fun plan(request: PlanRequest): PlanResult {
-        val response = send("v1/plans", encode(PlanRequest.serializer(), request))
-        return PlanResult(decode(DayPlan.serializer(), response), response.text)
-    }
+    override suspend fun plan(request: PlanRequest): DayPlan =
+        post("v1/plans", PlanRequest.serializer(), request, DayPlan.serializer(), SLOW_TIMEOUT)
 
-    override suspend fun createPlanLink(title: String, plan: PlanLinkPlan): CreatedPlanLink {
-        val body = encode(PlanLinkBody.serializer(), PlanLinkBody(title.take(80), plan))
+    override suspend fun planPdf(request: PlanPdfRequest): ByteArray =
+        send("v1/plans/pdf", encode(PlanPdfRequest.serializer(), request), timeout = SLOW_TIMEOUT, accept = "application/pdf, application/json").body
+
+    override suspend fun createPlanLink(title: String, plan: TripPlan): CreatedPlanLink {
+        val body = encode(TitledPlan.serializer(), TitledPlan(title.take(80), plan))
         return decode(PlanLinkCreatedWrapper.serializer(), send("v1/plans/shared", body)).sharedPlan
     }
 
-    /** Opens /p/{id}. An expired link and a wrong one both come back as [ApiError.NotFound]. */
-    suspend fun planLink(id: String): PlanLink =
+    override suspend fun planLink(id: String): PlanLink =
         decode(PlanLinkWrapper.serializer(), send("v1/plans/shared/${Url.pathSegment(id)}", null, method = "GET")).sharedPlan
 
     /**
@@ -365,8 +444,21 @@ class ApiClient(
 
     // region Plumbing
 
-    private suspend fun <B, R> post(path: String, bodySerializer: KSerializer<B>, body: B, responseSerializer: KSerializer<R>): R =
-        decode(responseSerializer, send(path, encode(bodySerializer, body)))
+    override suspend fun warmUp() {
+        try {
+            validToken()
+        } catch (_: ApiError) {
+            // The first real question asks again.
+        }
+    }
+
+    private suspend fun <B, R> post(
+        path: String,
+        bodySerializer: KSerializer<B>,
+        body: B,
+        responseSerializer: KSerializer<R>,
+        timeout: Duration = TIMEOUT,
+    ): R = decode(responseSerializer, send(path, encode(bodySerializer, body), timeout = timeout))
 
     /**
      * The one authenticated request path: every endpoint shares the Bearer token, the single 401
@@ -377,23 +469,35 @@ class ApiClient(
         payload: ByteArray?,
         method: String = "POST",
         headers: Map<String, String> = emptyMap(),
+        timeout: Duration = TIMEOUT,
         accept: String = "application/json",
     ): HttpResponse {
         var token = validToken()
-        var response = perform(makeRequest(path, payload, token, accept, method, headers))
+        var response = perform(makeRequest(path, payload, token, method, headers, accept), timeout)
 
         // A rejected token is replaced once; a second 401 is surfaced to the caller.
-        if (response.status == 401) {
+        if (response.status == 401 && sessionIsDead(error(response))) {
             // A dead account token cannot be refreshed (the person has to sign in again), so it
             // is dropped and the retry goes out on a fresh anonymous session.
             if (accountToken != null) signOut()
             session = null
             token = validToken()
-            response = perform(makeRequest(path, payload, token, accept, method, headers))
+            response = perform(makeRequest(path, payload, token, method, headers, accept), timeout)
         }
 
         if (response.status !in 200..299) throw error(response)
         return response
+    }
+
+    /**
+     * 401 is also the answer to a trip pass that is no longer good, and to a guest asking for
+     * something that needs an account. Neither says anything about the token that was sent: taking
+     * them for a dead session signed people out because of an old trip.
+     */
+    private fun sessionIsDead(error: ApiError): Boolean = when (error.code) {
+        "not_a_member" -> false
+        "sign_in_required" -> accountToken != null
+        else -> true
     }
 
     private suspend fun validToken(): String {
@@ -421,7 +525,7 @@ class ApiClient(
     }
 
     private suspend fun requestSession(): Session {
-        val response = perform(makeRequest("v1/session", encode(SessionRequest.serializer(), SessionRequest(client)), null))
+        val response = perform(makeRequest("v1/session", encode(SessionRequest.serializer(), SessionRequest(client)), null), SESSION_TIMEOUT)
         if (response.status !in 200..299) throw error(response)
         return decode(Session.serializer(), response)
     }
@@ -432,9 +536,9 @@ class ApiClient(
         path: String,
         payload: ByteArray?,
         token: String?,
-        accept: String = "application/json",
         method: String = "POST",
         headers: Map<String, String> = emptyMap(),
+        accept: String = "application/json",
     ): HttpRequest {
         val all = linkedMapOf("Content-Type" to "application/json", "Accept" to accept)
         if (token != null) all["Authorization"] = "Bearer $token"
@@ -442,14 +546,17 @@ class ApiClient(
         return HttpRequest(method, url(path), all, payload)
     }
 
-    private suspend fun perform(request: HttpRequest): HttpResponse = try {
-        transport.send(request)
+    private suspend fun perform(request: HttpRequest, timeout: Duration = TIMEOUT): HttpResponse = try {
+        withTimeoutOrNull(timeout) { transport.send(request) } ?: throw ApiError(ApiError.TIMEOUT, message = "The request took too long.")
     } catch (error: ApiError) {
         throw error
     } catch (cancelled: CancellationException) {
         throw cancelled
-    } catch (error: Exception) {
-        throw ApiError.Transport(error.message ?: error.toString())
+    } catch (_: InterruptedIOException) {
+        throw ApiError(ApiError.TIMEOUT, message = "The request took too long.")
+    } catch (_: Exception) {
+        // Its message can hold the address, so it goes no further.
+        throw ApiError(ApiError.OFFLINE, message = "Network request failed.")
     }
 
     // endregion
@@ -461,8 +568,7 @@ class ApiClient(
     @Serializable private data class TripWrapper(val trip: Trip)
     @Serializable private data class Health(val status: String)
     @Serializable private data class PositionBody(val lat: Double, val lng: Double, val accuracyM: Int? = null)
-    @Serializable private data class SharePlanBody(val title: String, val plan: SharedPlanPayload)
-    @Serializable private data class PlanLinkBody(val title: String, val plan: PlanLinkPlan)
+    @Serializable private data class TitledPlan(val title: String, val plan: TripPlan)
     @Serializable private data class PlanLinkCreatedWrapper(val sharedPlan: CreatedPlanLink)
     @Serializable private data class PlanLinkWrapper(val sharedPlan: PlanLink)
 
@@ -482,6 +588,13 @@ class ApiClient(
         /** Refresh this long before `expiresAt` so a request never leaves with a dying token. */
         internal const val EXPIRY_LEEWAY_SECONDS = 30L
 
+        /** How long an answer may take. A search and a plan ask a language model and Google first. */
+        internal val TIMEOUT = 15.seconds
+        internal val SLOW_TIMEOUT = 35.seconds
+
+        /** The first request of a visit can find the API asleep. */
+        internal val SESSION_TIMEOUT = 30.seconds
+
         private fun encode(body: JsonObject): ByteArray = OdysseyJson.encodeToString(JsonObject.serializer(), body).encodeToByteArray()
 
         private fun <T> encode(serializer: KSerializer<T>, value: T): ByteArray =
@@ -491,48 +604,27 @@ class ApiClient(
 
         internal fun <T> decode(serializer: KSerializer<T>, text: String): T = try {
             OdysseyJson.decodeFromString(serializer, text)
-        } catch (error: SerializationException) {
-            throw ApiError.Decoding(error.message ?: error.toString())
-        } catch (error: IllegalArgumentException) {
-            throw ApiError.Decoding(error.message ?: error.toString())
+        } catch (_: SerializationException) {
+            throw unreadable()
+        } catch (_: IllegalArgumentException) {
+            throw unreadable()
         }
 
-        /** What Apple's `HTTPURLResponse.localizedString(forStatusCode:)` says, so both apps word it alike. */
-        private fun reason(status: Int): String = when (status) {
-            400 -> "bad request"
-            401 -> "unauthorized"
-            403 -> "forbidden"
-            404 -> "not found"
-            409 -> "conflict"
-            410 -> "no longer exists"
-            422 -> "unprocessable entity"
-            429 -> "too many requests"
-            500 -> "internal server error"
-            502 -> "bad gateway"
-            503 -> "service unavailable"
-            504 -> "gateway timed out"
-            else -> if (status >= 500) "server error" else "client error"
-        }
+        private fun unreadable() = ApiError(ApiError.UNREADABLE, status = 200, message = "The answer could not be read.")
 
         internal fun error(response: HttpResponse): ApiError {
-            val status = response.status
-            val envelope = try {
-                OdysseyJson.decodeFromString(ErrorEnvelope.serializer(), response.text)
+            val answer = try {
+                OdysseyJson.decodeFromString(ErrorEnvelope.serializer(), response.text).error
             } catch (_: Exception) {
                 null
             }
-            val code = envelope?.error?.code ?: ""
-            val message = envelope?.error?.message ?: reason(status)
-
-            return when (status) {
-                401 -> if (code == "token_expired") ApiError.TokenExpired(message) else ApiError.Unauthenticated(message)
-                404 -> ApiError.NotFound(code.ifEmpty { "not_found" }, message)
-                410 -> ApiError.TripEnded(message)
-                422 -> ApiError.Validation(message, envelope?.error?.details ?: emptyMap())
-                429 -> ApiError.RateLimited(response.header("Retry-After")?.trim()?.toDoubleOrNull(), message)
-                502, 503, 504 -> ApiError.Upstream(message)
-                else -> ApiError.Server(status, code.ifEmpty { "server_error" }, message)
-            }
+            return ApiError(
+                code = answer?.code ?: "server_error",
+                status = response.status,
+                message = answer?.message ?: "Request failed.",
+                details = answer?.details ?: emptyMap(),
+                retryAfter = response.header("Retry-After")?.trim()?.toDoubleOrNull()?.takeIf { it > 0 }?.let { ceil(it).toInt() },
+            )
         }
     }
 }

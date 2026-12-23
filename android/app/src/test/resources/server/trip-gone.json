@@ -1,0 +1,6 @@
+{
+ "error": {
+  "code": "trip_not_found",
+  "message": "That trip link is not valid any more."
+ }
+}

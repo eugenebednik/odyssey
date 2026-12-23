@@ -1,14 +1,35 @@
 package com.eugenebednik.odyssey.core
 
+import java.net.URI
+import java.time.Instant
+import java.time.ZoneId
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
-import kotlin.test.assertNotNull
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 
-// The Kotlin twin of the AppLink and PlanLinkModel suites in
-// ios/OdysseyKit/Tests/OdysseyKitTests/PlanLinkTests.swift. Its "Sharing a plan as a link" suite
-// drives PlannerModel and lives with the planner's tests.
+private const val ID = "K7M2PQ4TXH"
+
+/** What GET /v1/plans/shared/{id} answers: no starting point, no zone, and no route. */
+private val SENT = PlanLink(
+    ID, "SoHo, Dec 23", "https://odyssey.example/p/$ID", "2026-12-23T17:00:00Z", "2027-01-22T17:00:00Z",
+    TripPlan(
+        DATE, TravelMode.Walk, stops = listOf(
+            TripStop("City Museum of Art", "Art museum", 40.727838, -73.995807, "12:51", "13:36"),
+            TripStop("Museum of Design", "Design & architecture", 40.72483, -74.011453, "13:59", "15:29"),
+            TripStop("Market Hall", null, 40.726276, -73.999308, "15:46", "17:20"),
+        ),
+    ),
+)
+
+// Twin of OdysseyKit's PlanLinkTests. Making a link belongs to the planner, and is tested there.
 
 /** Links into the app. */
 class AppLinkTest {
@@ -20,9 +41,7 @@ class AppLinkTest {
             "odyssey://t/K7M2PQ4T" to AppLink.Trip("K7M2PQ4T"),
             "odyssey://p/K7M2PQ4TXH" to AppLink.Plan("K7M2PQ4TXH"),
         )
-        for ((text, expected) in cases) {
-            assertEquals(expected, AppLink.parse(text), text)
-        }
+        for ((text, expected) in cases) assertEquals(expected, AppLink.parse(text), text)
     }
 
     @Test
@@ -34,72 +53,158 @@ class AppLinkTest {
             "https://odyssey.eugenebednik.com/p/A/B",
             "https://odyssey.eugenebednik.com/x/K7M2PQ4T",
             "mailto:someone@example.com",
+            "not a link",
         )
-        for (text in cases) {
-            assertNull(AppLink.parse(text), text)
-        }
+        for (text in cases) assertNull(AppLink.parse(text), text)
     }
 }
 
-/** Opening a plan someone sent. */
-class PlanLinkModelTest {
-    private val linkJson =
-        """{"sharedPlan":{"id":"K7M2PQ4TXH","title":"Museums · Sat 19 Dec","shareUrl":"https://x/p/K7M2PQ4TXH","sharedAt":"2026-12-20T10:00:00Z","expiresAt":"2027-01-19T10:00:00Z","plan":{"date":"2026-12-19","mode":"walk","stops":[{"name":"Museu do Fado","kind":"Museum","lat":38.7118,"lng":-9.1264,"arrive":"10:00","depart":"11:15"},{"name":"Ponto Final","lat":38.689,"lng":-9.172}]}}}"""
-
-    private fun model(transport: FakeTransport) =
-        PlanLinkModel(ApiClient("https://api.test", transport, accountStore = InMemoryAccountTokenStore()))
+/** How a day that was sent reads. */
+class PlanLinkTextTest {
+    @Test
+    fun `says when it is, and how much`() {
+        assertEquals("Wed, Dec 23, 12:51 – 5:20${S}PM", SENT.whenText(TimeFormat.H12))
+        assertEquals("Wed, Dec 23, 12:51 – 17:20", SENT.whenText(TimeFormat.H24))
+        assertEquals("3 stops, walking", SENT.summary)
+    }
 
     @Test
-    fun `shows the plan and can hand it to a trip`() = runTest {
-        val transport = FakeTransport()
-        transport.enqueueSession()
-        transport.enqueue(200, linkJson)
-        val links = model(transport)
+    fun `and leaves out what was not sent with it`() {
+        val untimed = SENT.copy(plan = SENT.plan.copy(mode = null, stops = SENT.plan.stops.take(1).map { it.copy(arrive = null, depart = null) }))
+        assertEquals("Wed, Dec 23", untimed.whenText(TimeFormat.H12))
+        assertEquals("1 stop", untimed.summary)
+        assertNull(SENT.copy(plan = SENT.plan.copy(date = null)).whenText(TimeFormat.H12))
+    }
 
-        links.open("K7M2PQ4TXH")
+    @Test
+    fun `a new link says until which day it works, by the clock of the phone`() {
+        val link = CreatedPlanLink(ID, SENT.shareUrl, "2027-01-22T03:00:00Z")
+        assertEquals("Jan 22", link.lastDay(ZoneId.of(LISBON_ZONE)))
+        assertEquals("Jan 21", link.lastDay(ZoneId.of(NEW_YORK)))
+        assertNull(link.copy(expiresAt = "soon").lastDay())
+    }
+}
 
-        val link = assertNotNull(links.link)
-        assertEquals("K7M2PQ4TXH", links.openId)
-        assertEquals("Museums · Sat 19 Dec", link.title)
-        assertEquals(TravelMode.Walk, link.plan.mode)
-        assertNull(link.plan.stops[1].kind)
-        assertEquals(listOf("Museu do Fado", "Ponto Final"), link.tripStops.map { it.name })
-        assertEquals("10:00", link.tripStops[0].arrive)
-        // The id goes in the path, and nothing about where anyone is goes anywhere.
-        assertEquals("/v1/plans/shared/K7M2PQ4TXH", transport.paths.last())
+/** Opening a day someone sent. */
+class PlanLinkModelTest {
+    /** A phone in Lisbon, so that a test notices whose clock is read. */
+    private class Bench(private val test: TestScope, sent: PlanLink = SENT, var now: Instant = Instant.parse("2026-12-23T19:00:00Z")) {
+        val api = FakeApi().apply { openLink.answer = { sent } }
+        val links = PlanLinkModel(api, now = { now }, deviceZone = { ZoneId.of(LISBON_ZONE) })
+
+        fun ask(work: suspend () -> Unit) = test.launch(start = CoroutineStart.UNDISPATCHED) { work() }
+    }
+
+    @Test
+    fun `shows the day, and where it is in it by the clock at the place`() = runTest {
+        // 14:00 in New York, 19:00 on the phone.
+        val t = Bench(this)
+        val opening = t.ask { t.links.open(ID) }
+        assertEquals(ID to PlanLinkModel.State.Loading, t.links.openId to t.links.state)
+        opening.join()
+        assertEquals(SENT, t.links.link)
+        assertEquals(1, t.links.nextIndex)
+        val rows = t.links.rows(TimeFormat.H12)
+        assertEquals(
+            listOf(
+                Triple(1, "12:51 – 1:36${S}PM", SharedStopRow.State.Done), Triple(2, "1:59 – 3:29${S}PM", SharedStopRow.State.Next),
+                Triple(3, "3:46 – 5:20${S}PM", SharedStopRow.State.Later),
+            ),
+            rows.map { Triple(it.number, it.time, it.state) },
+        )
+        // The first one from where the phone is, the others from the stop before.
+        assertFalse("origin=" in rows[0].directions)
+        assertContains(URI(rows[1].directions).query, "origin=40.727838,-73.995807")
+        // The zone is asked of the first stop, in a POST body, and only its own clock is said.
+        assertEquals(listOf(SENT.plan.stops[0].coordinate to "${DATE}T19:00"), t.api.context.asked)
+    }
+
+    @Test
+    fun `on the day itself the next thing is the way to the next stop, else a day of one's own`() = runTest {
+        val t = Bench(this)
+        assertEquals(PlanLinkModel.MainAction.PlanOwn("Plan a day of my own"), t.links.mainAction)
+        t.links.open(ID)
+        val action = assertIs<PlanLinkModel.MainAction.Directions>(t.links.mainAction)
+        assertEquals("Directions to stop 2" to "Museum of Design", action.text to action.name)
+        assertContains(URI(action.url).query, "destination=40.72483,-74.011453")
+
+        // The clock goes on: the last stop, and then it is over.
+        t.now = Instant.parse("2026-12-23T21:00:00Z")
+        t.links.tick()
+        assertEquals("Directions to stop 3", t.links.mainAction.text)
+        t.now = Instant.parse("2026-12-23T22:20:00Z")
+        t.links.tick()
+        assertNull(t.links.nextIndex)
+        assertIs<PlanLinkModel.MainAction.PlanOwn>(t.links.mainAction)
+
+        // The day before, nobody has to go anywhere yet.
+        t.now = Instant.parse("2026-12-22T19:00:00Z")
+        t.links.tick()
+        assertEquals(0, t.links.nextIndex)
+        assertIs<PlanLinkModel.MainAction.PlanOwn>(t.links.mainAction)
+
+        // Sent without saying for which day.
+        val undated = Bench(this, sent = SENT.copy(plan = SENT.plan.copy(date = null)))
+        undated.links.open(ID)
+        assertIs<PlanLinkModel.MainAction.PlanOwn>(undated.links.mainAction)
+    }
+
+    @Test
+    fun `without the zone the phone's own clock stands in, and nobody is told`() = runTest {
+        val t = Bench(this)
+        t.api.context.answer = { throw offline() }
+        t.links.open(ID)
+        // 19:00 in Lisbon: over.
+        assertEquals(SENT to null, t.links.link to t.links.nextIndex)
+        assertIs<PlanLinkModel.State.Ready>(t.links.state)
     }
 
     @Test
     fun `an expired link says so rather than blaming the connection`() = runTest {
-        val transport = FakeTransport()
-        transport.enqueueSession()
-        transport.enqueue(
-            404,
-            """{"error":{"code":"shared_plan_not_found","message":"That plan link has expired or is not valid."}}""",
-        )
-        val links = model(transport)
-
-        links.open("K7M2PQ4TXH")
-
-        assertEquals(PlanLinkModel.State.Gone, links.state)
+        val t = Bench(this)
+        t.api.openLink.answer = { throw ApiError("shared_plan_not_found", 404, "This link does not work any more.") }
+        t.links.open(ID)
+        assertEquals(PlanLinkModel.State.Gone, t.links.state)
+        assertTrue(t.links.rows(TimeFormat.H12).isEmpty())
+        assertTrue(t.api.context.asked.isEmpty())
+        // Whatever the answer is called: there is nothing at that address.
+        t.api.openLink.answer = { throw ApiError("http_404", 404, "Not found.") }
+        t.links.retry()
+        assertEquals(PlanLinkModel.State.Gone, t.links.state)
     }
 
     @Test
     fun `no connection can be retried`() = runTest {
-        val transport = FakeTransport()
-        transport.enqueue(java.io.IOException("The Internet connection appears to be offline."))
-        val links = model(transport)
+        val t = Bench(this)
+        t.api.openLink.failsOnce(offline())
+        t.links.open(ID)
+        assertEquals(PlanLinkModel.State.Failed("You seem to be offline."), t.links.state)
+        t.links.retry()
+        assertEquals(SENT, t.links.link)
+        t.links.close()
+        assertNull(t.links.openId)
+        assertNull(t.links.link)
+        // Nothing is open, so there is nothing to ask again.
+        t.links.retry()
+        assertEquals(2, t.api.openLink.asked.size)
+    }
 
-        links.open("K7M2PQ4TXH")
-        assertEquals(PlanLinkModel.State.Offline, links.state)
+    @Test
+    fun `a link opened after it wins over a late answer, and so does closing`() = runTest {
+        val t = Bench(this)
+        val slow = t.api.openLink.later()
+        val first = t.ask { t.links.open("FIRST22222") }
+        t.api.openLink.once { SENT.copy(id = "SECOND2222") }
+        t.links.open("SECOND2222")
+        slow.complete(SENT.copy(id = "FIRST22222"))
+        first.join()
+        assertEquals("SECOND2222", t.links.link?.id)
 
-        transport.enqueueSession()
-        transport.enqueue(200, linkJson)
-        links.retry()
-        assertEquals("K7M2PQ4TXH", links.link?.id)
-
-        links.close()
-        assertNull(links.openId)
-        assertNull(links.link)
+        val late = t.api.openLink.later()
+        val opening = t.ask { t.links.open(ID) }
+        t.links.close()
+        late.complete(SENT)
+        opening.join()
+        assertNull(t.links.link)
     }
 }

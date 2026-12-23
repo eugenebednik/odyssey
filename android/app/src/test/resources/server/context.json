@@ -1,0 +1,13 @@
+{
+ "weather": {
+  "temperatureC": 22,
+  "temperatureF": 71.6,
+  "condition": "Clear"
+ },
+ "daylight": {
+  "sunrise": "07:17",
+  "sunset": "16:32",
+  "remainingMinutes": 232
+ },
+ "timeZone": "America/New_York"
+}

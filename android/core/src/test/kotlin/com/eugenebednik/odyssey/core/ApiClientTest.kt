@@ -1,19 +1,28 @@
 package com.eugenebednik.odyssey.core
 
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.URI
 import java.time.Instant
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertIs
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -26,25 +35,29 @@ internal suspend fun errorOf(block: suspend () -> Unit): ApiError? = try {
     error
 }
 
-// Twin of APIClientTests.swift: sessions, auth retry, error mapping.
+private const val BASE = "https://api.example.test"
+private const val LOCATIONS = """{"results":[{"label":"Alfama · Lisbon","city":"Lisbon","lat":38.7118,"lng":-9.13}]}"""
+
+private fun client(transport: HttpTransport, now: () -> Instant = { Instant.EPOCH }, account: String? = null) =
+    ApiClient(BASE, transport, now, InMemoryAccountTokenStore(account))
+
+private fun refusal(code: String, message: String = "x", details: String = "") = """{"error":{"code":"$code","message":"$message"$details}}"""
+
+private fun HttpRequest.json(): JsonObject = OdysseyJson.parseToJsonElement(bodyText!!).jsonObject
+
+// Twin of web/tests/unit/apiClient.test.ts and of APIClientTests.swift: sessions, the one retry
+// after a 401, and what an error says.
+@OptIn(ExperimentalCoroutinesApi::class)
 class ApiClientTest {
-    private val base = "https://api.example.test"
-    private val locationsBody = """{"results":[{"label":"Alfama · Lisbon","lat":38.7118,"lng":-9.13}]}"""
-
-    private fun client(transport: HttpTransport, now: () -> Instant = { Instant.EPOCH }) =
-        ApiClient(base, transport, now)
-
     // region Happy path
 
     @Test
     fun `fetches a session then sends the bearer token`() = runTest {
         val transport = FakeTransport()
         transport.enqueueSession(token = "abc")
-        transport.enqueue(200, locationsBody)
+        transport.enqueue(200, LOCATIONS)
 
-        val results = client(transport).searchLocations("Lisbon Alfama")
-
-        assertEquals(listOf(Fixtures.lisbon), results)
+        assertEquals(listOf(LISBON), client(transport).searchLocations("Lisbon Alfama"))
         assertEquals(listOf("/v1/session", "/v1/locations/search"), transport.paths)
 
         val session = transport.requests[0]
@@ -55,7 +68,7 @@ class ApiClientTest {
         assertEquals("""{"client":"android"}""", session.bodyText)
 
         val search = transport.requests[1]
-        assertEquals("https://api.example.test/v1/locations/search", search.url)
+        assertEquals("$BASE/v1/locations/search", search.url)
         assertEquals("POST", search.method)
         assertEquals("Bearer abc", search.header("Authorization"))
         assertEquals("""{"query":"Lisbon Alfama"}""", search.bodyText)
@@ -71,13 +84,11 @@ class ApiClientTest {
     fun `reuses the token across calls`() = runTest {
         val transport = FakeTransport()
         transport.enqueueSession()
-        transport.enqueue(200, locationsBody)
-        transport.enqueue(200, locationsBody)
-
+        transport.enqueue(200, LOCATIONS)
+        transport.enqueue(200, LOCATIONS)
         val api = client(transport)
         api.searchLocations("one")
         api.searchLocations("two")
-
         assertEquals(listOf("/v1/session", "/v1/locations/search", "/v1/locations/search"), transport.paths)
     }
 
@@ -85,15 +96,13 @@ class ApiClientTest {
     fun `coordinates travel in the body never the url`() = runTest {
         val transport = FakeTransport()
         transport.enqueueSession()
-        transport.enqueue(200, """{"location":{"label":"Alfama · Lisbon","lat":38.7118,"lng":-9.13}}""")
+        transport.enqueue(200, """{"location":{"label":"Alfama · Lisbon","city":"Lisbon","lat":38.7118,"lng":-9.13}}""")
 
-        val location = client(transport).reverseGeocode(Coordinate(38.7118, -9.13))
-
-        assertEquals(Fixtures.lisbon, location)
+        assertEquals(LISBON, client(transport).reverseGeocode(LISBON.coordinate))
         val request = transport.requests[1]
-        assertNull(java.net.URI(request.url).rawQuery)
+        assertNull(URI(request.url).rawQuery)
         assertEquals("POST", request.method)
-        val body = OdysseyJson.parseToJsonElement(request.bodyText!!).jsonObject
+        val body = request.json()
         assertEquals(setOf("lat", "lng"), body.keys)
         assertEquals(38.7118, body["lat"]!!.jsonPrimitive.double)
         assertEquals(-9.13, body["lng"]!!.jsonPrimitive.double)
@@ -103,23 +112,14 @@ class ApiClientTest {
     fun `context and venue search endpoints`() = runTest {
         val transport = FakeTransport()
         transport.enqueueSession()
-        transport.enqueue(
-            200,
-            """{"weather":null,"daylight":{"sunrise":"07:21","sunset":"19:48","remainingMinutes":328},"timeZone":null}""",
-        )
-        transport.enqueue(200, Fixtures.contractSearchJson)
+        transport.enqueue(200, """{"weather":null,"daylight":{"sunrise":"07:21","sunset":"19:48","remainingMinutes":328},"timeZone":null}""")
+        transport.enqueue(200, SEARCH_EXAMPLE)
         val api = client(transport)
 
         val context = api.context(Coordinate(1.0, 2.0), "2026-09-20T14:20")
         assertEquals("19:48", context.daylight?.sunset)
         assertNull(context.weather)
-
-        val response = api.searchVenues(
-            VenueSearchRequest(
-                location = SearchLocation(1.0, 2.0), localTime = "2026-09-20T14:20",
-                radius = Radius(2.0, DistanceUnit.Km), query = "museums",
-            ),
-        )
+        val response = api.searchVenues(VenueSearchRequest(SearchLocation(1.0, 2.0), "2026-09-20T14:20", Radius(1.85, DistanceUnit.Km), "museums"))
         assertEquals(1, response.venues.size)
         assertEquals(listOf("/v1/session", "/v1/context", "/v1/venues/search"), transport.paths)
     }
@@ -128,7 +128,6 @@ class ApiClientTest {
     fun `health needs no session`() = runTest {
         val transport = FakeTransport()
         transport.enqueue(200, """{"status":"ok"}""")
-
         assertTrue(client(transport).health())
         assertEquals(listOf("/healthz"), transport.paths)
         assertNull(transport.requests[0].header("Authorization"))
@@ -143,13 +142,11 @@ class ApiClientTest {
         for (code in listOf("token_expired", "unauthenticated")) {
             val transport = FakeTransport()
             transport.enqueueSession(token = "old")
-            transport.enqueue(401, """{"error":{"code":"$code","message":"nope"}}""")
+            transport.enqueue(401, refusal(code))
             transport.enqueueSession(token = "new")
-            transport.enqueue(200, locationsBody)
+            transport.enqueue(200, LOCATIONS)
 
-            val results = client(transport).searchLocations("Lisbon")
-
-            assertEquals(1, results.size, code)
+            assertEquals(1, client(transport).searchLocations("Lisbon").size, code)
             assertEquals(listOf("/v1/session", "/v1/locations/search", "/v1/session", "/v1/locations/search"), transport.paths, code)
             assertEquals("Bearer old", transport.requests[1].header("Authorization"), code)
             assertEquals("Bearer new", transport.requests[3].header("Authorization"), code)
@@ -162,14 +159,12 @@ class ApiClientTest {
     fun `a second 401 is surfaced not looped`() = runTest {
         val transport = FakeTransport()
         transport.enqueueSession(token = "old")
-        transport.enqueue(401, """{"error":{"code":"token_expired","message":"expired"}}""")
+        transport.enqueue(401, refusal("token_expired"))
         transport.enqueueSession(token = "new")
-        transport.enqueue(401, """{"error":{"code":"token_expired","message":"still expired"}}""")
-
+        transport.enqueue(401, refusal("unauthenticated", "still no"))
         val api = client(transport)
-        val thrown = errorOf { api.searchLocations("Lisbon") }
-
-        assertEquals(ApiError.TokenExpired("still expired"), thrown)
+        val thrown = assertNotNull(errorOf { api.searchLocations("Lisbon") })
+        assertEquals("unauthenticated" to 401, thrown.code to thrown.status)
         assertEquals(4, transport.requests.size)
     }
 
@@ -178,14 +173,12 @@ class ApiClientTest {
         val transport = FakeTransport()
         // Expires at t=100; the clock reads t=80, inside the 30 s leeway.
         transport.enqueueSession(token = "short", expiresAt = "1970-01-01T00:01:40Z")
-        transport.enqueue(200, locationsBody)
+        transport.enqueue(200, LOCATIONS)
         transport.enqueueSession(token = "fresh")
-        transport.enqueue(200, locationsBody)
-
+        transport.enqueue(200, LOCATIONS)
         val api = client(transport, now = { Instant.ofEpochSecond(80) })
         api.searchLocations("one")
         api.searchLocations("two")
-
         assertEquals(listOf("/v1/session", "/v1/locations/search", "/v1/session", "/v1/locations/search"), transport.paths)
         assertEquals("Bearer fresh", transport.requests[3].header("Authorization"))
     }
@@ -193,155 +186,143 @@ class ApiClientTest {
     @Test
     fun `failed session request surfaces its error`() = runTest {
         val transport = FakeTransport()
-        transport.enqueue(429, """{"error":{"code":"rate_limited","message":"Slow down"}}""", mapOf("Retry-After" to "42"))
-
+        transport.enqueue(429, refusal("rate_limited", "Slow down"), mapOf("Retry-After" to "42"))
         val api = client(transport)
-        val thrown = errorOf { api.searchLocations("Lisbon") }
-
-        assertEquals(ApiError.RateLimited(42.0, "Slow down"), thrown)
+        val thrown = assertNotNull(errorOf { api.searchLocations("Lisbon") })
+        assertEquals("rate_limited" to 42, thrown.code to thrown.retryAfter)
         assertEquals(listOf("/v1/session"), transport.paths)
-    }
-
-    // endregion
-
-    // region Error mapping
-
-    @Test
-    fun `validation error carries field details`() = runTest {
-        val transport = FakeTransport()
-        transport.enqueueSession()
-        transport.enqueue(
-            422,
-            """{"error":{"code":"validation_failed","message":"The given data was invalid.","details":{"radius.value":["The radius is too large."]}}}""",
-        )
-
-        val api = client(transport)
-        val thrown = errorOf { api.searchLocations("x") }
-
-        assertEquals(
-            ApiError.Validation("The given data was invalid.", mapOf("radius.value" to listOf("The radius is too large."))),
-            thrown,
-        )
-        assertEquals("The radius is too large.", thrown?.userMessage)
-    }
-
-    @Test
-    fun `rate limit surfaces retry after`() = runTest {
-        val transport = FakeTransport()
-        transport.enqueueSession()
-        transport.enqueue(429, """{"error":{"code":"rate_limited","message":"Too many requests."}}""", mapOf("Retry-After" to "17"))
-
-        val api = client(transport)
-        val thrown = errorOf { api.searchLocations("x") }
-
-        assertEquals(ApiError.RateLimited(17.0, "Too many requests."), thrown)
-        assertEquals("Too many requests — try again in 17s.", thrown?.userMessage)
-        // 429 is not retried automatically.
-        assertEquals(2, transport.requests.size)
-    }
-
-    @Test
-    fun `rate limit without header`() = runTest {
-        val transport = FakeTransport()
-        transport.enqueueSession()
-        transport.enqueue(429, """{"error":{"code":"rate_limited","message":"Too many requests."}}""")
-
-        val api = client(transport)
-        assertEquals(ApiError.RateLimited(null, "Too many requests."), errorOf { api.searchLocations("x") })
-    }
-
-    @Test
-    fun `location not found`() = runTest {
-        val transport = FakeTransport()
-        transport.enqueueSession()
-        transport.enqueue(404, """{"error":{"code":"location_not_found","message":"No match."}}""")
-
-        val api = client(transport)
-        val thrown = errorOf { api.searchLocations("zzzz") }
-
-        assertEquals(ApiError.NotFound("location_not_found", "No match."), thrown)
-        assertTrue(thrown!!.userMessage.contains("couldn’t find that place"))
-    }
-
-    @Test
-    fun `upstream failures`() = runTest {
-        for (status in listOf(502, 503, 504)) {
-            val transport = FakeTransport()
-            transport.enqueueSession()
-            transport.enqueue(status, """{"error":{"code":"upstream_failed","message":"Places is down."}}""")
-
-            val api = client(transport)
-            assertEquals(ApiError.Upstream("Places is down."), errorOf { api.searchLocations("x") }, "status $status")
-        }
-    }
-
-    @Test
-    fun `server error with an envelope`() = runTest {
-        val transport = FakeTransport()
-        transport.enqueueSession()
-        transport.enqueue(500, """{"error":{"code":"server_error","message":"Something went wrong."}}""")
-
-        val api = client(transport)
-        assertEquals(ApiError.Server(500, "server_error", "Something went wrong."), errorOf { api.searchLocations("x") })
-    }
-
-    @Test
-    fun `non json error body still maps`() = runTest {
-        val transport = FakeTransport()
-        transport.enqueueSession()
-        transport.enqueue(413, "<html>too big</html>")
-
-        val api = client(transport)
-        val thrown = assertIs<ApiError.Server>(errorOf { api.searchLocations("x") })
-        assertEquals(413, thrown.status)
-        assertEquals("server_error", thrown.code)
-    }
-
-    @Test
-    fun `undecodable success body is a decoding error`() = runTest {
-        val transport = FakeTransport()
-        transport.enqueueSession()
-        transport.enqueue(200, """{"unexpected":true}""")
-
-        val api = client(transport)
-        assertIs<ApiError.Decoding>(errorOf { api.searchLocations("x") })
-    }
-
-    @Test
-    fun `transport failures are wrapped`() = runTest {
-        val transport = FakeTransport()
-        transport.enqueue(IOException("The Internet connection appears to be offline."))
-
-        val api = client(transport)
-        val thrown = assertIs<ApiError.Transport>(errorOf { api.searchLocations("x") })
-        assertEquals("Can’t reach Odyssey. Check your connection.", thrown.userMessage)
-    }
-
-    @Test
-    fun `cancellation is not reported as an api error`() = runTest {
-        val transport = FakeTransport()
-        transport.enqueue(CancellationException("cancelled"))
-
-        val api = client(transport)
-        assertFailsWith<CancellationException> { api.searchLocations("x") }
     }
 
     @Test
     fun `concurrent calls share one session request`() = runTest {
         val fake = FakeTransport()
         fake.enqueueSession()
-        repeat(5) { fake.enqueue(200, locationsBody) }
+        repeat(5) { fake.enqueue(200, LOCATIONS) }
         // Every request gives the others a turn first, so the five calls really overlap.
-        val transport = HttpTransport { request ->
+        val api = client({ request ->
             yield()
             fake.send(request)
-        }
-
-        val api = client(transport)
+        })
         (0 until 5).map { index -> async { api.searchLocations("q$index") } }.awaitAll()
-
         assertEquals(1, fake.paths.count { it == "/v1/session" })
         assertEquals(6, fake.paths.size)
+    }
+
+    @Test
+    fun `waking the API early costs nothing when it does not answer`() = runTest {
+        val transport = FakeTransport()
+        transport.enqueue(IOException("Failed to connect"))
+        client(transport).warmUp()
+        // And when it does, the first real question has its session.
+        transport.enqueueSession()
+        transport.enqueue(200, LOCATIONS)
+        val api = client(transport)
+        api.warmUp()
+        api.searchLocations("Lisbon")
+        assertEquals(1, transport.paths.drop(1).count { it == "/v1/session" })
+    }
+
+    // endregion
+
+    // region Errors
+
+    private suspend fun failing(status: Int, body: String, headers: Map<String, String> = emptyMap()): Pair<ApiError, FakeTransport> {
+        val transport = FakeTransport()
+        transport.enqueueSession()
+        transport.enqueue(status, body, headers)
+        val api = client(transport)
+        return assertNotNull(errorOf { api.searchLocations("x") }) to transport
+    }
+
+    @Test
+    fun `maps the error envelope, including validation details and Retry-After`() = runTest {
+        val (invalid) = failing(422, refusal("validation_failed", "The given data was invalid.", ""","details":{"radius.value":["Too large."]}"""))
+        assertEquals("validation_failed" to 422, invalid.code to invalid.status)
+        assertEquals(mapOf("radius.value" to listOf("Too large.")), invalid.details)
+        assertEquals("Too large.", invalid.userMessage)
+
+        val (busy, asked) = failing(429, refusal("rate_limited", "Slow down"), mapOf("Retry-After" to "17"))
+        assertEquals("rate_limited" to 17, busy.code to busy.retryAfter)
+        // It is not tried again by itself.
+        assertEquals(2, asked.requests.size)
+        assertNull(failing(429, refusal("rate_limited")).first.retryAfter)
+    }
+
+    @Test
+    fun `does not retry non-auth errors`() = runTest {
+        for (status in listOf(502, 503, 504)) {
+            val (error, asked) = failing(status, refusal("upstream_failed", "Places is down."))
+            assertEquals("upstream_failed" to status, error.code to error.status)
+            assertEquals(2, asked.requests.size)
+        }
+    }
+
+    @Test
+    fun `survives non-JSON error bodies and network failures`() = runTest {
+        assertEquals("server_error" to 413, failing(413, "<html>too big</html>").first.let { it.code to it.status })
+
+        val transport = FakeTransport()
+        transport.enqueue(IOException("Unable to resolve host \"api.example.test\""))
+        val api = client(transport)
+        val thrown = assertNotNull(errorOf { api.searchLocations("x") })
+        assertEquals("network_error" to 0, thrown.code to thrown.status)
+        // Neither the address nor what the library said goes any further.
+        assertFalse("example.test" in thrown.message + thrown.cause)
+    }
+
+    @Test
+    fun `an answer that is not what the contract says is a fault of ours`() = runTest {
+        val (error) = failing(200, """{"unexpected":true}""")
+        assertEquals(ApiError.UNREADABLE, error.code)
+        assertEquals("Something went wrong on our side. Try again in a moment.", error.userMessage)
+    }
+
+    @Test
+    fun `cancellation is not reported as an api error`() = runTest {
+        val transport = FakeTransport()
+        transport.enqueue(CancellationException("cancelled"))
+        val api = client(transport)
+        assertFailsWith<CancellationException> { api.searchLocations("x") }
+    }
+
+    // endregion
+
+    // region Answers that take too long
+
+    /** Gets a session, and then nothing. */
+    private fun silent(session: Boolean = true) = HttpTransport { request ->
+        if (session && request.path == "/v1/session") {
+            HttpResponse(201, """{"token":"t","tokenType":"Bearer","expiresAt":"2099-01-01T00:00:00Z"}""".encodeToByteArray())
+        } else {
+            awaitCancellation()
+        }
+    }
+
+    private suspend fun TestScope.secondsUntilTimeout(ask: suspend () -> Unit): Long {
+        val before = currentTime
+        assertEquals(ApiError.TIMEOUT to "It took too long.", errorOf(ask)?.let { it.code to it.userMessage })
+        return (currentTime - before) / 1000
+    }
+
+    @Test
+    fun `end by themselves, a search and a plan later than the rest`() = runTest {
+        val api = client(silent())
+        val search = VenueSearchRequest(SearchLocation(1.0, 2.0), "${DATE}T12:40", Radius(1.85, DistanceUnit.Km), "museums")
+        val plan = PlanRequest(PlanOrigin(1.0, 2.0), "${DATE}T12:40", TravelMode.Walk, stops = emptyList())
+        assertEquals(15, secondsUntilTimeout { api.context(Coordinate(1.0, 2.0), "${DATE}T12:40") })
+        // They ask a language model first.
+        assertEquals(35, secondsUntilTimeout { api.searchVenues(search) })
+        assertEquals(35, secondsUntilTimeout { api.plan(plan) })
+        // The very first answer can find the API asleep.
+        assertEquals(30.seconds.inWholeSeconds, secondsUntilTimeout { client(silent(session = false)).searchLocations("x") })
+    }
+
+    @Test
+    fun `the limit of the library reads the same`() = runTest {
+        val transport = FakeTransport()
+        transport.enqueue(InterruptedIOException("timeout"))
+        val api = client(transport)
+        assertEquals(ApiError.TIMEOUT, errorOf { api.searchLocations("x") }?.code)
     }
 
     // endregion
@@ -352,8 +333,7 @@ class ApiClientTest {
         """{"token":"anonymous","tokenType":"Bearer","expiresAt":"2099-01-01T00:00:00Z","signInProviders":["google"]}"""
 
     /** A client whose launch starts signed in: the token of an earlier launch is in the store. */
-    private fun signedIn(transport: FakeTransport) =
-        ApiClient(base, transport, { Instant.EPOCH }, InMemoryAccountTokenStore("account-token"))
+    private fun signedIn(transport: FakeTransport) = client(transport, account = "account-token")
 
     // The bug this guards: signed in, every call carries the account token and no session is ever
     // asked for, so the list stayed empty and signing out said that signing in is not set up.
@@ -362,9 +342,7 @@ class ApiClientTest {
         val transport = FakeTransport()
         transport.enqueue(200, """{"trips":[]}""")
         val api = signedIn(transport)
-
         api.myTrips()
-
         assertEquals(listOf("/v1/trips"), transport.paths)
         assertEquals("Bearer account-token", transport.requests[0].header("Authorization"))
         assertTrue(api.signInProviders.isEmpty())
@@ -376,7 +354,6 @@ class ApiClientTest {
         transport.enqueue(201, sessionWithGoogle)
         transport.enqueue(200, """{"trips":[]}""")
         val api = signedIn(transport)
-
         assertEquals(listOf("google"), api.loadSignInProviders())
         assertTrue(api.isSignedIn)
 
@@ -391,14 +368,12 @@ class ApiClientTest {
     fun `asks once and signing out afterwards reuses that session`() = runTest {
         val transport = FakeTransport()
         transport.enqueue(201, sessionWithGoogle)
-        transport.enqueue(200, locationsBody)
+        transport.enqueue(200, LOCATIONS)
         val api = signedIn(transport)
-
         api.loadSignInProviders()
         api.loadSignInProviders()
         api.signOut()
         api.searchLocations("Lisbon")
-
         assertEquals(listOf("google"), api.signInProviders)
         assertEquals(listOf("/v1/session", "/v1/locations/search"), transport.paths)
         assertEquals("Bearer anonymous", transport.requests[1].header("Authorization"))
@@ -409,14 +384,229 @@ class ApiClientTest {
         val transport = FakeTransport()
         transport.enqueueSession(token = "anonymous")
         val api = signedIn(transport)
-
-        val first = api.loadSignInProviders()
-        val second = api.loadSignInProviders()
-
-        assertTrue(first.isEmpty())
-        assertTrue(second.isEmpty())
+        assertEquals(emptyList(), api.loadSignInProviders())
+        assertEquals(emptyList(), api.loadSignInProviders())
         assertEquals(listOf("/v1/session"), transport.paths)
     }
 
     // endregion
+
+    // region Whose fault a 401 is
+
+    @Test
+    fun `a trip pass that is no longer good does not sign anybody out`() = runTest {
+        val transport = FakeTransport()
+        transport.enqueue(401, refusal("not_a_member", "That trip pass is not valid any more."))
+        val api = signedIn(transport)
+        assertEquals("not_a_member", errorOf { api.trip("K7M2PQ4T", "old-pass") }?.code)
+        assertTrue(api.isSignedIn)
+        assertEquals(listOf("/v1/trips/K7M2PQ4T"), transport.paths)
+        assertEquals("old-pass", transport.requests[0].header("X-Trip-Token"))
+    }
+
+    @Test
+    fun `an account that is gone does`() = runTest {
+        val store = InMemoryAccountTokenStore("account-token")
+        val transport = FakeTransport()
+        transport.enqueue(401, refusal("sign_in_required", "That account no longer exists."))
+        transport.enqueue(201, sessionWithGoogle)
+        transport.enqueue(401, refusal("sign_in_required", "That account no longer exists."))
+        val api = ApiClient(BASE, transport, { Instant.EPOCH }, store)
+        assertEquals("sign_in_required", errorOf { api.me() }?.code)
+        assertFalse(api.isSignedIn)
+        assertNull(store.read())
+    }
+
+    @Test
+    fun `a guest who has to sign in is told so at once - another session would not change it`() = runTest {
+        val transport = FakeTransport()
+        transport.enqueueSession()
+        transport.enqueue(401, refusal("sign_in_required", "Sign in first."))
+        val api = client(transport)
+        assertEquals("sign_in_required", errorOf { api.myTrips() }?.code)
+        assertEquals(listOf("/v1/session", "/v1/trips"), transport.paths)
+    }
+
+    @Test
+    fun `signing in keeps the account's token, and signing out forgets it`() = runTest {
+        val store = InMemoryAccountTokenStore()
+        val transport = FakeTransport()
+        transport.enqueueSession()
+        transport.enqueue(200, """{"token":"account-1","expiresAt":"2027-01-22T17:40:00Z","account":{"id":"account-ana","displayName":"Ana","email":"ana@example.com","provider":"google"}}""")
+        val api = ApiClient(BASE, transport, { Instant.EPOCH }, store)
+        assertEquals("Ana", api.signIn("google", "id-token", null).displayName)
+        assertEquals("""{"provider":"google","idToken":"id-token"}""", transport.requests[1].bodyText)
+        assertEquals("account-1" to true, store.read() to api.isSignedIn)
+        api.signOut()
+        assertEquals(null to false, store.read() to api.isSignedIn)
+    }
+
+    // endregion
+
+    // region Trips
+
+    private val tripBody = """
+        {"trip":{"code":"K7M2PQ4T","name":"SoHo, Dec 23","shareUrl":"https://odyssey.example/t/K7M2PQ4T","expiresAt":"2027-01-22T17:40:00Z","youAreHost":true,
+         "sharedPlan":{"title":"SoHo, Dec 23","setBy":"Ana","setAt":"2026-12-23T17:41:00Z","plan":{"date":"2026-12-23","mode":"walk","timeZone":"America/New_York",
+          "stops":[{"name":"Market Hall","kind":"Food hall","lat":40.726276,"lng":-73.999308,"arrive":"12:45","depart":"13:45"}]}},
+         "members":[{"id":"member-ana","displayName":"Ana","isHost":true,"isYou":true,"sharing":true,
+          "position":{"lat":40.7233,"lng":-74.0,"accuracyM":12,"at":"2026-12-23T17:40:58Z"}},
+          {"id":"member-ben","displayName":"Ben","isHost":false,"isYou":false,"sharing":false,"position":null}]}}
+    """
+
+    @Test
+    fun `a position goes in the body, with the pass beside it`() = runTest {
+        val transport = FakeTransport()
+        transport.enqueueSession()
+        transport.enqueue(200, tripBody)
+        val trip = client(transport).putPosition("K7M2PQ4T", "pass-1", 40.7233, -74.0, 12)
+        assertEquals(Coordinate(40.7233, -74.0), trip.you?.position?.coordinate)
+        assertEquals(1, trip.pins.size)
+        assertEquals("Market Hall", trip.sharedPlan?.plan?.stops?.single()?.name)
+        val request = transport.requests[1]
+        assertEquals("PUT" to "$BASE/v1/trips/K7M2PQ4T/me/position", request.method to request.url)
+        assertEquals("pass-1", request.header("X-Trip-Token"))
+        assertEquals("""{"lat":40.7233,"lng":-74.0,"accuracyM":12}""", request.bodyText)
+    }
+
+    @Test
+    fun `the way to the group names the stop, and the clock at the place`() = runTest {
+        val transport = FakeTransport()
+        transport.enqueueSession()
+        transport.enqueue(200, """{"stop":{"index":1,"name":"Museum of Design","lat":40.72483,"lng":-74.011453,"arrive":"13:42","depart":"15:12"},"minutes":14,"distanceMeters":1120,"encodedPolyline":null,"estimated":true}""")
+        val way = client(transport).memberRoute("K7M2PQ4T", "pass-1", HERE, TravelMode.Walk, "${DATE}T13:30", 1)
+        assertEquals(14 to 1, way.minutes to way.stop.index)
+        assertEquals("/v1/trips/K7M2PQ4T/me/route", transport.paths.last())
+        assertEquals("""{"origin":{"lat":40.7233,"lng":-74.0},"mode":"walk","localTime":"${DATE}T13:30","stopIndex":1}""", transport.requests[1].bodyText)
+    }
+
+    @Test
+    fun `whether an invite still leads anywhere - no is not an error, not knowing is`() = runTest {
+        val transport = FakeTransport()
+        transport.enqueueSession()
+        transport.enqueue(200, """{"open":true}""")
+        transport.enqueue(404, refusal("trip_not_found"))
+        transport.enqueue(410, refusal("trip_ended"))
+        transport.enqueue(IOException("Failed to connect"))
+        val api = client(transport)
+        assertTrue(api.tripIsOpen("K7M2PQ4T"))
+        assertEquals("GET" to "$BASE/v1/trips/K7M2PQ4T/open", transport.requests[1].let { it.method to it.url })
+        assertFalse(api.tripIsOpen("K7M2PQ4T"))
+        assertFalse(api.tripIsOpen("K7M2PQ4T"))
+        assertEquals("network_error", errorOf { api.tripIsOpen("K7M2PQ4T") }?.code)
+    }
+
+    // endregion
+
+    // region Your day
+
+    private val request = PlanRequest(
+        PlanOrigin(SOHO.lat, SOHO.lng, SOHO.label), "${DATE}T12:40", TravelMode.Walk, timeFormat = TimeFormat.H12,
+        stops = listOf(ART, MARKET).map { DayPlanning.stopRequest(it, WallClock.parse("${DATE}T12:40")!!) },
+    )
+
+    @Test
+    fun `a plan through the normal JSON path`() = runTest {
+        val plan = answerPlan(request)
+        val transport = FakeTransport()
+        transport.enqueueSession()
+        transport.enqueue(200, OdysseyJson.encodeToString(DayPlan.serializer(), plan))
+        assertEquals(plan, client(transport).plan(request))
+        assertEquals("/v1/plans", transport.paths.last())
+        assertEquals(request, OdysseyJson.decodeFromString(PlanRequest.serializer(), transport.requests[1].bodyText!!))
+    }
+
+    @Test
+    fun `its PDF comes as bytes, and a failure as an error like any other`() = runTest {
+        val body = PlanPdfRequest(UnitSystem.Imperial, TimeFormat.H12, "SoHo", answerPlan(request))
+        val transport = FakeTransport()
+        transport.enqueueSession(token = "old")
+        transport.enqueue(401, refusal("token_expired"))
+        transport.enqueueSession(token = "new")
+        transport.enqueue(200, "%PDF-1.7 fake", mapOf("Content-Type" to "application/pdf"))
+        transport.enqueue(422, refusal("validation_failed", "Bad plan."))
+        val api = client(transport)
+        assertContentEquals("%PDF-1.7 fake".encodeToByteArray(), api.planPdf(body))
+        assertEquals(listOf("/v1/session", "/v1/plans/pdf", "/v1/session", "/v1/plans/pdf"), transport.paths)
+        assertTrue("application/pdf" in transport.requests[3].header("Accept")!!)
+        assertEquals("validation_failed", errorOf { api.planPdf(body) }?.code)
+    }
+
+    @Test
+    fun `a link - the title and the stops, and the address it got`() = runTest {
+        val day = TripPlan(DATE, TravelMode.Walk, NEW_YORK, listOf(TripStop("Market Hall", "Food hall", 40.7, -74.0, "12:45", "13:45")))
+        val transport = FakeTransport()
+        transport.enqueueSession()
+        transport.enqueue(201, """{"sharedPlan":{"id":"K7M2PQ4TXH","shareUrl":"https://odyssey.example/p/K7M2PQ4TXH","expiresAt":"2027-01-22T17:40:00Z"}}""")
+        val api = client(transport)
+        assertEquals(CreatedPlanLink("K7M2PQ4TXH", "https://odyssey.example/p/K7M2PQ4TXH", "2027-01-22T17:40:00Z"), api.createPlanLink("SoHo, Dec 23", day))
+        assertEquals("POST" to "/v1/plans/shared", transport.requests[1].let { it.method to it.path })
+        val sent = transport.requests[1].json()
+        assertEquals(setOf("title", "plan"), sent.keys)
+        assertEquals(day, OdysseyJson.decodeFromJsonElement(TripPlan.serializer(), sent["plan"]!!))
+
+        // Opened by somebody else: a GET, with nothing about them in it.
+        transport.enqueue(200, """{"sharedPlan":{"id":"K7M2PQ4TXH","title":"SoHo, Dec 23","shareUrl":"https://odyssey.example/p/K7M2PQ4TXH","sharedAt":"2026-12-23T17:40:00Z","expiresAt":"2027-01-22T17:40:00Z","plan":{"date":"2026-12-23","mode":"walk","stops":[{"name":"Market Hall","kind":null,"lat":40.7,"lng":-74.0}]}}}""")
+        assertEquals("SoHo, Dec 23", api.planLink("K7M2PQ4TXH").title)
+        assertEquals("GET" to "$BASE/v1/plans/shared/K7M2PQ4TXH", transport.requests[2].let { it.method to it.url })
+    }
+
+    // endregion
+}
+
+/** What an error tells the person. */
+class ApiErrorTest {
+    private fun said(code: String, status: Int = 409, message: String = "x", retryAfter: Int? = null) =
+        describeError(ApiError(code, status, message, retryAfter = retryAfter))
+
+    @Test
+    fun `quiet, non-technical copy`() {
+        assertEquals("That was a lot at once. Try again in 9 seconds.", said("rate_limited", 429, retryAfter = 9))
+        assertEquals("That was a lot at once. Try again in a moment.", said("rate_limited", 429))
+        assertEquals("You seem to be offline.", said("network_error", 0))
+        assertEquals("It took too long.", said("timeout", 0))
+        assertEquals("I couldn't find that place. Try a city or neighbourhood.", said("location_not_found", 404))
+    }
+
+    // Every group-trip code used to land in the default branch, so an expired link and a full trip
+    // both read "Please try again.", which suggests a retry that cannot work.
+    @Test
+    fun `names the group-trip failures`() {
+        assertEquals("This invite doesn't work any more.", said("trip_not_found"))
+        assertEquals("The host ended this trip.", said("trip_ended"))
+        assertTrue("invite link" in said("not_a_member"))
+        assertTrue("started this trip" in said("not_the_host"))
+        assertEquals("This trip is full. Ask your friend to make room.", said("trip_full"))
+    }
+
+    @Test
+    fun `passes through the API's own message rather than shrugging, and falls back only when there is none`() {
+        assertEquals("You host as many trips as an account can hold.", said("some_new_code", message = "You host as many trips as an account can hold."))
+        assertEquals("Please try again.", said("some_new_code", message = "   "))
+    }
+
+    // A 5xx can carry a driver error or a stack frame. Whatever the server said, it is not shown.
+    @Test
+    fun `never repeats a server-side failure back to the person`() {
+        val text = said("unknown_5xx", 503, "SQLSTATE[HY000] connection refused")
+        assertFalse("SQLSTATE" in text)
+        assertTrue("on our side" in text)
+    }
+
+    // A fault in our own code is not something a retry fixes.
+    @Test
+    fun `does not dress a bug in our code as a transient glitch`() {
+        assertTrue("Closing the app" in describeError(IllegalStateException("boom")))
+        assertFalse(canRetry(IllegalStateException("boom")))
+    }
+
+    @Test
+    fun `trying again is for trouble that passes by itself`() {
+        for ((code, status) in listOf("network_error" to 0, "timeout" to 0, "rate_limited" to 429, "upstream_failed" to 502, "server_error" to 500)) {
+            assertTrue(canRetry(ApiError(code, status)), code)
+        }
+        for ((code, status) in listOf("validation_failed" to 422, "trip_ended" to 410, "not_a_member" to 401, "sign_in_unavailable" to 503)) {
+            assertFalse(canRetry(ApiError(code, status)), code)
+        }
+    }
 }

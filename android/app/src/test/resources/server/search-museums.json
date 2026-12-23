@@ -1,0 +1,661 @@
+{
+ "intent": {
+  "key": "museums",
+  "label": "Museums · today"
+ },
+ "summary": "4 places for museums nearby — 4 open at 12:40 PM.",
+ "venues": [
+  {
+   "id": "mock-maritime-museum",
+   "name": "Maritime Museum",
+   "kind": "History",
+   "blurb": "Ship models and the age-of-discovery galleries. Closes early.",
+   "knownFor": null,
+   "tryThis": [],
+   "location": {
+    "lat": 40.719343,
+    "lng": -73.990957
+   },
+   "address": "Mock Street 16",
+   "distanceMeters": 880,
+   "walkMinutes": 11,
+   "rating": 4.5,
+   "ratingCount": 3104,
+   "priceLevel": 2,
+   "hours": {
+    "status": "open",
+    "statusText": "Open until 17:00",
+    "alwaysOpen": false,
+    "today": [
+     {
+      "open": "10:00",
+      "close": "17:00"
+     }
+    ],
+    "week": [
+     {
+      "date": "2026-12-23",
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-24",
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-25",
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-26",
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-27",
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-28",
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-29",
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "17:00"
+       }
+      ]
+     }
+    ],
+    "usual": [
+     {
+      "weekday": 1,
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "weekday": 2,
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "weekday": 3,
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "weekday": 4,
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "weekday": 5,
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "weekday": 6,
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "weekday": 7,
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "17:00"
+       }
+      ]
+     }
+    ]
+   },
+   "googleMapsUrl": "https://www.google.com/maps/search/?api=1&query=40.719343,-73.990957",
+   "websiteUrl": null
+  },
+  {
+   "id": "mock-city-museum-of-art",
+   "name": "City Museum of Art",
+   "kind": "Art museum",
+   "blurb": "The city collection, from medieval panels to the moderns. Allow 90 minutes.",
+   "knownFor": null,
+   "tryThis": [],
+   "location": {
+    "lat": 40.725893,
+    "lng": -73.997604
+   },
+   "address": "Mock Street 19",
+   "distanceMeters": 352,
+   "walkMinutes": 4,
+   "rating": 4.6,
+   "ratingCount": 1832,
+   "priceLevel": 2,
+   "hours": {
+    "status": "open",
+    "statusText": "Open until 18:00",
+    "alwaysOpen": false,
+    "today": [
+     {
+      "open": "10:00",
+      "close": "18:00"
+     }
+    ],
+    "week": [
+     {
+      "date": "2026-12-23",
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "18:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-24",
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "18:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-25",
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "18:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-26",
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "18:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-27",
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "18:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-28",
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "18:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-29",
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "18:00"
+       }
+      ]
+     }
+    ],
+    "usual": [
+     {
+      "weekday": 1,
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "18:00"
+       }
+      ]
+     },
+     {
+      "weekday": 2,
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "18:00"
+       }
+      ]
+     },
+     {
+      "weekday": 3,
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "18:00"
+       }
+      ]
+     },
+     {
+      "weekday": 4,
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "18:00"
+       }
+      ]
+     },
+     {
+      "weekday": 5,
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "18:00"
+       }
+      ]
+     },
+     {
+      "weekday": 6,
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "18:00"
+       }
+      ]
+     },
+     {
+      "weekday": 7,
+      "windows": [
+       {
+        "open": "10:00",
+        "close": "18:00"
+       }
+      ]
+     }
+    ]
+   },
+   "googleMapsUrl": "https://www.google.com/maps/search/?api=1&query=40.725893,-73.997604",
+   "websiteUrl": null
+  },
+  {
+   "id": "mock-natural-history",
+   "name": "Natural History",
+   "kind": "Science museum",
+   "blurb": "Good with kids, with a planetarium.",
+   "knownFor": null,
+   "tryThis": [],
+   "location": {
+    "lat": 40.713519,
+    "lng": -74.006017
+   },
+   "address": "Mock Street 16",
+   "distanceMeters": 1200,
+   "walkMinutes": 15,
+   "rating": 4.3,
+   "ratingCount": 1477,
+   "priceLevel": 1,
+   "hours": {
+    "status": "open",
+    "statusText": "Open until 17:00",
+    "alwaysOpen": false,
+    "today": [
+     {
+      "open": "09:00",
+      "close": "17:00"
+     }
+    ],
+    "week": [
+     {
+      "date": "2026-12-23",
+      "windows": [
+       {
+        "open": "09:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-24",
+      "windows": [
+       {
+        "open": "09:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-25",
+      "windows": [
+       {
+        "open": "09:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-26",
+      "windows": [
+       {
+        "open": "09:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-27",
+      "windows": [
+       {
+        "open": "09:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-28",
+      "windows": [
+       {
+        "open": "09:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-29",
+      "windows": [
+       {
+        "open": "09:00",
+        "close": "17:00"
+       }
+      ]
+     }
+    ],
+    "usual": [
+     {
+      "weekday": 1,
+      "windows": [
+       {
+        "open": "09:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "weekday": 2,
+      "windows": [
+       {
+        "open": "09:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "weekday": 3,
+      "windows": [
+       {
+        "open": "09:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "weekday": 4,
+      "windows": [
+       {
+        "open": "09:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "weekday": 5,
+      "windows": [
+       {
+        "open": "09:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "weekday": 6,
+      "windows": [
+       {
+        "open": "09:00",
+        "close": "17:00"
+       }
+      ]
+     },
+     {
+      "weekday": 7,
+      "windows": [
+       {
+        "open": "09:00",
+        "close": "17:00"
+       }
+      ]
+     }
+    ]
+   },
+   "googleMapsUrl": "https://www.google.com/maps/search/?api=1&query=40.713519,-74.006017",
+   "websiteUrl": null
+  },
+  {
+   "id": "mock-museum-of-design",
+   "name": "Museum of Design",
+   "kind": "Design & architecture",
+   "blurb": "Design and architecture, with late opening hours.",
+   "knownFor": null,
+   "tryThis": [],
+   "location": {
+    "lat": 40.724174,
+    "lng": -74.006544
+   },
+   "address": "Mock Street 17",
+   "distanceMeters": 560,
+   "walkMinutes": 7,
+   "rating": 4.4,
+   "ratingCount": 921,
+   "priceLevel": 2,
+   "hours": {
+    "status": "open",
+    "statusText": "Open until 20:00",
+    "alwaysOpen": false,
+    "today": [
+     {
+      "open": "11:00",
+      "close": "20:00"
+     }
+    ],
+    "week": [
+     {
+      "date": "2026-12-23",
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-24",
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-25",
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-26",
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-27",
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-28",
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-29",
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "20:00"
+       }
+      ]
+     }
+    ],
+    "usual": [
+     {
+      "weekday": 1,
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "weekday": 2,
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "weekday": 3,
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "weekday": 4,
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "weekday": 5,
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "weekday": 6,
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "weekday": 7,
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "20:00"
+       }
+      ]
+     }
+    ]
+   },
+   "googleMapsUrl": "https://www.google.com/maps/search/?api=1&query=40.724174,-74.006544",
+   "websiteUrl": null
+  }
+ ],
+ "meta": {
+  "radiusMeters": 1600,
+  "candidatesChecked": 4,
+  "providers": {
+   "llm": "heuristic",
+   "places": "mock"
+  }
+ }
+}

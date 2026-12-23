@@ -1,0 +1,8 @@
+{
+ "account": {
+  "id": "01a2a47f-3bda-75ba-9a2a-8e9cd775c50e",
+  "displayName": "Ana",
+  "email": "ana@example.com",
+  "provider": "apple"
+ }
+}

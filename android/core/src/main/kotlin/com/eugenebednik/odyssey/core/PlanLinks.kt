@@ -2,6 +2,7 @@ package com.eugenebednik.odyssey.core
 
 import java.net.URI
 import java.net.URISyntaxException
+import java.time.ZoneId
 import kotlinx.serialization.Serializable
 
 // A day plan sent as a link: https://odyssey.eugenebednik.com/p/{id}. See "Shared plans" and
@@ -42,61 +43,15 @@ sealed interface AppLink {
     }
 }
 
-/**
- * One stop of a plan someone sent. Only what someone receiving the plan needs: there is no
- * origin and no route here on purpose, because a plan is a loop from where its maker stood and
- * either would say where that was.
- */
-@Serializable
-data class PlanLinkStop(
-    val name: String,
-    val kind: String? = null,
-    val lat: Double,
-    val lng: Double,
-    /** "HH:MM". Absent when the plan was shared without a timetable. */
-    val arrive: String? = null,
-    val depart: String? = null,
-) {
-    /**
-     * Google Maps directions from wherever the phone is now: no origin is sent, so the maps app
-     * uses its own idea of "here" and the link never carries the sharer's.
-     */
-    fun directionsUrl(mode: TravelMode?): String = "https://www.google.com/maps/dir/?" + Url.query(
-        listOf(
-            "api" to "1",
-            "destination" to "$lat,$lng",
-            "travelmode" to (mode ?: TravelMode.Walk).googleMapsValue,
-        ),
-    )
-
-    /** "10:00–11:15", or just the arrival when there is no departure, or nothing. */
-    fun timesText(format: TimeFormat): String {
-        if (arrive.isNullOrEmpty()) return ""
-        if (depart.isNullOrEmpty()) return Format.clock(arrive, format)
-        return "${Format.clock(arrive, format)}–${Format.clock(depart, format)}"
-    }
-}
-
-@Serializable
-data class PlanLinkPlan(
-    val date: String? = null,
-    val mode: TravelMode? = null,
-    val stops: List<PlanLinkStop>,
-) {
-    /** The parts of a day plan that go into its link. */
-    constructor(plan: DayPlan) : this(
-        date = plan.date,
-        mode = plan.mode,
-        stops = plan.stops.map {
-            PlanLinkStop(it.name, it.kind, it.location.lat, it.location.lng, it.arrive, it.depart)
-        },
-    )
-}
-
 /** What `POST /v1/plans/shared` answers: the link to hand out. */
 @Serializable
-data class CreatedPlanLink(val id: String, val shareUrl: String, val expiresAt: String)
+data class CreatedPlanLink(val id: String, val shareUrl: String, val expiresAt: String) {
+    /** The last day it works, by this phone's clock: "Jan 22". Null when it cannot be read. */
+    fun lastDay(zone: ZoneId = ZoneId.systemDefault()): String? =
+        InstantSerializer.parseIso8601(expiresAt)?.let { CalendarDay.monthDay(WallClock.of(it, zone).dateKey) }
+}
 
+/** A day somebody sent. Nothing in it says where they started. */
 @Serializable
 data class PlanLink(
     val id: String,
@@ -104,25 +59,22 @@ data class PlanLink(
     val shareUrl: String,
     val sharedAt: String? = null,
     val expiresAt: String,
-    val plan: PlanLinkPlan,
+    val plan: TripPlan,
 ) {
-    /** "Walking · 4 stops", with the day added when the title does not already say it. */
+    /** "Wed, Dec 23, 12:51 – 5:20 PM"; the date alone when it was sent without times. Null without a date. */
+    fun whenText(format: TimeFormat): String? {
+        val date = plan.date ?: return null
+        val from = plan.stops.firstOrNull()?.arrive
+        val to = plan.stops.lastOrNull()?.depart
+        val times = if (from.isNullOrEmpty() || to.isNullOrEmpty()) "" else ", ${Format.clockRange(from, to, format)}"
+        return CalendarDay.text(date) + times
+    }
+
+    /** "4 stops, walking" */
     val summary: String
-        get() {
-            val parts = mutableListOf<String>()
-            plan.mode?.let { parts += if (it == TravelMode.Drive) "Driving" else "Walking" }
-            parts += if (plan.stops.size == 1) "1 stop" else "${plan.stops.size} stops"
-            plan.date?.let { date ->
-                val day = Format.planDate(date)
-                if (day.isNotEmpty() && !title.contains(day)) parts += day
-            }
-            return parts.joinToString(" · ")
+        get() = Format.plural(plan.stops.size, "stop") + when (plan.mode) {
+            TravelMode.Walk -> ", walking"
+            TravelMode.Drive -> ", driving"
+            null -> ""
         }
-
-    /** The last day the link works, as a date: "Tue 19 Jan". */
-    val expiresText: String get() = Format.planDate(expiresAt.take(10))
-
-    /** The plan as a group trip holds one, for "Start a group trip from this". */
-    val tripStops: List<SharedPlanStop>
-        get() = plan.stops.map { SharedPlanStop(it.name, it.lat, it.lng, it.arrive, it.depart) }
 }

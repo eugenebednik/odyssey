@@ -1,1203 +1,1360 @@
 package com.eugenebednik.odyssey.core
 
+import java.net.URI
+import java.time.Instant
+import java.time.ZoneId
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.Duration.Companion.seconds
-import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
-// The Kotlin twin of ios/OdysseyKit/Tests/OdysseyKitTests/TripModelTests.swift. The model's
-// loops run in `backgroundScope`, on the test's virtual clock: nothing in them runs until a test
-// says so with runCurrent() or advanceTimeBy(), and they are cancelled when the test ends.
+private const val CODE = "K7M2PQ4T"
+private const val OTHER = "AAAA2222"
+private val FIX = Coordinate(40.7241, -74.0012)
+private val DESIGN_STOP = Coordinate(40.72483, -74.011453)
 
-/** A fake watcher: the test decides when a fix arrives, and whether one ever does. */
-private class FakeWatcher : LocationWatching {
-    private var fix: ((Coordinate, Int?) -> Unit)? = null
-    private var fail: ((Throwable) -> Unit)? = null
-
-    @Volatile var didStop = false
-        private set
-
-    @Volatile var didStart = false
-        private set
-
-    override fun watch(onFix: (Coordinate, Int?) -> Unit, onError: (Throwable) -> Unit): LocationWatch {
-        synchronized(this) {
-            fix = onFix
-            fail = onError
-            didStart = true
-            didStop = false
-        }
-        return LocationWatch { didStop = true }
-    }
-
-    fun send(coordinate: Coordinate, accuracy: Int? = 10) {
-        synchronized(this) { fix }?.invoke(coordinate, accuracy)
-    }
-
-    fun refuse() {
-        synchronized(this) { fail }?.invoke(LocationError.Denied)
-    }
-}
-
-private class MemoryPasses(seed: Map<String, String> = emptyMap()) : TripPassStoring {
-    private val store = seed.toMutableMap()
-
-    override fun pass(code: String): String? = synchronized(this) { store[code] }
-
-    override fun setPass(pass: String?, code: String) {
-        synchronized(this) {
-            if (pass == null) store.remove(code) else store[code] = pass
-        }
-    }
-}
-
-private class MemoryLeft : LeftTripStoring {
-    @Volatile private var stored: LeftTrip? = null
-
-    override fun left(): LeftTrip? = stored
-
-    override fun remember(trip: LeftTrip?) {
-        stored = trip
-    }
-}
-
-private const val BASE = "https://api.test"
-
-private val somewhere = TripPosition(38.71, -9.13, 10, "2026-09-25T10:00:00Z")
-
-private fun member(
-    name: String,
-    you: Boolean = false,
-    host: Boolean = false,
-    sharing: Boolean = false,
-    at: TripPosition? = null,
-): TripMember {
-    val position = if (at == null) "null" else """{"lat":38.71,"lng":-9.13,"accuracyM":10,"at":"2026-09-25T10:00:00Z"}"""
-    val json = """
-        {"id":"$name","displayName":"$name","isHost":$host,"isYou":$you,"sharing":$sharing,"position":$position}
-    """.trimIndent()
-    return OdysseyJson.decodeFromString(TripMember.serializer(), json)
-}
-
-private fun tripModel(
-    transport: HttpTransport,
-    scope: CoroutineScope,
-    watcher: FakeWatcher = FakeWatcher(),
-    passes: MemoryPasses = MemoryPasses(),
-    leftTrips: LeftTripStoring = MemoryLeft(),
-    token: String? = null,
-    refreshInterval: Duration = TripTiming.refresh,
-) = TripModel(
-    api = ApiClient(BASE, transport, accountStore = InMemoryAccountTokenStore(token)),
-    watcher = watcher,
-    passes = passes,
-    leftTrips = leftTrips,
-    scope = scope,
-    refreshInterval = refreshInterval,
+/** The design museum is open and next at 13:30. */
+private val GROUP_DAY = TripPlan(
+    DATE, TravelMode.Walk, NEW_YORK,
+    listOf(
+        TripStop("City Museum of Art", "Art museum", 40.727838, -73.995807, "11:50", "13:20"),
+        TripStop("Museum of Design", "Design & architecture", 40.72483, -74.011453, "13:42", "15:12"),
+        TripStop("Market Hall", "Food hall", 40.726276, -73.999308, "15:29", "16:09"),
+    ),
 )
+private val PLAN = SharedPlan("SoHo, Dec 23", "Ana", "2026-12-23T16:20:00Z", GROUP_DAY)
+private val BY_BEN = PLAN.copy(setBy = "Ben")
+private val CLEO = BEN_MEMBER.copy(id = "member-cleo", displayName = "Cleo")
 
-/** TripModel: what a member is, and what the map draws. */
-class TripMemberTest {
-    @Test
-    fun `only the people worth drawing become pins`() {
-        val trip = Trip(
-            code = "K7M2PQ4T", name = "Lisbon", shareUrl = "https://x/t/K7M2PQ4T",
-            expiresAt = "2026-10-25T15:20:00Z", youAreHost = true, sharedPlan = null,
-            members = listOf(
-                member("Roman", you = true, host = true, sharing = true, at = somewhere),
-                member("Eugene"),
-                member("Ana", sharing = true),
-            ),
-        )
+private val HOSTED = makeTrip().copy(members = listOf(ANA_MEMBER, BEN_MEMBER))
+private val AS_GUEST = makeTrip().copy(youAreHost = false, sharedPlan = PLAN, members = listOf(ANA_MEMBER.copy(isYou = false), BEN_MEMBER.copy(isYou = true)))
 
-        // Ana has sharing on but has gone quiet: in the list, not on the map.
-        assertEquals(3, trip.members.size)
-        assertEquals(listOf("Roman"), trip.pins.map { it.displayName })
-        assertEquals("Roman", trip.you?.displayName)
-    }
+private fun ended() = ApiError("trip_ended", 410, "This trip has ended.")
+private fun gone() = ApiError("trip_not_found", 404, "That trip link is not valid any more.")
 
-    @Test
-    fun `the status beside a name`() {
-        assertEquals("On the map", member("A", sharing = true, at = somewhere).status)
-        assertEquals("Gone quiet", member("B", sharing = true).status)
-        assertEquals("Not sharing", member("C").status)
-    }
-}
+// Twin of web/tests/unit/groupTrip.test.ts, except for what only a browser has: other tabs, a page
+// with an address of its own, and a location that gives up by itself after a time.
+@OptIn(ExperimentalCoroutinesApi::class)
+class TripModelTest {
+    private class Bench(
+        private val test: TestScope, trip: Trip = makeTrip(), signedIn: Boolean = false, mine: List<Trip> = emptyList(),
+        private var permission: PermissionState? = null, var here: Coordinate? = HERE,
+        /** Not the clock of the place, so that a test notices which of the two is read. */
+        zone: String = LISBON_ZONE,
+    ) {
+        private var extra = 0L
 
-class TripPassTest {
-    // A guest who relaunches must not become a second pin, which is the whole reason the pass is
-    // kept apart from the session token.
-    @Test
-    fun `a pass is kept per trip and cleared on leaving`() {
+        /** 13:30 in New York when the test starts. */
+        private fun now(): Instant = Instant.parse("2026-12-23T18:30:00Z").plusMillis(extra + test.testScheduler.currentTime)
+
+        val api = FakeTripApi(trip, signedIn, mine, ::now)
+        val location = FakeLocation()
         val passes = MemoryPasses()
-
-        passes.setPass("pass-1", "K7M2PQ4T")
-        passes.setPass("pass-2", "OTHER123")
-
-        assertEquals("pass-1", passes.pass("K7M2PQ4T"))
-        assertEquals("pass-2", passes.pass("OTHER123"))
-
-        passes.setPass(null, "K7M2PQ4T")
-        assertNull(passes.pass("K7M2PQ4T"))
-        assertEquals("pass-2", passes.pass("OTHER123"))
-    }
-}
-
-class AccountTokenTest {
-    @Test
-    fun `a stored token comes back`() {
-        val store = InMemoryAccountTokenStore()
-        assertNull(store.read())
-
-        store.write("token")
-        assertEquals("token", store.read())
-
-        // Signing out is an erasure, not a flag.
-        store.write(null)
-        assertNull(store.read())
-    }
-}
-
-/** The sharing switch tells the truth. */
-class SharingTruthTest {
-    // Nothing to share into: startSharing must not begin watching, because there is no trip to
-    // send a position to and the switch would be lying about something that cannot happen.
-    @Test
-    fun `does nothing without a trip`() = runTest {
-        val watcher = FakeWatcher()
-        val trips = tripModel(FakeTransport(), backgroundScope, watcher = watcher)
-
-        trips.startSharing()
-
-        assertFalse(watcher.didStart)
-        assertFalse(trips.sharing)
-        assertFalse(trips.awaitingFix)
-    }
-
-    @Test
-    fun `stopping the watch leaves nothing running`() = runTest {
-        val trips = tripModel(FakeTransport(), backgroundScope)
-
-        trips.stopWatching()
-
-        assertFalse(trips.sharing)
-        assertFalse(trips.awaitingFix)
-    }
-}
-
-/** When the host ends the trip. */
-class EndedTripTest {
-    private fun tripBody(name: String = "Lisbon weekend") = """
-        {"trip":{"code":"K7M2PQ4T","name":"$name","shareUrl":"https://x/t/K7M2PQ4T",
-          "expiresAt":"2099-01-01T00:00:00Z","youAreHost":false,
-          "members":[{"id":"m1","displayName":"Ana","isHost":false,"isYou":true,"sharing":false,"position":null}]}}
-    """.trimIndent()
-
-    private val endedBody = """{"error":{"code":"trip_ended","message":"This trip has ended."}}"""
-
-    private suspend fun TestScope.opened(transport: FakeTransport): TripModel {
-        val model = tripModel(transport, backgroundScope, passes = MemoryPasses(mapOf("K7M2PQ4T" to "pass-1")))
-        transport.enqueueSession()
-        transport.enqueue(200, tripBody())
-        model.open("K7M2PQ4T")
-        return model
-    }
-
-    @Test
-    fun `a member is told by name`() = runTest {
-        val transport = FakeTransport()
-        val model = opened(transport)
-        assertNotNull(model.trip)
-
-        transport.enqueue(410, endedBody)
-        model.refresh()
-
-        assertTrue(model.notice?.contains("Lisbon weekend") == true, "notice: ${model.notice}")
-        assertTrue(model.notice?.contains("ended") == true)
-        // Not an error: nothing failed, and dressing it as one sends people hunting a problem.
-        assertNull(model.error)
-        assertNull(model.trip)
-    }
-
-    @Test
-    fun `the notice outlives the trip until dismissed`() = runTest {
-        val transport = FakeTransport()
-        val model = opened(transport)
-        transport.enqueue(410, endedBody)
-        model.refresh()
-
-        assertNotNull(model.notice)
-        model.dismissNotice()
-        assertNull(model.notice)
-    }
-
-    @Test
-    fun `reopening an ended trip explains rather than asks to rejoin`() = runTest {
-        val transport = FakeTransport()
-        val model = tripModel(transport, backgroundScope, passes = MemoryPasses(mapOf("K7M2PQ4T" to "pass-1")))
-        transport.enqueueSession()
-        transport.enqueue(410, endedBody)
-
-        model.open("K7M2PQ4T")
-
-        assertTrue(model.notice?.contains("ended") == true)
-        assertNull(model.joiningCode)
-        assertEquals(listOf("/v1/session", "/v1/trips/K7M2PQ4T"), transport.paths)
-    }
-
-    // The bug the web client had first: closing on any failure threw someone out of a live trip
-    // for one bad request out of a refresh every five seconds.
-    @Test
-    fun `a blip does not close a live trip`() = runTest {
-        val transport = FakeTransport()
-        val model = opened(transport)
-
-        transport.enqueue(503, """{"error":{"code":"upstream_failed","message":"hiccup"}}""")
-        model.refresh()
-
-        assertNotNull(model.trip)
-        assertNull(model.notice)
-    }
-
-    @Test
-    fun `a trip that is genuinely gone still closes`() = runTest {
-        val transport = FakeTransport()
-        val model = opened(transport)
-
-        transport.enqueue(404, """{"error":{"code":"trip_not_found","message":"That trip link is not valid any more."}}""")
-        model.refresh()
-
-        assertNull(model.trip)
-        assertNull(model.notice)
-    }
-}
-
-/** What the map is given. */
-class TripMapTest {
-    private fun trip(members: List<TripMember>) = Trip(
-        code = "K7M2PQ4T", name = "Lisbon", shareUrl = "https://x/t/K7M2PQ4T",
-        expiresAt = "2026-10-25T15:20:00Z", youAreHost = true, sharedPlan = null, members = members,
-    )
-
-    // The map draws a pin for someone sharing *and* recently heard from. Not sharing, or gone
-    // quiet, are different reasons for the same nothing.
-    @Test
-    fun `only members worth drawing reach the map`() {
-        val t = trip(
-            listOf(
-                member("Roman", you = true, host = true, sharing = true, at = somewhere),
-                member("Eugene"),
-                member("Ana", sharing = true),
-            ),
+        val leftTrip = MemoryLeftTrip()
+        val told = mutableListOf<Message>()
+        val texts: List<String> get() = told.map { it.text }
+        var daysForgotten = 0
+        val trip = TripModel(
+            api, location, passes, leftTrip, test.backgroundScope, permission = { permission }, here = { here }, travelMode = { TravelMode.Walk },
+            timeFormat = { TimeFormat.H12 }, tell = { told += it }, forgetDay = { daysForgotten += 1 }, now = ::now, deviceZone = { ZoneId.of(zone) },
         )
+        val watching: Int get() = location.watches.size
 
-        assertEquals(listOf("Roman"), t.pins.map { it.displayName })
-        assertEquals(Coordinate(38.71, -9.13), t.pins.first().position?.coordinate)
-    }
+        fun settle() = test.runCurrent()
 
-    @Test
-    fun `no trip means no pins`() {
-        assertTrue(trip(emptyList()).pins.isEmpty())
-    }
-}
-
-/** Handing a plan to the group. */
-class TripSharedPlanTest {
-    private fun tripBody(sharedPlan: String = "null") = """
-        {"trip":{"code":"K7M2PQ4T","name":"Lisbon weekend","shareUrl":"https://x/t/K7M2PQ4T",
-          "expiresAt":"2099-01-01T00:00:00Z","youAreHost":true,"sharedPlan":$sharedPlan,
-          "members":[{"id":"m1","displayName":"Roman","isHost":true,"isYou":true,"sharing":false,"position":null}]}}
-    """.trimIndent()
-
-    private val plan = """
-        {"title":"Museums · Mon 5 Oct","setBy":"Ana","setAt":"2026-10-05T09:20:00Z",
-         "plan":{"stops":[{"name":"Montreal Museum of Fine Arts","lat":45.4986,"lng":-73.5795},
-                          {"name":"Mount Royal","lat":45.5048,"lng":-73.5878}]}}
-    """.trimIndent()
-
-    private suspend fun TestScope.opened(transport: FakeTransport): TripModel {
-        val model = tripModel(transport, backgroundScope, passes = MemoryPasses(mapOf("K7M2PQ4T" to "pass-1")))
-        transport.enqueueSession()
-        transport.enqueue(200, tripBody())
-        model.open("K7M2PQ4T")
-        return model
-    }
-
-    @Test
-    fun `a plan the whole trip can see`() = runTest {
-        val transport = FakeTransport()
-        val model = opened(transport)
-        assertNull(model.trip?.sharedPlan)
-
-        transport.enqueue(200, tripBody(sharedPlan = plan))
-        model.sharePlan(
-            "Museums · Mon 5 Oct",
-            listOf(
-                SharedPlanStop("Montreal Museum of Fine Arts", 45.4986, -73.5795),
-                SharedPlanStop("Mount Royal", 45.5048, -73.5878),
-            ),
-        )
-
-        assertEquals("Museums · Mon 5 Oct", model.trip?.sharedPlan?.title)
-        assertEquals(2, model.trip?.sharedPlan?.plan?.stops?.size)
-        // Naming who changed the group's day is what makes a surprise change answerable.
-        assertEquals("Ana", model.trip?.sharedPlan?.setBy)
-        assertEquals("/v1/trips/K7M2PQ4T/plan", transport.paths.last())
-        assertNull(model.error)
-    }
-
-    @Test
-    fun `taking it back off`() = runTest {
-        val transport = FakeTransport()
-        val model = opened(transport)
-        transport.enqueue(200, tripBody(sharedPlan = plan))
-        model.sharePlan("Museums", listOf(SharedPlanStop("A", 1.0, 2.0)))
-
-        transport.enqueue(200, tripBody())
-        model.unsharePlan()
-
-        assertNull(model.trip?.sharedPlan)
-        assertNotNull(model.trip)
-    }
-
-    @Test
-    fun `nothing happens without a trip`() = runTest {
-        val transport = FakeTransport()
-        val model = tripModel(transport, backgroundScope)
-
-        model.sharePlan("Museums", listOf(SharedPlanStop("A", 1.0, 2.0)))
-
-        assertTrue(transport.paths.isEmpty())
-    }
-
-    // A trip ended while someone was handing it a plan is still news, not a failed request.
-    @Test
-    fun `an ended trip is said so here too`() = runTest {
-        val transport = FakeTransport()
-        val model = opened(transport)
-
-        transport.enqueue(410, """{"error":{"code":"trip_ended","message":"This trip has ended."}}""")
-        model.sharePlan("Museums", listOf(SharedPlanStop("A", 1.0, 2.0)))
-
-        assertTrue(model.notice?.contains("ended") == true)
-        assertNull(model.trip)
-    }
-
-    // What most people do: plan the day, then decide who is coming. One tap, not "start a trip,
-    // find it, come back for the plan".
-    @Test
-    fun `starting a trip around the plan`() = runTest {
-        val transport = FakeTransport()
-        val model = tripModel(transport, backgroundScope)
-        transport.enqueueSession()
-        transport.enqueue(
-            201,
-            """{"trip":{"code":"K7M2PQ4T","name":"Museums · Mon 5 Oct","shareUrl":"https://x/t/K7M2PQ4T","expiresAt":"2099-01-01T00:00:00Z","youAreHost":true,"sharedPlan":null,"members":[]},"tripToken":"pass-1"}""",
-        )
-        transport.enqueue(200, tripBody(sharedPlan = plan))
-
-        model.createAround("Museums · Mon 5 Oct", listOf(SharedPlanStop("Montreal Museum of Fine Arts", 45.4986, -73.5795)))
-
-        // The trip is named after the plan, and already carries it: no second step.
-        assertEquals("Museums · Mon 5 Oct", model.trip?.sharedPlan?.title)
-        // Created, then given the plan, in that order, before the trip list is refreshed.
-        assertEquals(listOf("/v1/session", "/v1/trips", "/v1/trips/K7M2PQ4T/plan"), transport.paths.take(3))
-        assertNull(model.error)
-    }
-
-    // The one that matters, and the one that was in doubt: the trip ends while you are sitting in
-    // it, and the panel has to say so without anybody tapping anything. Driven through the
-    // refresh *loop* rather than by calling refresh() directly, because the loop is the part the
-    // app actually runs.
-    @OptIn(ExperimentalCoroutinesApi::class)
-    @Test
-    fun `a trip ending under you is announced by the refresh loop`() = runTest {
-        val transport = FakeTransport()
-        val passes = MemoryPasses(mapOf("K7M2PQ4T" to "pass-1"))
-        val model = tripModel(transport, backgroundScope, passes = passes, refreshInterval = 20.milliseconds)
-        transport.enqueueSession()
-        transport.enqueue(200, tripBody())
-        model.open("K7M2PQ4T")
-        assertNotNull(model.trip)
-
-        // The host ends it. Nothing else happens: no tap, no reopen.
-        transport.enqueue(410, """{"error":{"code":"trip_ended","message":"This trip has ended."}}""")
-
-        var waited = 0
-        while (model.notice == null && waited < 100) {
-            advanceTimeBy(20.milliseconds)
-            runCurrent()
-            waited += 1
+        fun fix(at: Coordinate = FIX, accuracy: Int = 12) {
+            location.moveTo(at, accuracy)
+            settle()
         }
 
-        assertTrue(model.notice?.contains("Lisbon weekend") == true, "notice: ${model.notice}")
-        assertTrue(model.notice?.contains("ended") == true)
-        assertNull(model.trip)
-        assertNull(model.error)
-        // The pass goes with the trip: there is nothing left to hold a place in.
-        assertNull(passes.pass("K7M2PQ4T"))
-    }
-
-    // The API once sent `youAreHost: null` on every join. Trip takes a plain Boolean, so a
-    // member's app could not read the trip it had just joined: this is the test that says so.
-    @Test
-    fun `a joined trip is readable`() = runTest {
-        val transport = FakeTransport()
-        val model = tripModel(transport, backgroundScope)
-        transport.enqueueSession()
-        transport.enqueue(
-            201,
-            """{"trip":{"code":"K7M2PQ4T","name":"Lisbon weekend","shareUrl":"https://x/t/K7M2PQ4T","expiresAt":"2099-01-01T00:00:00Z","youAreHost":false,"sharedPlan":null,"members":[{"id":"m1","displayName":"Ana","isHost":false,"isYou":true,"sharing":false,"position":null}]},"tripToken":"pass-2"}""",
-        )
-
-        model.join("K7M2PQ4T", "Ana")
-
-        assertEquals("K7M2PQ4T", model.trip?.code)
-        assertTrue(model.isMember)
-        assertNull(model.error)
-    }
-
-    // Older responses have no sharedPlan at all; decoding must not fall over on them.
-    @Test
-    fun `a trip without the field still decodes`() {
-        val json = """{"code":"K7M2PQ4T","name":"Lisbon","shareUrl":"https://x","expiresAt":"2099-01-01T00:00:00Z","youAreHost":true,"members":[]}"""
-        val trip = OdysseyJson.decodeFromString(Trip.serializer(), json)
-
-        assertNull(trip.sharedPlan)
-    }
-}
-
-/** Being on somebody else's trip. */
-class MemberViewTest {
-    private val sharedPlan = """
-        {"title":"Museums · Mon 5 Oct","setBy":"Roman","setAt":"2026-10-08T09:20:00Z",
-         "plan":{"stops":[{"name":"Museum","lat":45.4986,"lng":-73.5795,"arrive":"10:00","depart":"11:30"},
-                          {"name":"Mount Royal","lat":45.5048,"lng":-73.5878,"arrive":"12:00","depart":"14:00"}]}}
-    """.trimIndent()
-
-    private fun tripBody(host: Boolean, plan: String) = """
-        {"trip":{"code":"K7M2PQ4T","name":"Lisbon weekend","shareUrl":"https://x/t/K7M2PQ4T",
-          "expiresAt":"2099-01-01T00:00:00Z","youAreHost":$host,"sharedPlan":$plan,
-          "members":[{"id":"m1","displayName":"Ana","isHost":false,"isYou":true,"sharing":false,"position":null}]}}
-    """.trimIndent()
-
-    private val routeBody = """
-        {"stop":{"index":1,"name":"Mount Royal","lat":45.5048,"lng":-73.5878,"arrive":"12:00","depart":"14:00"},
-         "minutes":14,"distanceMeters":1120,"encodedPolyline":null,"estimated":false}
-    """.trimIndent()
-
-    private fun TestScope.model(transport: FakeTransport) =
-        tripModel(transport, backgroundScope, passes = MemoryPasses(mapOf("K7M2PQ4T" to "pass-1")))
-
-    @Test
-    fun `hosting is not joining`() = runTest {
-        val hostTransport = FakeTransport()
-        val host = model(hostTransport)
-        hostTransport.enqueueSession()
-        hostTransport.enqueue(200, tripBody(host = true, plan = "null"))
-        host.open("K7M2PQ4T")
-        assertFalse(host.isMember)
-
-        val guestTransport = FakeTransport()
-        val guest = model(guestTransport)
-        guestTransport.enqueueSession()
-        guestTransport.enqueue(200, tripBody(host = false, plan = sharedPlan))
-        guest.open("K7M2PQ4T")
-        assertTrue(guest.isMember)
-        assertEquals(2, guest.sharedStops.size)
-    }
-
-    @Test
-    fun `a member is sent where the group is`() = runTest {
-        val transport = FakeTransport()
-        val trips = model(transport)
-        transport.enqueueSession()
-        transport.enqueue(200, tripBody(host = false, plan = sharedPlan))
-        trips.open("K7M2PQ4T")
-
-        transport.enqueue(200, routeBody)
-        trips.routeToStop(origin = Coordinate(45.52, -73.57), mode = TravelMode.Walk, localTime = "2026-10-08T12:30")
-
-        assertEquals("Mount Royal", trips.route?.stop?.name)
-        assertEquals(14, trips.route?.minutes)
-        assertEquals("/v1/trips/K7M2PQ4T/me/route", transport.paths.last())
-        assertNull(trips.error)
-    }
-
-    // Coordinates travel in the body, never the URL, and are never logged.
-    @Test
-    fun `where people are stays out of the URL`() = runTest {
-        val transport = FakeTransport()
-        val trips = model(transport)
-        transport.enqueueSession()
-        transport.enqueue(200, tripBody(host = false, plan = sharedPlan))
-        trips.open("K7M2PQ4T")
-
-        transport.enqueue(200, routeBody)
-        trips.routeToStop(origin = Coordinate(45.52, -73.57), mode = TravelMode.Walk, localTime = "2026-10-08T12:30")
-
-        val request = transport.requests.last()
-        assertFalse(request.url.contains("45.52"), request.url)
-        assertTrue(request.bodyText?.contains("45.52") == true, request.bodyText)
-    }
-
-    // The host's plan is a loop from the host's doorstep: drawing it for a member would trace a
-    // path they are not on, from a place they are not at.
-    @Test
-    fun `without geometry the line is straight rather than the host's loop`() = runTest {
-        val transport = FakeTransport()
-        val trips = model(transport)
-        transport.enqueueSession()
-        transport.enqueue(200, tripBody(host = false, plan = sharedPlan))
-        trips.open("K7M2PQ4T")
-        transport.enqueue(200, routeBody)
-
-        val me = Coordinate(45.52, -73.57)
-        trips.routeToStop(origin = me, mode = TravelMode.Walk, localTime = "2026-10-08T12:30")
-
-        val path = trips.routePath(me)
-        assertEquals(2, path.size)
-        assertEquals(me, path.first())
-        assertEquals(Coordinate(45.5048, -73.5878), path.last())
-    }
-
-    @Test
-    fun `nothing is asked without a plan or a position`() = runTest {
-        val transport = FakeTransport()
-        val trips = model(transport)
-        transport.enqueueSession()
-        transport.enqueue(200, tripBody(host = false, plan = "null"))
-        trips.open("K7M2PQ4T")
-        val afterOpen = transport.paths.size
-
-        trips.routeToStop(origin = Coordinate(45.52, -73.57), mode = TravelMode.Walk, localTime = "2026-10-08T12:30")
-        assertEquals(afterOpen, transport.paths.size)
-
-        assertNull(trips.route)
-    }
-
-    private val here = Coordinate(45.52, -73.57)
-
-    /** A member with a plan and their way to it on screen. */
-    private suspend fun TestScope.headed(transport: FakeTransport): TripModel {
-        val trips = model(transport)
-        transport.enqueueSession()
-        transport.enqueue(200, tripBody(host = false, plan = sharedPlan))
-        trips.open("K7M2PQ4T")
-        transport.enqueue(200, routeBody)
-        trips.routeToStop(origin = here, mode = TravelMode.Walk, localTime = "2026-10-08T12:30")
-        assertEquals("Mount Royal", trips.route?.stop?.name)
-        return trips
-    }
-
-    // "Head for Mount Royal" stayed on screen after everyone had been told the plan was gone.
-    @Test
-    fun `a plan taken off the trip takes the way there with it`() = runTest {
-        val removed = FakeTransport()
-        val remover = headed(removed)
-        removed.enqueue(200, tripBody(host = false, plan = "null"))
-        remover.unsharePlan()
-        assertNull(remover.route)
-        assertTrue(remover.routePath(here).isEmpty())
-
-        // Somebody else took it off: this phone hears it from the next refresh.
-        val told = FakeTransport()
-        val member = headed(told)
-        told.enqueue(200, tripBody(host = false, plan = "null"))
-        member.refresh()
-        assertNull(member.route)
-
-        // And asking again without a plan leaves it cleared.
-        member.routeToStop(origin = here, mode = TravelMode.Walk, localTime = "2026-10-08T12:31")
-        assertNull(member.route)
-        assertNull(member.error)
-    }
-
-    @Test
-    fun `a refresh that changes nothing keeps the way there`() = runTest {
-        val transport = FakeTransport()
-        val trips = headed(transport)
-        transport.enqueue(200, tripBody(host = false, plan = sharedPlan))
-        trips.refresh()
-        assertEquals("Mount Royal", trips.route?.stop?.name)
-    }
-
-    @Test
-    fun `another plan in its place starts over`() = runTest {
-        val transport = FakeTransport()
-        val trips = headed(transport)
-        val other = sharedPlan.replace("2026-10-08T09:20:00Z", "2026-10-08T12:40:00Z").replace("Mount Royal", "Old Port")
-        transport.enqueue(200, tripBody(host = false, plan = other))
-        trips.refresh()
-        assertNull(trips.route)
-    }
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    @Test
-    fun `an answer that comes after the plan is gone is dropped`() = runTest {
-        val gate = Gate()
-        val scripted = FakeTransport()
-        val slow = HttpTransport { request ->
-            val answer = scripted.send(request)
-            if (request.path.endsWith("/me/route")) gate.await()
-            answer
+        fun lose(error: Throwable) {
+            location.lose(error)
+            settle()
         }
-        val trips = tripModel(slow, backgroundScope, passes = MemoryPasses(mapOf("K7M2PQ4T" to "pass-1")))
-        scripted.enqueueSession()
-        scripted.enqueue(200, tripBody(host = false, plan = sharedPlan))
-        trips.open("K7M2PQ4T")
 
-        scripted.enqueue(200, routeBody)
-        val asking = launch { trips.routeToStop(origin = here, mode = TravelMode.Walk, localTime = "2026-10-08T12:30") }
-        runCurrent()
-        assertTrue(trips.routing)
-        scripted.enqueue(200, tripBody(host = false, plan = "null"))
-        trips.refresh()
-        gate.open()
-        asking.join()
+        fun advance(ms: Long) {
+            test.advanceTimeBy(ms)
+            test.runCurrent()
+        }
 
-        assertNull(trips.route)
-        assertFalse(trips.routing)
+        /** So much later: one more look at the trip, and a position if there is one. */
+        fun tick(ms: Long = 5_000) {
+            pass(ms - 5_000)
+            advance(5_000)
+        }
+
+        fun pass(ms: Long) {
+            extra += ms
+        }
+
+        /** The 20 seconds for a first position are over. */
+        fun expire() = advance(TripModel.FIRST_FIX_DEADLINE_MS)
+
+        fun allow(state: PermissionState) {
+            permission = state
+            trip.permissionChanged(state)
+        }
+
+        /** Asked, and not waited for. */
+        fun ask(work: suspend () -> Unit) = test.launch(start = CoroutineStart.UNDISPATCHED) { work() }
+
+        /** Nothing asks the server by itself any more. */
+        fun isQuiet(): Boolean {
+            val before = api.trip.asked.size to api.putPosition.asked.size
+            tick()
+            return before == api.trip.asked.size to api.putPosition.asked.size
+        }
+    }
+
+    /** A trip of Ana's own, with Ben in it. */
+    private suspend fun TestScope.hosting(trip: Trip = HOSTED, signedIn: Boolean = false, permission: PermissionState? = null) =
+        Bench(this, trip, signedIn, permission = permission).also {
+            it.trip.create("SoHo, Dec 23")
+            it.settle()
+        }
+
+    /** Ben, who came by the link, in a trip that has a day. */
+    private suspend fun TestScope.guest(trip: Trip = AS_GUEST, here: Coordinate? = HERE, zone: String = LISBON_ZONE) = Bench(this, trip, here = here, zone = zone).also {
+        it.trip.join(CODE, "Ben")
+        it.settle()
+    }
+
+    private suspend fun TestScope.onTheMap(signedIn: Boolean = false, permission: PermissionState? = null) =
+        hosting(signedIn = signedIn, permission = permission).also {
+            it.trip.startSharing()
+            it.fix()
+            assertEquals(SwitchState.On, it.trip.switchState)
+        }
+
+    // region Opening an invite
+
+    @Test
+    fun `asks for a name only when the link leads somewhere`() = runTest {
+        val t = Bench(this)
+        val open = t.api.tripIsOpen.later()
+        val opening = t.ask { t.trip.open(CODE) }
+        t.settle()
+        // Neither the form nor "doesn't work" may flash up before it is known.
+        assertEquals(Triple(true, null, false), Triple(t.trip.opening, t.trip.joining, t.trip.dead))
+        open.complete(true)
+        opening.join()
+        assertEquals(Triple(false, CODE, false), Triple(t.trip.opening, t.trip.joining, t.trip.dead))
+        assertTrue(t.api.trip.asked.isEmpty())
+        assertEquals("", t.trip.inviteName)
     }
 
     @Test
-    fun `leaving takes the way there off the map`() = runTest {
-        val transport = FakeTransport()
-        val trips = headed(transport)
-        trips.close()
-        assertNull(trips.route)
-    }
+    fun aDeadInviteSaysSo() = runTest {
+        val t = Bench(this)
+        t.api.tripIsOpen.answer = { false }
+        t.trip.open(CODE)
+        assertTrue(t.trip.dead)
+        assertNull(t.trip.joining)
+        assertNull(t.trip.error)
 
-    // The trip is gone. The way to a stop fails first and says so; then the refresh closes the trip,
-    // and the one sentence that explains it must not go with the route.
-    @Test
-    fun `a trip that is gone says so even after a route failed for it`() = runTest {
-        val transport = FakeTransport()
-        val trips = headed(transport)
-        val gone = """{"error":{"code":"trip_not_found","message":"That trip link is not valid any more."}}"""
-        transport.enqueue(404, gone)
-        trips.routeToStop(stopIndex = 0, origin = here, mode = TravelMode.Walk, localTime = "2026-10-08T12:31")
-        val said = trips.error
-        assertNotNull(said)
+        // Somebody whose old pass opens nothing any more is told the same, and the pass goes.
+        val old = Bench(this)
+        old.passes.all[CODE] = "pass-old"
+        old.api.trip.answer = { throw gone() }
+        old.api.tripIsOpen.answer = { false }
+        old.trip.open(CODE)
+        assertTrue(old.trip.dead)
+        assertTrue(old.passes.all.isEmpty())
 
-        transport.enqueue(404, gone)
-        trips.refresh()
-        assertNull(trips.trip)
-        assertEquals(said, trips.error)
-        assertFalse(trips.canRetryRoute)
-    }
-
-    // Tapping stop 1 and hearing "can't reach Odyssey" must not turn into directions to whatever
-    // stop the timetable says when they try again.
-    @Test
-    fun `trying again asks for the same stop`() = runTest {
-        val transport = FakeTransport()
-        val trips = headed(transport)
-        transport.enqueue(java.io.IOException("offline"))
-        trips.routeToStop(stopIndex = 0, origin = here, mode = TravelMode.Drive, localTime = "2026-10-08T12:31")
-        assertEquals("Can’t reach Odyssey. Check your connection.", trips.error)
-        assertTrue(trips.canRetryRoute)
-
-        transport.enqueue(200, routeBody)
-        trips.retryRoute(origin = here, mode = TravelMode.Drive, localTime = "2026-10-08T12:32")
-
-        val sent = OdysseyJson.parseToJsonElement(transport.requests.last().bodyText ?: "{}").jsonObject
-        assertEquals("0", sent["stopIndex"]?.jsonPrimitive?.content)
-        assertEquals("2026-10-08T12:32", sent["localTime"]?.jsonPrimitive?.content) // the stop is kept, the clock is not
-        assertNull(trips.error)
-        assertFalse(trips.canRetryRoute)
-
-        // And when the plan goes, so does the complaint about not finding the way to it.
-        transport.enqueue(java.io.IOException("offline"))
-        trips.routeToStop(origin = here, mode = TravelMode.Walk, localTime = "2026-10-08T12:33")
-        assertNotNull(trips.error)
-        transport.enqueue(200, tripBody(host = false, plan = "null"))
-        trips.refresh()
-        assertNull(trips.error)
-        assertFalse(trips.canRetryRoute)
+        // It ended while they were typing their name.
+        val slow = Bench(this)
+        slow.trip.open(CODE)
+        slow.api.joinTrip.answer = { throw gone() }
+        slow.trip.join(CODE, "Ben")
+        assertEquals(Triple(true, null, null), Triple(slow.trip.dead, slow.trip.joining, slow.trip.error))
     }
 
     @Test
-    fun `the host is never routed`() = runTest {
-        val transport = FakeTransport()
-        val trips = model(transport)
-        transport.enqueueSession()
-        transport.enqueue(200, tripBody(host = true, plan = sharedPlan))
-        trips.open("K7M2PQ4T")
-        val afterOpen = transport.paths.size
+    fun aMemberGoesStraightIn() = runTest {
+        // A guest who opens the app again must not become a second pin, which is why the pass is kept.
+        val again = Bench(this, AS_GUEST)
+        again.passes.all[CODE] = "pass-guest"
+        again.trip.open(CODE)
+        assertEquals(listOf<Any?>(CODE, "pass-guest"), again.api.trip.asked.first())
+        assertEquals(CODE, again.trip.trip?.code)
+        assertNull(again.trip.joining)
 
-        trips.routeToStop(origin = Coordinate(45.52, -73.57), mode = TravelMode.Walk, localTime = "2026-10-08T12:30")
-
-        assertEquals(afterOpen, transport.paths.size)
-        assertNull(trips.route)
-    }
-}
-
-/** Which sign-in buttons to show. */
-class SignInProviderTest {
-    private val sessionWithGoogle =
-        """{"token":"anonymous","tokenType":"Bearer","expiresAt":"2099-01-01T00:00:00Z","signInProviders":["google"]}"""
-    private val account = """{"account":{"id":"u1","displayName":"Roman","email":null,"provider":"google"}}"""
-
-    @Test
-    fun `a signed-out launch learns them from its session`() = runTest {
-        val transport = FakeTransport()
-        transport.enqueue(201, sessionWithGoogle)
-        val model = tripModel(transport, backgroundScope)
-
-        model.restore()
-
-        assertEquals(listOf("google"), model.providers)
-        assertFalse(model.isSignedIn)
-        assertEquals(listOf("/v1/session"), transport.paths)
-    }
-
-    // A launch that starts signed in never asks for a session by itself, and the provider list
-    // comes with one. Signing out then showed "signing in is not set up" where it is.
-    @Test
-    fun `signing out of a launch that started signed in still offers them`() = runTest {
-        val transport = FakeTransport()
-        transport.enqueue(201, sessionWithGoogle)
-        transport.enqueue(200, account)
-        transport.enqueue(200, """{"trips":[]}""")
-        val model = tripModel(transport, backgroundScope, token = "account-token")
-
-        model.restore()
-        assertTrue(model.isSignedIn)
-        assertEquals(listOf("google"), model.providers)
-        assertEquals(listOf("/v1/session", "/v1/me", "/v1/trips"), transport.paths)
-
-        model.signOut()
-
-        assertFalse(model.isSignedIn)
-        assertEquals(listOf("google"), model.providers)
+        // The host on another device has no pass there, but is not invited to their own trip.
+        val host = Bench(this, signedIn = true, mine = listOf(makeTrip()))
+        val me = host.api.me.later()
+        val opening = host.ask { host.trip.open(CODE) }
+        host.settle()
+        assertEquals(null to true, host.trip.joining to host.trip.opening)
+        me.complete(ANA)
+        opening.join()
+        assertEquals(listOf(listOf<Any?>(CODE, "Ana")), host.api.joinTrip.asked)
+        assertEquals(true, host.trip.trip?.youAreHost)
+        for (t in listOf(again, host)) assertTrue(t.api.tripIsOpen.asked.isEmpty())
     }
 
     @Test
-    fun `a deployment with no sign-in offers none`() = runTest {
-        val transport = FakeTransport()
-        transport.enqueueSession()
-        val model = tripModel(transport, backgroundScope)
-
-        model.restore()
-
-        assertTrue(model.providers.isEmpty())
+    fun `fills in the name of somebody who is signed in, and lets them read before they join`() = runTest {
+        val t = Bench(this, signedIn = true)
+        t.trip.open(CODE)
+        assertEquals(CODE to "Ana", t.trip.joining to t.trip.inviteName)
+        assertTrue(t.api.joinTrip.asked.isEmpty())
     }
-}
 
-/** Leaving a trip, and coming back. */
-class LeavingTest {
-    private val tripJson =
-        """{"trip":{"code":"K7M2PQ4T","name":"Lisbon weekend","shareUrl":"https://x/t/K7M2PQ4T","expiresAt":"2099-01-01T00:00:00Z","youAreHost":false,"sharedPlan":null,"members":[{"id":"m1","displayName":"Ana","isHost":false,"isYou":true,"sharing":false,"position":null}]},"tripToken":"pass-2"}"""
+    @Test
+    fun `invites again when the pass is no longer good but the trip is`() = runTest {
+        val t = Bench(this)
+        t.passes.all[CODE] = "stale"
+        t.api.trip.answer = { throw ApiError("not_a_member", 401, "x") }
+        t.trip.open(CODE)
+        assertEquals(CODE, t.trip.joining)
+        assertTrue(t.passes.all.isEmpty())
+        // The form is the answer to that. "Open the invite link again", above it, is not.
+        assertNull(t.trip.error)
+    }
 
-    private suspend fun TestScope.opened(transport: FakeTransport, memory: MemoryLeft, passes: MemoryPasses): TripModel {
-        val model = tripModel(transport, backgroundScope, passes = passes, leftTrips = memory)
-        transport.enqueueSession()
-        transport.enqueue(
-            200,
-            """{"trip":{"code":"K7M2PQ4T","name":"Lisbon weekend","shareUrl":"https://x/t/K7M2PQ4T","expiresAt":"2099-01-01T00:00:00Z","youAreHost":false,"sharedPlan":null,"members":[{"id":"m1","displayName":"Ana","isHost":false,"isYou":true,"sharing":false,"position":null}]}}""",
+    @Test
+    fun `invites somebody whose sign-in has run out`() = runTest {
+        val t = Bench(this, signedIn = true)
+        // What the client does with a token the server no longer takes.
+        t.api.me.once {
+            t.api.isSignedIn = false
+            throw ApiError("sign_in_required", 401, "x")
+        }
+        t.trip.open(CODE)
+        assertEquals(Triple(CODE, null, ""), Triple(t.trip.joining, t.trip.error, t.trip.inviteName))
+    }
+
+    @Test
+    fun `no connection is neither an invitation nor a dead link - it can be tried again, and the pass is kept`() = runTest {
+        val t = Bench(this, AS_GUEST)
+        t.passes.all[CODE] = "pass-guest"
+        t.api.trip.failsOnce(offline())
+        t.trip.open(CODE)
+        assertEquals(null to false, t.trip.joining to t.trip.dead)
+        assertEquals("You seem to be offline.", t.trip.error)
+        assertEquals("pass-guest", t.passes.all[CODE])
+        t.trip.retry()
+        assertEquals(CODE, t.trip.trip?.code)
+        assertTrue(t.api.joinTrip.asked.isEmpty())
+
+        val stranger = Bench(this)
+        stranger.api.tripIsOpen.failsOnce(offline())
+        stranger.trip.open(CODE)
+        assertEquals(Triple(null, false, true), Triple(stranger.trip.joining, stranger.trip.dead, stranger.trip.canRetry))
+    }
+
+    @Test
+    fun `does not keep a guest waiting - without a sign-in there is nobody to look up`() = runTest {
+        val t = Bench(this)
+        t.api.loadProviders.answer = { awaitCancellation() }
+        val restoring = t.ask { t.trip.restore() }
+        t.trip.open(CODE)
+        assertEquals(CODE, t.trip.joining)
+        restoring.cancel()
+    }
+
+    @Test
+    fun `looks the account up once, however many parts of the app ask`() = runTest {
+        val t = Bench(this, signedIn = true)
+        listOf(t.ask { t.trip.restore() }, t.ask { t.trip.restore() }, t.ask { t.trip.open(CODE) }).joinAll()
+        t.trip.restore()
+        assertEquals(1 to 1, t.api.me.asked.size to t.api.loadProviders.asked.size)
+    }
+
+    // endregion
+
+    // region Joining
+
+    @Test
+    fun `wants a name, and sends it without the spaces around it`() = runTest {
+        val t = Bench(this)
+        t.trip.open(CODE)
+        assertFalse(t.trip.join(CODE, "  "))
+        assertEquals("Type a name first. A nickname is fine.", t.trip.error)
+        assertTrue(t.api.joinTrip.asked.isEmpty())
+        assertTrue(t.trip.join(CODE, " Ben "))
+        assertEquals(listOf(listOf<Any?>(CODE, "Ben")), t.api.joinTrip.asked)
+        assertEquals(null to null, t.trip.error to t.trip.joining)
+        assertEquals("pass-guest", t.passes.all[CODE])
+    }
+
+    @Test
+    fun `a full trip says what to do, and trying again would not help`() = runTest {
+        val t = Bench(this)
+        t.api.joinTrip.answer = { throw ApiError("trip_full", 409, "x") }
+        t.trip.join(CODE, "Ben")
+        assertEquals("This trip is full. Ask your friend to make room.", t.trip.error)
+        assertFalse(t.trip.canRetry)
+    }
+
+    @Test
+    fun `shares nothing just by joining`() = runTest {
+        val t = guest()
+        assertEquals(SwitchState.Off, t.trip.switchState)
+        t.tick()
+        assertEquals(0, t.watching)
+        assertTrue(t.api.putPosition.asked.isEmpty())
+    }
+
+    // endregion
+
+    // region The switch "Show me on the map"
+
+    @Test
+    fun theSwitchFollowsTheServer() = runTest {
+        val t = hosting()
+        assertEquals(SwitchState.Off, t.trip.switchState)
+
+        // Asked for, and nobody sees them yet.
+        t.trip.startSharing()
+        assertEquals(SwitchState.Waiting, t.trip.switchState)
+        val sent = t.api.putPosition.later()
+        t.fix()
+        assertEquals(SwitchState.Waiting, t.trip.switchState)
+
+        // On, from the moment the server's own answer has them on the map.
+        t.api.place(FIX)
+        sent.complete(t.api.server)
+        t.settle()
+        assertEquals(SwitchState.On, t.trip.switchState)
+
+        // No signal: the last position stays with the others for five minutes, then it is gone.
+        t.lose(LocationError.Unavailable)
+        t.tick()
+        assertEquals(SwitchState.On, t.trip.switchState)
+        t.api.goQuiet()
+        t.tick()
+        assertEquals(SwitchState.Paused, t.trip.switchState)
+        t.fix()
+        t.tick()
+        assertEquals(SwitchState.On, t.trip.switchState)
+
+        // Off, but it did not reach the server: the others still see them, and it says so.
+        t.api.stopSharing.failsOnce(offline())
+        t.trip.stopSharing()
+        assertEquals(SwitchState.Stuck, t.trip.switchState)
+        assertEquals(0, t.watching)
+        // It tries again by itself.
+        t.tick()
+        assertEquals(SwitchState.Off, t.trip.switchState)
+        assertNull(t.api.yours)
+
+        // The phone does not let it.
+        t.trip.startSharing()
+        t.lose(LocationError.Denied)
+        assertEquals(SwitchState.Blocked, t.trip.switchState)
+        assertNull(t.trip.error) // the switch itself says so
+        // Allowed in the phone's settings: it can be switched on again.
+        t.allow(PermissionState.Granted)
+        assertEquals(SwitchState.Off, t.trip.switchState)
+    }
+
+    @Test
+    fun `two quick taps do it once`() = runTest {
+        val t = hosting()
+        t.trip.startSharing()
+        t.trip.startSharing()
+        assertEquals(1, t.watching)
+        t.fix()
+        t.tick()
+        // The first one, and one after five seconds.
+        assertEquals(2 to 1, t.api.putPosition.asked.size to t.api.trip.asked.size)
+        listOf(t.ask { t.trip.stopSharing() }, t.ask { t.trip.stopSharing() }).joinAll()
+        assertEquals(1, t.api.stopSharing.asked.size)
+    }
+
+    @Test
+    fun `lost by the others while it is on - the next position goes out at once`() = runTest {
+        val t = onTheMap()
+        t.api.goQuiet()
+        t.trip.refresh()
+        assertEquals(SwitchState.Paused, t.trip.switchState)
+        t.fix()
+        assertEquals(2, t.api.putPosition.asked.size)
+        assertEquals(SwitchState.On, t.trip.switchState)
+    }
+
+    @Test
+    fun `'still on the map' is over once the position has gone in another way`() = runTest {
+        val t = onTheMap()
+        t.api.stopSharing.failsOnce(offline())
+        t.trip.stopSharing()
+        assertEquals(SwitchState.Stuck, t.trip.switchState)
+        t.api.goQuiet()
+        t.trip.sharePlan("SoHo, Dec 23", GROUP_DAY)
+        assertEquals(SwitchState.Off, t.trip.switchState)
+    }
+
+    @Test
+    fun `no position in time after opening the app again - what the others still see goes too, for 'nobody sees you' is what it says`() = runTest {
+        val t = Bench(this, permission = PermissionState.Granted)
+        t.api.place(FIX)
+        t.passes.all[CODE] = "pass-host"
+        t.trip.open(CODE)
+        t.trip.startSharing()
+        t.expire()
+        assertContains(t.trip.error!!, "so nobody sees you")
+        assertNull(t.api.yours)
+        assertEquals(SwitchState.Off, t.trip.switchState)
+    }
+
+    @Test
+    fun `counts the 20 seconds once`() = runTest {
+        val t = hosting(permission = PermissionState.Granted)
+        t.trip.startSharing()
+        t.advance(10_000)
+        t.allow(PermissionState.Granted)
+        t.advance(10_000)
+        assertEquals(SwitchState.Off, t.trip.switchState)
+        t.trip.retry()
+        t.advance(19_000)
+        assertEquals(SwitchState.Waiting, t.trip.switchState)
+    }
+
+    @Test
+    fun `paused too when the connection has been gone for five minutes`() = runTest {
+        val t = onTheMap()
+        t.api.trip.answer = { throw offline() }
+        t.api.putPosition.answer = { throw offline() }
+        t.tick(TripModel.LOST_AFTER_MS - 1)
+        assertEquals(SwitchState.On, t.trip.switchState)
+        t.tick(1)
+        assertEquals(SwitchState.Paused, t.trip.switchState)
+    }
+
+    @Test
+    fun `sends the first position at once, then one every five seconds, whichever is the latest`() = runTest {
+        val t = hosting()
+        t.trip.startSharing()
+        t.tick()
+        assertTrue(t.api.putPosition.asked.isEmpty())
+        t.fix()
+        assertEquals(1, t.api.putPosition.asked.size)
+        t.fix(Coordinate(40.725, -74.002), 9)
+        t.fix(Coordinate(40.726, -74.003), 8)
+        t.tick()
+        assertEquals(2, t.api.putPosition.asked.size)
+        assertEquals(listOf<Any?>(CODE, "pass-host", Coordinate(40.726, -74.003), 8), t.api.putPosition.asked.last())
+    }
+
+    @Test
+    fun `off erases the position on the server, not just the next ones`() = runTest {
+        val t = onTheMap()
+        t.trip.stopSharing()
+        assertEquals(listOf(listOf<Any?>(CODE, "pass-host")), t.api.stopSharing.asked)
+        assertEquals(0, t.watching)
+        assertEquals(SwitchState.Off, t.trip.switchState)
+        assertTrue(t.trip.pins.isEmpty())
+    }
+
+    @Test
+    fun `a position on its way is erased too`() = runTest {
+        val t = onTheMap()
+        val slow = CompletableDeferred<Unit>()
+        t.api.putPosition.once {
+            slow.await()
+            t.api.place(it[2] as Coordinate)
+            t.api.server
+        }
+        t.fix()
+        t.tick()
+        val stopping = t.ask { t.trip.stopSharing() }
+        t.settle()
+        assertTrue(t.api.stopSharing.asked.isEmpty()) // it would be overtaken by the position
+        slow.complete(Unit)
+        stopping.join()
+        assertNull(t.api.yours)
+        assertEquals(SwitchState.Off, t.trip.switchState)
+    }
+
+    @Test
+    fun `a refresh asked before switching off cannot put anybody back on the map`() = runTest {
+        val t = onTheMap()
+        val slow = t.api.trip.later()
+        val before = t.api.server
+        val refreshing = t.ask { t.trip.refresh() }
+        t.trip.stopSharing()
+        slow.complete(before)
+        refreshing.join()
+        assertEquals(SwitchState.Off, t.trip.switchState)
+    }
+
+    @Test
+    fun `waits as long as the phone's question is on screen, and 20 seconds after it is allowed`() = runTest {
+        val t = hosting(permission = PermissionState.Prompt)
+        t.trip.startSharing()
+        t.advance(10 * 60_000)
+        assertEquals(SwitchState.Waiting, t.trip.switchState)
+        t.allow(PermissionState.Granted)
+        t.expire()
+        assertEquals(SwitchState.Off, t.trip.switchState)
+        assertEquals("I couldn't find where you are, so nobody sees you. Check that location is switched on for this device, then try again.", t.trip.error)
+        assertEquals(0, t.watching)
+        t.trip.retry()
+        assertEquals(SwitchState.Waiting, t.trip.switchState)
+    }
+
+    @Test
+    fun `no signal later on only means that nobody has moved`() = runTest {
+        val t = hosting()
+        t.trip.startSharing()
+        t.lose(LocationError.Unavailable)
+        assertEquals(SwitchState.Waiting to 1, t.trip.switchState to t.watching)
+        t.fix()
+        assertEquals(SwitchState.On, t.trip.switchState)
+        t.expire()
+        assertEquals(SwitchState.On to null, t.trip.switchState to t.trip.error)
+        // The last fix is no longer one to send as though it were current.
+        val sent = t.api.putPosition.asked.size
+        t.lose(LocationError.Unavailable)
+        t.tick()
+        assertEquals(sent, t.api.putPosition.asked.size)
+        assertNull(t.trip.error)
+    }
+
+    @Test
+    fun `a phone without location says so, and the switch works the second time as well`() = runTest {
+        val t = hosting()
+        t.location.refusal = IllegalStateException("No location on this device")
+        repeat(2) {
+            t.trip.startSharing()
+            t.settle()
+        }
+        assertEquals(2, t.location.watchesAsked)
+        assertEquals("This device cannot give Odyssey a position, so nobody sees you.", t.trip.error)
+        t.expire()
+        assertEquals("This device cannot give Odyssey a position, so nobody sees you.", t.trip.error)
+        assertEquals(SwitchState.Off, t.trip.switchState)
+    }
+
+    @Test
+    fun `does not blame the phone when it is the connection that is slow`() = runTest {
+        val t = hosting(permission = PermissionState.Granted)
+        t.api.putPosition.answer = { throw offline() }
+        t.trip.startSharing()
+        t.fix()
+        t.expire()
+        assertEquals("You seem to be offline.", t.trip.error)
+        assertEquals(SwitchState.Waiting, t.trip.switchState)
+    }
+
+    @Test
+    fun `stops while the app is hidden and goes on when it is back, because it was turned on here`() = runTest {
+        val t = onTheMap()
+        t.trip.offScreen()
+        assertEquals(0, t.watching)
+        assertTrue(t.isQuiet())
+        assertTrue(t.api.stopSharing.asked.isEmpty())
+        t.trip.backOnScreen()
+        assertEquals(1, t.watching)
+        // It asks at once what the others see by now, and then every five seconds as before.
+        assertEquals(1, t.api.trip.asked.size)
+        t.tick()
+        assertEquals(2, t.api.trip.asked.size)
+        t.fix(Coordinate(40.73, -74.01), 5)
+        assertEquals(listOf<Any?>(CODE, "pass-host", Coordinate(40.73, -74.01), 5), t.api.putPosition.asked.last())
+        assertEquals(SwitchState.On, t.trip.switchState)
+
+        t.trip.stopSharing()
+        t.trip.offScreen()
+        t.trip.backOnScreen()
+        assertEquals(0, t.watching)
+    }
+
+    @Test
+    fun `back without a position in time - it goes on looking, and says paused once the others have lost them`() = runTest {
+        val t = onTheMap(permission = PermissionState.Granted)
+        t.trip.stopWatching()
+        t.trip.resumeSharing()
+        t.expire()
+        assertEquals(1, t.watching)
+        t.api.goQuiet()
+        t.tick()
+        assertEquals(SwitchState.Paused, t.trip.switchState)
+    }
+
+    @Test
+    fun `after a new launch nothing starts by itself, and what the others still see can be erased`() = runTest {
+        val t = Bench(this)
+        t.api.place(FIX)
+        t.passes.all[CODE] = "pass-host"
+        t.trip.open(CODE)
+        assertEquals(SwitchState.On, t.trip.switchState)
+        t.trip.offScreen()
+        t.trip.backOnScreen()
+        t.tick()
+        assertEquals(0, t.watching)
+        assertTrue(t.api.putPosition.asked.isEmpty())
+
+        t.trip.stopSharing()
+        assertNull(t.api.yours)
+        assertEquals(SwitchState.Off, t.trip.switchState)
+    }
+
+    @Test
+    fun `after a new launch, too old to be shown - off, not paused`() = runTest {
+        val t = Bench(this)
+        t.api.place(FIX)
+        t.passes.all[CODE] = "pass-host"
+        t.trip.open(CODE)
+        t.api.goQuiet()
+        t.tick()
+        assertEquals(SwitchState.Off, t.trip.switchState)
+    }
+
+    @Test
+    fun `does not carry over to another trip`() = runTest {
+        val t = onTheMap()
+        t.api.server = makeTrip().copy(code = OTHER, name = "Porto")
+        t.passes.all[OTHER] = "pass-9"
+        t.api.putPosition.asked.clear()
+        t.trip.open(OTHER)
+        t.trip.resumeSharing()
+        t.tick()
+        assertEquals("Porto", t.trip.trip?.name)
+        assertEquals(SwitchState.Off, t.trip.switchState)
+        assertEquals(0, t.watching)
+        assertTrue(t.api.putPosition.asked.isEmpty())
+    }
+
+    // The position was already on its way when the phone said no.
+    @Test
+    fun `stays blocked when a position lands just after`() = runTest {
+        val t = onTheMap()
+        val slow = CompletableDeferred<Unit>()
+        t.api.putPosition.once {
+            slow.await()
+            t.api.server
+        }
+        t.fix()
+        t.tick()
+        t.lose(LocationError.Denied)
+        slow.complete(Unit)
+        t.settle()
+        assertEquals(SwitchState.Blocked, t.trip.switchState)
+        assertNull(t.api.yours)
+    }
+
+    // endregion
+
+    // region The day of the group
+
+    @Test
+    fun `the next stop is the one the clock at the place says, with the way there`() = runTest {
+        val t = guest()
+        assertEquals(listOf(listOf<Any?>(CODE, "pass-guest", HERE, TravelMode.Walk, "${DATE}T13:30", 1)), t.api.memberRoute.asked)
+        val card = assertNotNull(t.trip.card)
+        assertEquals("Museum of Design", card.stop.name)
+        assertEquals(2 to true, card.number to card.isNext)
+        assertEquals("The group is there 1:42 – 3:12${S}PM." to "14 min walk for you.", card.time to card.way)
+        assertContains(URI(card.directions).query, "destination=40.72483,-74.011453")
+        assertEquals(
+            listOf(
+                Triple("11:50${S}AM", SharedStopRow.State.Done, false), Triple("1:42${S}PM", SharedStopRow.State.Next, true),
+                Triple("3:29${S}PM", SharedStopRow.State.Later, false),
+            ),
+            t.trip.stopRows.map { Triple(it.time, it.state, it.shown) },
         )
-        model.open("K7M2PQ4T")
-        return model
-    }
-
-    // The point of leaving: you get your own app back.
-    @Test
-    fun `leaving hands the app back`() = runTest {
-        val transport = FakeTransport()
-        val passes = MemoryPasses(mapOf("K7M2PQ4T" to "pass-1"))
-        val model = opened(transport, MemoryLeft(), passes)
-        assertTrue(model.isMember)
-
-        transport.enqueue(200, """{"left":true}""")
-        model.leave()
-
-        assertNull(model.trip)
-        assertFalse(model.isMember)
-        assertNull(model.route)
-        // The pass goes: the row and the position went with it on the server.
-        assertNull(passes.pass("K7M2PQ4T"))
+        // Without roads, a straight line from them to the stop.
+        assertEquals(listOf(HERE, DESIGN_STOP), t.trip.routePath)
     }
 
     @Test
-    fun `what you left is remembered by name`() = runTest {
-        val transport = FakeTransport()
-        val memory = MemoryLeft()
-        val model = opened(transport, memory, MemoryPasses(mapOf("K7M2PQ4T" to "pass-1")))
-
-        transport.enqueue(200, """{"left":true}""")
-        model.leave()
-
-        assertEquals("K7M2PQ4T", model.left?.code)
-        assertEquals("Lisbon weekend", model.left?.name)
-        // Across launches, not just this one.
-        assertEquals("K7M2PQ4T", memory.left()?.code)
+    fun `goes on to the next stop when the group does, and is done after the last`() = runTest {
+        val t = guest()
+        t.tick(105 * 60_000) // 15:15
+        assertEquals("Market Hall", t.trip.card?.stop?.name)
+        assertEquals(2, t.api.memberRoute.asked.last()[5])
+        t.tick(60 * 60_000)
+        assertTrue(t.trip.dayDone)
+        assertNull(t.trip.card)
+        assertNull(t.trip.routePath)
+        assertTrue(t.trip.stopRows.all { it.state == SharedStopRow.State.Done })
     }
 
     @Test
-    fun `rejoining puts you back and clears the offer`() = runTest {
-        val transport = FakeTransport()
-        val memory = MemoryLeft()
-        val model = opened(transport, memory, MemoryPasses(mapOf("K7M2PQ4T" to "pass-1")))
-        transport.enqueue(200, """{"left":true}""")
-        model.leave()
-
-        transport.enqueue(201, tripJson)
-        model.rejoin("Ana")
-
-        assertEquals("K7M2PQ4T", model.trip?.code)
-        assertNull(model.left)
-        assertNull(memory.left())
+    fun `a tapped stop is the one in the card, and tapping the next one follows the clock again`() = runTest {
+        val t = guest()
+        t.trip.showStop(2)
+        assertEquals(Triple(3, false, "14 min walk for you."), t.trip.card!!.let { Triple(it.number, it.isNext, it.way) })
+        assertEquals(1, t.trip.nextIndex)
+        t.trip.showStop(1)
+        assertEquals(2 to true, t.trip.card!!.let { it.number to it.isNext })
+        t.tick(105 * 60_000)
+        assertEquals(2, t.trip.cardIndex)
     }
 
     @Test
-    fun `forgetting it is also allowed`() = runTest {
-        val transport = FakeTransport()
-        val memory = MemoryLeft()
-        val model = opened(transport, memory, MemoryPasses(mapOf("K7M2PQ4T" to "pass-1")))
-        transport.enqueue(200, """{"left":true}""")
-        model.leave()
-
-        model.forgetLeftTrip()
-
-        assertNull(model.left)
-        assertNull(memory.left())
-    }
-
-    // A trip left on a previous launch is still offered: the memory is the point.
-    @Test
-    fun `the offer survives a launch`() = runTest {
-        val memory = MemoryLeft()
-        memory.remember(LeftTrip("K7M2PQ4T", "Lisbon weekend"))
-
-        val model = tripModel(FakeTransport(), backgroundScope, leftTrips = memory)
-
-        assertEquals("Lisbon weekend", model.left?.name)
-    }
-}
-
-/** Getting out of the way. */
-class TripExitsTest {
-    private val tripJson =
-        """{"trip":{"code":"K7M2PQ4T","name":"Lisbon weekend","shareUrl":"https://x/t/K7M2PQ4T","expiresAt":"2099-01-01T00:00:00Z","youAreHost":false,"sharedPlan":null,"members":[{"id":"m1","displayName":"Ana","isHost":false,"isYou":true,"sharing":false,"position":null}]}}"""
-
-    // An invite opened on a phone that has no name for you yet. "Not now" has to be a real way
-    // out: nothing was joined, so nothing is sent and nothing is left half-done.
-    @Test
-    fun `not now on an invite sends nothing`() = runTest {
-        val transport = FakeTransport()
-        val trips = tripModel(transport, backgroundScope)
-
-        trips.open("K7M2PQ4T")
-        assertEquals("K7M2PQ4T", trips.joiningCode)
-
-        trips.cancelJoining()
-
-        assertNull(trips.joiningCode)
-        assertNull(trips.trip)
-        assertTrue(transport.paths.isEmpty())
-    }
-
-    // Turning location off for Odyssey is the usual reason a position never arrives. The switch
-    // flicking back to off with no word said reads as a bug, and "Try again" cannot fix it.
-    @OptIn(ExperimentalCoroutinesApi::class)
-    @Test
-    fun `a refused location says so and points at Settings`() = runTest {
-        val transport = FakeTransport()
-        val watcher = FakeWatcher()
-        val trips = tripModel(transport, backgroundScope, watcher = watcher, passes = MemoryPasses(mapOf("K7M2PQ4T" to "pass-1")))
-        transport.enqueueSession()
-        transport.enqueue(200, tripJson)
-        trips.open("K7M2PQ4T")
-        assertNotNull(trips.trip)
-
-        trips.startSharing()
-        assertTrue(trips.sharing)
-
-        transport.enqueue(200, tripJson) // stopSharing erases what the server holds
-        watcher.refuse()
-        runCurrent()
-
-        assertTrue(trips.sharingBlocked)
-        assertFalse(trips.sharing)
-        assertTrue(trips.error?.contains("Settings") == true, "error: ${trips.error}")
-        assertTrue(watcher.didStop)
-        assertEquals("/v1/trips/K7M2PQ4T/me/position", transport.paths.last())
-        assertEquals("DELETE", transport.requests.last().method)
-
-        // The trip keeps refreshing, and one that works must not wipe the way out.
-        transport.enqueue(200, tripJson)
-        trips.refresh()
-        assertTrue(trips.error?.contains("Settings") == true, "error: ${trips.error}")
-
-        // Switching it on again starts clean.
-        trips.startSharing()
-        assertFalse(trips.sharingBlocked)
-        assertNull(trips.error)
-        trips.stopWatching()
-    }
-
-    // Offline at launch is not "this version has no sign-in", and must not say it is.
-    @Test
-    fun `an unreachable API is not the same as no sign-in`() = runTest {
-        val transport = FakeTransport()
-        transport.enqueue(java.io.IOException("The Internet connection appears to be offline."))
-        val trips = tripModel(transport, backgroundScope)
-
-        trips.restore()
-
-        assertTrue(trips.providersUnavailable)
-        assertTrue(trips.providers.isEmpty())
-
-        transport.enqueue(
-            201,
-            """{"token":"anonymous","tokenType":"Bearer","expiresAt":"2099-01-01T00:00:00Z","signInProviders":["apple","google"]}""",
-        )
-        trips.reloadProviders()
-
-        assertFalse(trips.providersUnavailable)
-        assertEquals(listOf("apple", "google"), trips.providers)
+    fun `'Go by car' changes this person's way and nobody's plan`() = runTest {
+        val t = guest()
+        t.trip.setMode(TravelMode.Drive)
+        assertEquals(TravelMode.Drive, t.api.memberRoute.asked.last()[3])
+        assertEquals("14 min drive for you.", t.trip.card?.way)
+        assertTrue(t.api.sharePlan.asked.isEmpty())
     }
 
     @Test
-    fun `deleting the account says what went and signs out`() = runTest {
-        val transport = FakeTransport()
-        transport.enqueue(
-            201,
-            """{"token":"anonymous","tokenType":"Bearer","expiresAt":"2099-01-01T00:00:00Z","signInProviders":["google"]}""",
-        )
-        transport.enqueue(200, """{"account":{"id":"u1","displayName":"Roman","email":null,"provider":"google"}}""")
-        transport.enqueue(200, """{"trips":[]}""")
-        val trips = tripModel(transport, backgroundScope, token = "account-token")
-        trips.restore()
-        assertTrue(trips.isSignedIn)
-
-        transport.enqueue(200, """{"deleted":true}""")
-        trips.deleteAccount()
-
-        assertNull(trips.error)
-        assertFalse(trips.isSignedIn)
-        assertTrue(trips.notice?.contains("account is deleted") == true)
-        assertEquals("/v1/me", transport.paths.last())
-        assertEquals("DELETE", transport.requests.last().method)
-    }
-}
-
-/** Sharing your position: the first fix goes at once, and a phone that never finds one says so. */
-class SharingPositionTest {
-    private val tripJson =
-        """{"trip":{"code":"K7M2PQ4T","name":"Lisbon weekend","shareUrl":"https://x/t/K7M2PQ4T","expiresAt":"2099-01-01T00:00:00Z","youAreHost":false,"sharedPlan":null,"members":[{"id":"m1","displayName":"Ana","isHost":false,"isYou":true,"sharing":true,"position":{"lat":38.71,"lng":-9.13,"accuracyM":10,"at":"2026-09-25T10:00:00Z"}}]}}"""
-
-    private suspend fun TestScope.opened(
-        transport: FakeTransport,
-        watcher: FakeWatcher,
-        refreshInterval: Duration = TripTiming.refresh,
-    ): TripModel {
-        val trips = tripModel(
-            transport, backgroundScope, watcher = watcher,
-            passes = MemoryPasses(mapOf("K7M2PQ4T" to "pass-1")), refreshInterval = refreshInterval,
-        )
-        transport.enqueueSession()
-        transport.enqueue(200, tripJson)
-        trips.open("K7M2PQ4T")
-        return trips
-    }
-
-    // Kotlin-only: the Swift suite leaves the ping and the deadline untested, because they needed
-    // real seconds there. On virtual time they cost nothing.
-    @OptIn(ExperimentalCoroutinesApi::class)
-    @Test
-    fun `the first fix is sent at once, in the body`() = runTest {
-        val transport = FakeTransport()
-        val watcher = FakeWatcher()
-        val trips = opened(transport, watcher)
-
-        trips.startSharing()
-        assertTrue(trips.awaitingFix)
-
-        transport.enqueue(200, tripJson)
-        watcher.send(Coordinate(38.7118, -9.1264), accuracy = 12)
-        runCurrent()
-
-        assertFalse(trips.awaitingFix)
-        assertTrue(trips.sharing)
-        val request = transport.requests.last()
-        assertEquals("PUT", request.method)
-        assertEquals("/v1/trips/K7M2PQ4T/me/position", request.path)
-        assertFalse(request.url.contains("38.7118"))
-        assertTrue(request.bodyText?.contains("38.7118") == true, request.bodyText)
-        trips.stopWatching()
-    }
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    @Test
-    fun `a phone that never finds a position stops claiming to share`() = runTest {
-        val transport = FakeTransport()
-        val watcher = FakeWatcher()
-        val trips = opened(transport, watcher, refreshInterval = 7.seconds)
-
-        trips.startSharing()
-        // The refresh loop runs alongside and asks where everyone is meanwhile.
-        repeat(3) { transport.enqueue(200, tripJson) }
-        advanceTimeBy(TripTiming.firstFix)
-        runCurrent()
-
-        assertFalse(trips.sharing)
-        assertFalse(trips.awaitingFix)
-        assertTrue(watcher.didStop)
-        assertTrue(trips.error?.contains("Could not get a position") == true, "error: ${trips.error}")
-
-        // The refreshes carry on, and one that works does not wipe the message: it is about
-        // something the person turned on, not about a blip in the background.
-        repeat(3) { transport.enqueue(200, tripJson) }
-        advanceTimeBy(14.seconds)
-        runCurrent()
-        assertTrue(transport.requests.size >= 5, "the refreshes ran: ${transport.requests.size}")
-        assertTrue(trips.error?.contains("Could not get a position") == true, "error: ${trips.error}")
-        trips.stopWatching()
-    }
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    @Test
-    fun `a background call that works clears a failed position send's complaint`() = runTest {
-        val transport = FakeTransport()
-        val watcher = FakeWatcher()
-        val trips = opened(transport, watcher, refreshInterval = 7.seconds)
-
-        trips.startSharing()
-        transport.enqueue(503, """{"error":{"code":"upstream_unavailable","message":"Down"}}""")
-        watcher.send(Coordinate(38.7118, -9.1264), accuracy = 12)
-        runCurrent()
-        assertNotNull(trips.error)
-
-        repeat(2) { transport.enqueue(200, tripJson) }
-        advanceTimeBy(7.seconds)
-        runCurrent()
-        assertNull(trips.error)
-        trips.stopWatching()
-    }
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    @Test
-    fun `leaving the screen stops the device without erasing the server's copy`() = runTest {
-        val transport = FakeTransport()
-        val watcher = FakeWatcher()
-        val trips = opened(transport, watcher)
-        trips.startSharing()
-        transport.enqueue(200, tripJson)
-        watcher.send(Coordinate(38.7118, -9.1264))
-        runCurrent()
-        val sent = transport.paths.size
-
-        trips.stopWatching()
-
-        assertTrue(watcher.didStop)
-        assertFalse(trips.sharing)
-        // Nothing was sent: closing Odyssey is not withdrawing consent.
-        assertEquals(sent, transport.paths.size)
+    fun `only the last stop tapped counts`() = runTest {
+        val t = guest()
+        val slow = t.api.memberRoute.later()
+        val first = t.ask { t.trip.showStop(0) }
+        t.trip.showStop(2)
+        slow.complete(t.api.routeTo(0))
+        first.join()
+        assertEquals(2, t.trip.route?.stop?.index)
     }
 
     @Test
-    fun `switching off that works the second time takes the complaint down`() = runTest {
-        val transport = FakeTransport()
-        val trips = opened(transport, FakeWatcher())
-        transport.enqueue(java.io.IOException("offline"))
-        trips.stopSharing()
-        assertEquals("Can’t reach Odyssey. Check your connection.", trips.error)
-
-        transport.enqueue(200, tripJson)
-        trips.stopSharing()
-        assertNull(trips.error)
+    fun `a stop that is not there, or the way they go already, asks nothing`() = runTest {
+        val t = guest()
+        t.api.memberRoute.asked.clear()
+        t.trip.showStop(9)
+        t.trip.setMode(TravelMode.Walk)
+        assertEquals(1, t.trip.cardIndex)
+        assertTrue(t.api.memberRoute.asked.isEmpty())
     }
 
     @Test
-    fun `opening a trip that works takes an older complaint down`() = runTest {
-        val transport = FakeTransport()
-        val trips = opened(transport, FakeWatcher())
-        transport.enqueue(java.io.IOException("offline"))
-        trips.sharePlan("Museums", listOf(SharedPlanStop("A", 1.0, 2.0)))
-        assertNotNull(trips.error)
-
-        transport.enqueue(200, tripJson)
-        trips.open("K7M2PQ4T")
-        assertNull(trips.error)
+    fun `does not ask while an answer is on its way, and says nothing about one nobody waits for`() = runTest {
+        val t = guest()
+        t.api.memberRoute.asked.clear()
+        val slow = t.api.memberRoute.later()
+        t.ask { t.trip.showStop(2) }
+        t.trip.keepRoute()
+        t.trip.keepRoute()
+        assertEquals(1, t.api.memberRoute.asked.size)
+        t.trip.showStop(0)
+        slow.completeExceptionally(offline())
+        t.settle()
+        assertNull(t.trip.error)
+        assertNotNull(t.trip.card?.way)
     }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun `switching sharing off erases the position on the server`() = runTest {
-        val transport = FakeTransport()
-        val watcher = FakeWatcher()
-        val trips = opened(transport, watcher)
-        trips.startSharing()
-
-        transport.enqueue(200, tripJson)
-        trips.stopSharing()
-
-        assertTrue(watcher.didStop)
-        assertFalse(trips.sharing)
-        assertEquals("DELETE", transport.requests.last().method)
-        assertEquals("/v1/trips/K7M2PQ4T/me/position", transport.paths.last())
+    fun `asks for the way again after 100 metres, not at every step`() = runTest {
+        val t = guest()
+        t.here = HERE.copy(lat = HERE.lat + 0.0005) // 56 m
+        t.trip.keepRoute()
+        assertEquals(1, t.api.memberRoute.asked.size)
+        t.here = HERE.copy(lat = HERE.lat + 0.001) // 111 m
+        t.trip.keepRoute()
+        t.settle()
+        assertEquals(2, t.api.memberRoute.asked.size)
     }
-}
 
-/** Starting a group trip from a plan someone sent. */
-class PendingTripPlanTest {
-    private val stops = listOf(SharedPlanStop("Museu do Fado", 38.7118, -9.1264))
-    private val tripJson =
-        """{"trip":{"code":"K7M2PQ4T","name":"Museums","shareUrl":"https://x/t/K7M2PQ4T","expiresAt":"2099-01-01T00:00:00Z","youAreHost":true,"sharedPlan":null,"members":[{"id":"m1","displayName":"Roman","isHost":true,"isYou":true,"sharing":false,"position":null}]},"tripToken":"pass-1"}"""
-    private val sharedJson =
-        """{"trip":{"code":"K7M2PQ4T","name":"Museums","shareUrl":"https://x/t/K7M2PQ4T","expiresAt":"2099-01-01T00:00:00Z","youAreHost":true,"sharedPlan":{"title":"Museums","setBy":"Roman","setAt":"2026-12-20T10:00:00Z","plan":{"stops":[{"name":"Museu do Fado","lat":38.7118,"lng":-9.1264}]}},"members":[{"id":"m1","displayName":"Roman","isHost":true,"isYou":true,"sharing":false,"position":null}]}}"""
-
-    // Signing in is a detour, not the end of the errand: the trip starts as soon as it is done.
     @Test
-    fun `signing in first still starts the trip`() = runTest {
-        val transport = FakeTransport()
-        val trips = tripModel(transport, backgroundScope)
+    fun `asks nothing without a plan or without a position, and makes up for it once there is one`() = runTest {
+        val t = guest(here = null)
+        assertTrue(t.api.memberRoute.asked.isEmpty())
+        assertNull(t.trip.card!!.way)
+        t.here = HERE
+        t.trip.keepRoute()
+        t.settle()
+        assertEquals("14 min walk for you.", t.trip.card?.way)
 
-        trips.startTrip("Museums", stops)
-        assertEquals("Museums", trips.pendingPlan?.title)
-        assertTrue(transport.paths.isEmpty())
-
-        transport.enqueueSession()
-        transport.enqueue(
-            200,
-            """{"token":"acct-1","expiresAt":"2099-01-01T00:00:00Z","account":{"id":"u1","displayName":"Roman","email":null,"provider":"google"}}""",
-        )
-        transport.enqueue(200, """{"trips":[]}""")
-        transport.enqueue(201, tripJson)
-        transport.enqueue(200, sharedJson)
-        transport.enqueue(200, """{"trips":[]}""")
-        trips.signIn("google", "id-token", null)
-
-        assertNull(trips.pendingPlan)
-        assertEquals("Museums", trips.trip?.sharedPlan?.title)
-        assertTrue(transport.paths.contains("/v1/trips/K7M2PQ4T/plan"))
+        val none = guest(AS_GUEST.copy(sharedPlan = null))
+        none.trip.keepRoute()
+        assertTrue(none.api.memberRoute.asked.isEmpty())
+        assertEquals(Triple(null, null, false), Triple(none.trip.plan, none.trip.card, none.trip.dayDone))
     }
 
-    // Closing the trip screen without signing in is changing your mind. A trip must not appear
-    // out of nowhere the next time this person signs in for some other reason.
     @Test
-    fun `closing the trip screen forgets the plan`() = runTest {
-        val trips = tripModel(FakeTransport(), backgroundScope)
-
-        trips.startTrip("Museums", stops)
-        trips.forgetPendingPlan()
-
-        assertNull(trips.pendingPlan)
+    fun `a plan from an older app has no date - it is today's, by the clock of the phone`() = runTest {
+        val t = guest(AS_GUEST.copy(sharedPlan = PLAN.copy(plan = TripPlan(stops = GROUP_DAY.stops))), zone = NEW_YORK)
+        assertEquals("Museum of Design", t.trip.card?.stop?.name)
+        assertFalse(t.trip.dayDone)
     }
+
+    @Test
+    fun `a way that could not be found does not cost the trip, and can be tried again`() = runTest {
+        val t = Bench(this, AS_GUEST)
+        t.api.memberRoute.failsOnce(broken())
+        t.trip.join(CODE, "Ben")
+        t.settle()
+        assertEquals(2 to null, t.trip.card!!.let { it.number to it.way })
+        assertTrue(t.trip.canRetry)
+        t.trip.retry()
+        assertEquals("14 min walk for you.", t.trip.card?.way)
+        assertNull(t.trip.error)
+    }
+
+    // endregion
+
+    // region The day changes
+
+    // The way to a museum was still on screen eleven seconds after the plan had been taken off.
+    @Test
+    fun aRemovedPlanRemovesTheRoute() = runTest {
+        val byRefresh = guest()
+        byRefresh.api.server = byRefresh.api.server.copy(sharedPlan = null)
+        byRefresh.tick()
+        // Somebody who is sharing hears it from the answer to their own position.
+        val byPosition = guest()
+        byPosition.trip.startSharing()
+        byPosition.api.server = byPosition.api.server.copy(sharedPlan = null)
+        byPosition.fix()
+        // The one who took it off.
+        val byHand = guest(AS_GUEST.copy(sharedPlan = BY_BEN))
+        byHand.trip.unsharePlan()
+
+        for (t in listOf(byRefresh, byPosition, byHand)) {
+            assertNull(t.trip.route)
+            assertNull(t.trip.routePath)
+            assertNull(t.trip.card)
+            assertFalse(t.trip.routing)
+            assertEquals(listOf("The day was taken off the trip."), t.texts)
+        }
+    }
+
+    @Test
+    fun `a way still being worked out is dropped with it`() = runTest {
+        val t = guest()
+        val slow = t.api.memberRoute.later()
+        val way = t.api.routeTo(0)
+        val asked = t.ask { t.trip.showStop(0) }
+        t.api.server = t.api.server.copy(sharedPlan = null)
+        t.trip.refresh()
+        slow.complete(way)
+        asked.join()
+        assertNull(t.trip.route)
+    }
+
+    @Test
+    fun `a tap that comes just too late is not an error`() = runTest {
+        val t = guest()
+        t.api.server = t.api.server.copy(sharedPlan = null)
+        t.api.memberRoute.failsOnce(ApiError("no_shared_plan", 409, "This trip has no plan to go to yet."))
+        t.trip.showStop(0)
+        t.settle()
+        assertNull(t.trip.error)
+        assertNull(t.trip.plan)
+    }
+
+    @Test
+    fun `another day is told by name, and the way to it asked at once`() = runTest {
+        val t = guest()
+        t.trip.showStop(2)
+        t.api.server = t.api.server.copy(sharedPlan = PLAN.copy(setAt = "2026-12-23T18:31:00Z", plan = GROUP_DAY.copy(stops = GROUP_DAY.stops.drop(1))))
+        t.tick()
+        assertEquals(listOf("Ana changed the day."), t.texts)
+        // The tapped stop was one of the old day.
+        assertEquals(Triple(1, true, "14 min walk for you."), t.trip.card!!.let { Triple(it.number, it.isNext, it.way) })
+    }
+
+    @Test
+    fun `somebody new is told by name, yourself is not`() = runTest {
+        val t = hosting()
+        t.api.server = t.api.server.copy(members = t.api.server.members + CLEO)
+        t.tick()
+        t.tick()
+        assertEquals(listOf("Cleo joined the trip."), t.texts)
+    }
+
+    @Test
+    fun `may be taken off by the host and by whoever added it, and by nobody else`() = runTest {
+        assertFalse(guest().trip.canTakeOff)
+        assertTrue(guest(AS_GUEST.copy(sharedPlan = BY_BEN)).trip.canTakeOff)
+        assertTrue(hosting(HOSTED.copy(sharedPlan = BY_BEN)).trip.canTakeOff)
+        assertFalse(hosting().trip.canTakeOff)
+    }
+
+    @Test
+    fun `sending one - the first is no news, a later one is`() = runTest {
+        val t = hosting()
+        t.trip.sharePlan("SoHo, Dec 23", GROUP_DAY)
+        assertEquals(listOf(listOf<Any?>(CODE, "pass-host", "SoHo, Dec 23", GROUP_DAY)), t.api.sharePlan.asked)
+        assertEquals(GROUP_DAY, t.trip.plan)
+        assertEquals(emptyList(), t.texts)
+        t.pass(60_000)
+        t.trip.sharePlan("SoHo, Dec 23", GROUP_DAY.copy(mode = TravelMode.Drive))
+        assertEquals(listOf("The group sees this day now."), t.texts)
+    }
+
+    // endregion
+
+    // region Starting a trip
+
+    @Test
+    fun `around a day, in one step`() = runTest {
+        val t = Bench(this, signedIn = true)
+        assertTrue(t.trip.createAround("Museums with Ben", "SoHo, Dec 23", GROUP_DAY))
+        assertEquals(listOf("Museums with Ben"), t.api.createTrip.asked)
+        assertEquals(GROUP_DAY, t.trip.plan)
+        assertTrue(t.trip.viewing)
+    }
+
+    @Test
+    fun `without a connection - nothing happened, and it can be tried again with what was given`() = runTest {
+        val t = Bench(this, signedIn = true)
+        t.api.createTrip.failsOnce(offline())
+        assertFalse(t.trip.createAround("Museums with Ben", "SoHo, Dec 23", GROUP_DAY))
+        assertNull(t.trip.trip)
+        assertFalse(t.trip.viewing)
+        t.trip.retry()
+        assertEquals("Museums with Ben", t.api.createTrip.asked.last())
+        assertEquals(GROUP_DAY, t.trip.plan)
+    }
+
+    @Test
+    fun `draws only those with something to draw`() = runTest {
+        val ana = ANA_MEMBER.copy(sharing = true, position = TripPosition(HERE.lat, HERE.lng, 10, "2026-12-23T18:29:00Z"))
+        val t = hosting(makeTrip().copy(members = listOf(ana, BEN_MEMBER, CLEO.copy(sharing = true))))
+        // Cleo has it on but has gone quiet: in the list, not on the map.
+        assertEquals(3, t.trip.members.size)
+        assertEquals(listOf("Ana"), t.trip.pins.map { it.displayName })
+    }
+
+    // endregion
+
+    // region Leaving, and the end
+
+    @Test
+    fun leavingTheViewKeepsTheTrip() = runTest {
+        val t = Bench(this)
+        t.passes.all[CODE] = "pass-host"
+        t.trip.open(CODE)
+        t.trip.startSharing()
+        t.fix()
+        t.trip.leaveView()
+        assertFalse(t.trip.viewing)
+        assertEquals(CODE, t.trip.trip?.code)
+        assertEquals(listOf(CODE), t.trip.trips.map { it.code })
+        t.tick()
+        assertEquals(SwitchState.On, t.trip.switchState)
+        assertEquals(1, t.watching)
+        assertEquals("pass-host", t.passes.all[CODE])
+        // Back in it, with no question asked and a fresh picture.
+        val calls = t.api.trip.asked.size
+        t.trip.open(CODE)
+        assertEquals(calls + 1, t.api.trip.asked.size)
+        assertTrue(t.trip.viewing)
+    }
+
+    @Test
+    fun anEndedTripIsForgotten() = runTest {
+        val t = Bench(this, signedIn = true, mine = listOf(makeTrip()))
+        t.trip.restore()
+        t.trip.open(CODE)
+        t.trip.leaveView()
+        t.api.trip.answer = { throw ended() }
+        t.tick()
+        assertNull(t.trip.trip)
+        assertEquals(emptyList(), t.trip.trips)
+        assertTrue(t.passes.all.isEmpty())
+        assertTrue(t.isQuiet())
+        // News, not an error, and it stays until it is read.
+        assertEquals(listOf("The host ended this trip." to null), t.told.map { it.text to it.seconds })
+        assertNull(t.trip.error)
+
+        // On its own screen, the screen says it, and opening the link again does not invite.
+        val onScreen = guest()
+        onScreen.trip.open(CODE)
+        onScreen.api.trip.answer = { throw ended() }
+        onScreen.tick()
+        assertEquals(null to true, onScreen.trip.trip to onScreen.trip.dead)
+        onScreen.api.tripIsOpen.answer = { false }
+        onScreen.trip.open(CODE)
+        assertEquals(null to true, onScreen.trip.joining to onScreen.trip.dead)
+    }
+
+    @Test
+    fun `an ended trip is noticed whatever was asked`() = runTest {
+        for (asked in listOf("putPosition", "sharePlan", "memberRoute")) {
+            val t = guest()
+            when (asked) {
+                "putPosition" -> t.api.putPosition.answer = { throw ended() }
+                "sharePlan" -> t.api.sharePlan.answer = { throw ended() }
+                else -> t.api.memberRoute.answer = { throw ended() }
+            }
+            t.trip.startSharing()
+            t.fix()
+            if (asked == "sharePlan") t.trip.sharePlan("x", GROUP_DAY)
+            if (asked == "memberRoute") t.trip.showStop(0)
+            t.settle()
+            assertNull(t.trip.trip, asked)
+            assertContains(t.texts, "The host ended this trip.", asked)
+            assertEquals(0, t.watching, asked)
+        }
+    }
+
+    // One failed request out of one every five seconds used to throw people out of a live trip.
+    @Test
+    fun `rides out a hiccup`() = runTest {
+        val t = hosting()
+        t.api.trip.answer = { throw ApiError("server_error", 503, "x") }
+        t.tick()
+        assertNotNull(t.trip.trip)
+        assertNull(t.trip.error)
+        assertEquals("pass-host", t.passes.all[CODE])
+    }
+
+    @Test
+    fun `leaving is remembered by name, and 'Join again' goes back under the same name`() = runTest {
+        val t = guest()
+        t.trip.leave()
+        assertNull(t.trip.trip)
+        assertTrue(t.passes.all.isEmpty())
+        assertEquals(LeftTrip(CODE, "SoHo, Dec 23"), t.leftTrip.trip)
+        val message = t.told.last()
+        assertEquals("You left the trip. The same link lets you back in." to null, message.text to message.seconds)
+        assertEquals("Join again", message.action?.label)
+
+        message.action!!.run()
+        t.settle()
+        assertEquals(listOf<Any?>(CODE, "Ben"), t.api.joinTrip.asked.last())
+        assertEquals(CODE, t.trip.trip?.code)
+        assertTrue(t.trip.viewing)
+        assertEquals(null to null, t.trip.left to t.leftTrip.trip)
+    }
+
+    @Test
+    fun `'Join again' without a connection keeps the offer`() = runTest {
+        val t = guest()
+        t.trip.leave()
+        t.api.joinTrip.failsOnce(offline())
+        t.trip.rejoin("Ben")
+        assertEquals("You seem to be offline.", t.trip.error)
+        assertNotNull(t.leftTrip.trip)
+        assertFalse(t.trip.viewing)
+    }
+
+    @Test
+    fun `'Join again' for a trip that is over says so, and the offer goes`() = runTest {
+        val t = guest()
+        t.trip.leave()
+        t.api.joinTrip.failsOnce(gone())
+        t.trip.rejoin("Ben")
+        assertEquals("Your group trip is over.", t.texts.last())
+        assertEquals(Triple(null, null, false), Triple(t.trip.left, t.leftTrip.trip, t.trip.dead))
+        assertFalse(t.trip.viewing)
+
+        // By its link, its screen says it.
+        val byLink = guest()
+        byLink.trip.leave()
+        byLink.api.tripIsOpen.answer = { false }
+        byLink.trip.open(CODE)
+        assertEquals(true to null, byLink.trip.dead to byLink.leftTrip.trip)
+        assertFalse("Your group trip is over." in byLink.texts)
+    }
+
+    @Test
+    fun `a trip nobody can say anything about any more is over as well`() = runTest {
+        val t = guest()
+        t.api.trip.answer = { throw gone() }
+        t.tick()
+        assertNull(t.trip.trip)
+        assertEquals(listOf("Your group trip is over."), t.texts)
+        assertTrue(t.passes.all.isEmpty())
+    }
+
+    @Test
+    fun `ended just as the switch was turned off`() = runTest {
+        val t = onTheMap()
+        t.api.stopSharing.answer = { throw ended() }
+        t.trip.stopSharing()
+        assertNull(t.trip.trip)
+        assertEquals(listOf("The host ended this trip."), t.texts)
+        assertEquals(SwitchState.Off, t.trip.switchState)
+    }
+
+    @Test
+    fun `back to a trip that is open already shows it as it is`() = runTest {
+        val t = onTheMap()
+        t.trip.leaveView()
+        val opening = t.ask { t.trip.open(CODE) }
+        assertFalse(t.trip.opening)
+        opening.join()
+        assertTrue(t.trip.viewing)
+        assertEquals(1, t.watching)
+    }
+
+    @Test
+    fun `with no trip open there is nothing to ask`() = runTest {
+        val t = Bench(this)
+        t.trip.leave()
+        t.trip.end()
+        t.trip.rejoin("Ben")
+        t.trip.sharePlan("x", GROUP_DAY)
+        t.trip.unsharePlan()
+        t.trip.showStop(0)
+        t.trip.startSharing()
+        t.trip.stopSharing()
+        t.trip.refresh()
+        t.trip.keepRoute()
+        t.trip.offScreen()
+        t.trip.backOnScreen()
+        t.tick()
+        assertTrue(t.api.isUntouched)
+        assertEquals(listOf(emptyList<String>(), null, 0), listOf(t.texts, t.trip.error, t.watching))
+    }
+
+    @Test
+    fun `coming back by the link takes the offer away too`() = runTest {
+        val t = guest()
+        t.trip.leave()
+        t.trip.join(CODE, "Ben")
+        assertNull(t.leftTrip.trip)
+    }
+
+    @Test
+    fun `ending it is said, and leaves nothing to join again`() = runTest {
+        val t = hosting()
+        t.trip.end()
+        assertEquals(listOf("The trip has ended for everyone."), t.texts)
+        assertEquals(Triple(null, null, 0), Triple(t.trip.trip, t.leftTrip.trip, t.passes.all.size))
+    }
+
+    // Without a connection the person is still in it, and needs the pass to leave it with.
+    @Test
+    fun `to leave or to end keeps the trip until it has really happened`() = runTest {
+        for (leaves in listOf(true, false)) {
+            val t = hosting()
+            t.api.leaveTrip.failsOnce(offline())
+            t.api.endTrip.failsOnce(offline())
+            if (leaves) t.trip.leave() else t.trip.end()
+            assertNotNull(t.trip.trip)
+            assertEquals("pass-host", t.passes.all[CODE])
+            assertNull(t.trip.left)
+            t.trip.retry()
+            assertNull(t.trip.trip)
+        }
+    }
+
+    @Test
+    fun `out of it already is as good as leaving`() = runTest {
+        val t = guest()
+        t.api.leaveTrip.answer = { throw ApiError("not_a_member", 401, "x") }
+        t.trip.leave()
+        assertNull(t.trip.trip)
+        assertNull(t.trip.error)
+    }
+
+    // endregion
+
+    // region A message stays until it has been dealt with
+
+    @Test
+    fun `through the refreshes that follow, and through what works about something else`() = runTest {
+        val t = guest(AS_GUEST.copy(sharedPlan = BY_BEN))
+        t.api.unsharePlan.failsOnce(offline())
+        t.trip.unsharePlan()
+        t.tick()
+        t.trip.showStop(0)
+        assertEquals("You seem to be offline.", t.trip.error)
+        t.trip.dismissError()
+        assertNull(t.trip.error)
+    }
+
+    @Test
+    fun `trouble in the background does not talk over it`() = runTest {
+        val t = onTheMap()
+        t.api.sharePlan.failsOnce(ApiError("server_error", 500, "x"))
+        t.trip.sharePlan("x", GROUP_DAY)
+        val said = assertNotNull(t.trip.error)
+        t.api.putPosition.answer = { throw offline() }
+        t.fix()
+        t.tick()
+        assertEquals(said, t.trip.error)
+    }
+
+    @Test
+    fun `trouble sending a position is over once one gets through`() = runTest {
+        val t = hosting()
+        t.trip.startSharing()
+        t.api.putPosition.failsOnce(offline())
+        t.fix()
+        assertEquals("You seem to be offline.", t.trip.error)
+        t.tick()
+        assertNull(t.trip.error)
+        assertEquals(SwitchState.On, t.trip.switchState)
+    }
+
+    // endregion
+
+    // region The account
+
+    @Test
+    fun `is picked up from the last launch, with its trips`() = runTest {
+        val t = Bench(this, signedIn = true, mine = listOf(makeTrip()))
+        t.trip.restore()
+        assertEquals(ANA to true, t.trip.account to t.trip.isSignedIn)
+        assertEquals(1, t.trip.trips.size)
+        // Known, not opened: nobody is watched, and nobody is told anything.
+        assertNull(t.trip.trip)
+    }
+
+    @Test
+    fun `signing in brings the trips, and a sign-in that failed can be tried again`() = runTest {
+        val t = Bench(this, mine = listOf(makeTrip()))
+        t.api.signIn.failsOnce(offline())
+        t.trip.signIn("google", "token-1", null)
+        assertEquals(null to "You seem to be offline.", t.trip.account to t.trip.error)
+        t.trip.retry()
+        assertEquals(listOf<Any?>("google", "token-1", null), t.api.signIn.asked.last())
+        assertEquals(ANA to 1, t.trip.account to t.trip.myTrips.size)
+    }
+
+    @Test
+    fun `a sign-in the server refuses is simply nobody, and not reaching it is asked again`() = runTest {
+        val refused = Bench(this, signedIn = true)
+        refused.api.me.answer = { throw ApiError("sign_in_required", 401, "x") }
+        refused.trip.restore()
+        assertNull(refused.trip.account)
+
+        val away = Bench(this, signedIn = true)
+        away.api.me.failsOnce(offline())
+        away.trip.restore()
+        assertNull(away.trip.account)
+        away.trip.restore()
+        assertEquals(ANA, away.trip.account)
+    }
+
+    @Test
+    fun `a sign-in that has run out is noticed when something is asked for`() = runTest {
+        val t = Bench(this, signedIn = true)
+        t.trip.restore()
+        assertTrue(t.trip.isSignedIn)
+        t.api.createTrip.once {
+            t.api.isSignedIn = false // the client lets go of it by itself
+            throw ApiError("sign_in_required", 401, "Sign in to do that.")
+        }
+        t.trip.create("Porto")
+        assertFalse(t.trip.isSignedIn)
+        assertNotNull(t.trip.error)
+    }
+
+    @Test
+    fun `offers only the ways of signing in this server has`() = runTest {
+        for (has in listOf(listOf("google"), listOf("apple", "google"), emptyList())) {
+            val t = Bench(this)
+            t.api.signInProviders = has
+            t.trip.restore()
+            assertEquals(has, t.trip.providers)
+        }
+    }
+
+    // The client learns them from an anonymous session, and a launch that starts signed in never asks for one.
+    @Test
+    fun `still offers them after signing out, also when they were not known before`() = runTest {
+        val t = Bench(this, signedIn = true)
+        t.api.signInProviders = emptyList()
+        t.api.loadProviders.answer = { throw offline() }
+        t.trip.restore()
+        assertEquals(emptyList(), t.trip.providers)
+        t.api.signInProviders = listOf("google")
+        t.trip.signOut()
+        assertEquals(listOf("google"), t.trip.providers)
+    }
+
+    // endregion
+
+    // region Signing out leaves nothing behind for the next person
+
+    // After "Sign out" the trip was still open, with everyone on it, and the signed-out phone could
+    // end it for all of them.
+    private suspend fun TestScope.signedInHost() = Bench(this, signedIn = true, mine = listOf(makeTrip())).also {
+        it.trip.restore()
+        it.trip.create("SoHo, Dec 23")
+        it.passes.all[OTHER] = "pass-of-another-trip"
+    }
+
+    @Test
+    fun signOutForgetsPassesAndClosesTheTrip() = runTest {
+        val t = signedInHost()
+        t.trip.startSharing()
+        t.fix()
+        t.trip.signOut()
+        assertNull(t.trip.account)
+        assertNull(t.trip.trip)
+        assertEquals(emptyList(), t.trip.trips)
+        assertTrue(t.passes.all.isEmpty())
+        assertEquals(0, t.watching)
+        // The day that was being put together was theirs too.
+        assertEquals(1, t.daysForgotten)
+        // Off the map while the pass is still in hand; its answer does not open the trip again.
+        t.settle()
+        assertEquals(listOf(listOf<Any?>(CODE, "pass-host")), t.api.stopSharing.asked)
+        assertNull(t.api.yours)
+        assertNull(t.trip.trip)
+        assertTrue(t.isQuiet())
+
+        // The same link again: a stranger to this trip.
+        t.api.trip.asked.clear()
+        t.trip.open(CODE)
+        assertTrue(t.api.trip.asked.isEmpty())
+        assertEquals(CODE to "", t.trip.joining to t.trip.inviteName)
+    }
+
+    @Test
+    fun `forgets the trip it offered to go back to`() = runTest {
+        val t = signedInHost()
+        t.trip.leave()
+        t.trip.signOut()
+        assertEquals(null to null, t.trip.left to t.leftTrip.trip)
+    }
+
+    @Test
+    fun `answers still on their way bring nothing back`() = runTest {
+        val t = signedInHost()
+        val picture = t.api.trip.later()
+        val refreshing = t.ask { t.trip.refresh() }
+        val list = t.api.myTrips.later()
+        val creating = t.ask { t.trip.create("Porto") }
+        t.settle()
+        t.trip.signOut()
+        picture.complete(makeTrip())
+        list.complete(listOf(makeTrip()))
+        listOf(refreshing, creating).joinAll()
+        assertNull(t.trip.trip)
+        assertEquals(emptyList(), t.trip.myTrips)
+    }
+
+    @Test
+    fun `failures still on their way are nobody's any more`() = runTest {
+        val t = onTheMap(signedIn = true)
+        val slow = CompletableDeferred<Unit>()
+        val late: suspend (List<Any?>) -> Trip = {
+            slow.await()
+            throw ended()
+        }
+        t.api.trip.answer = late
+        t.api.putPosition.answer = late
+        t.api.sharePlan.answer = late
+        t.fix()
+        t.tick()
+        val sharing = t.ask { t.trip.sharePlan("x", GROUP_DAY) }
+        t.trip.signOut()
+        slow.complete(Unit)
+        sharing.join()
+        t.settle()
+        assertEquals(listOf(null, false, emptyList<String>()), listOf(t.trip.error, t.trip.dead, t.texts))
+    }
+
+    @Test
+    fun `so does deleting the account, once it has really happened`() = runTest {
+        val t = signedInHost()
+        t.api.deleteAccount.failsOnce(offline())
+        t.trip.deleteAccount()
+        assertEquals(ANA, t.trip.account)
+        assertEquals(0, t.daysForgotten)
+        t.trip.retry()
+        assertEquals(Triple(null, null, 0), Triple(t.trip.account, t.trip.trip, t.passes.all.size))
+        assertTrue(t.isQuiet())
+        assertEquals(1, t.daysForgotten)
+    }
+
+    // endregion
 }

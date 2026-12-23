@@ -1,0 +1,661 @@
+{
+ "intent": {
+  "key": "eating",
+  "label": "Eating · now"
+ },
+ "summary": "4 places for eating nearby — 3 open at 12:40 PM.",
+ "venues": [
+  {
+   "id": "mock-market-hall",
+   "name": "Market Hall",
+   "kind": "Food hall",
+   "blurb": "Twelve counters under one roof. Fastest option, no booking.",
+   "knownFor": null,
+   "tryThis": [],
+   "location": {
+    "lat": 40.725,
+    "lng": -73.999604
+   },
+   "address": "Mock Street 12",
+   "distanceMeters": 192,
+   "walkMinutes": 2,
+   "rating": 4.5,
+   "ratingCount": 8421,
+   "priceLevel": 2,
+   "hours": {
+    "status": "open",
+    "statusText": "Open until 20:00",
+    "alwaysOpen": false,
+    "today": [
+     {
+      "open": "08:00",
+      "close": "20:00"
+     }
+    ],
+    "week": [
+     {
+      "date": "2026-12-23",
+      "windows": [
+       {
+        "open": "08:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-24",
+      "windows": [
+       {
+        "open": "08:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-25",
+      "windows": [
+       {
+        "open": "08:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-26",
+      "windows": [
+       {
+        "open": "08:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-27",
+      "windows": [
+       {
+        "open": "08:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-28",
+      "windows": [
+       {
+        "open": "08:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-29",
+      "windows": [
+       {
+        "open": "08:00",
+        "close": "20:00"
+       }
+      ]
+     }
+    ],
+    "usual": [
+     {
+      "weekday": 1,
+      "windows": [
+       {
+        "open": "08:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "weekday": 2,
+      "windows": [
+       {
+        "open": "08:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "weekday": 3,
+      "windows": [
+       {
+        "open": "08:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "weekday": 4,
+      "windows": [
+       {
+        "open": "08:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "weekday": 5,
+      "windows": [
+       {
+        "open": "08:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "weekday": 6,
+      "windows": [
+       {
+        "open": "08:00",
+        "close": "20:00"
+       }
+      ]
+     },
+     {
+      "weekday": 7,
+      "windows": [
+       {
+        "open": "08:00",
+        "close": "20:00"
+       }
+      ]
+     }
+    ]
+   },
+   "googleMapsUrl": "https://www.google.com/maps/search/?api=1&query=40.725000,-73.999604",
+   "websiteUrl": null
+  },
+  {
+   "id": "mock-bao-house",
+   "name": "Bao House",
+   "kind": "Taiwanese · €",
+   "blurb": "Counter seating, quick. Known for the vegetarian bao.",
+   "knownFor": null,
+   "tryThis": [],
+   "location": {
+    "lat": 40.726178,
+    "lng": -73.993423
+   },
+   "address": "Mock Street 10",
+   "distanceMeters": 640,
+   "walkMinutes": 8,
+   "rating": 4.7,
+   "ratingCount": 1290,
+   "priceLevel": 1,
+   "hours": {
+    "status": "open",
+    "statusText": "Open until 22:00",
+    "alwaysOpen": false,
+    "today": [
+     {
+      "open": "11:00",
+      "close": "22:00"
+     }
+    ],
+    "week": [
+     {
+      "date": "2026-12-23",
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "22:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-24",
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "22:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-25",
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "22:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-26",
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "22:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-27",
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "22:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-28",
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "22:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-29",
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "22:00"
+       }
+      ]
+     }
+    ],
+    "usual": [
+     {
+      "weekday": 1,
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "22:00"
+       }
+      ]
+     },
+     {
+      "weekday": 2,
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "22:00"
+       }
+      ]
+     },
+     {
+      "weekday": 3,
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "22:00"
+       }
+      ]
+     },
+     {
+      "weekday": 4,
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "22:00"
+       }
+      ]
+     },
+     {
+      "weekday": 5,
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "22:00"
+       }
+      ]
+     },
+     {
+      "weekday": 6,
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "22:00"
+       }
+      ]
+     },
+     {
+      "weekday": 7,
+      "windows": [
+       {
+        "open": "11:00",
+        "close": "22:00"
+       }
+      ]
+     }
+    ]
+   },
+   "googleMapsUrl": "https://www.google.com/maps/search/?api=1&query=40.726178,-73.993423",
+   "websiteUrl": null
+  },
+  {
+   "id": "mock-trattoria-lume",
+   "name": "Trattoria Lume",
+   "kind": "Italian · €€",
+   "blurb": "Kitchen open all afternoon, with a terrace.",
+   "knownFor": null,
+   "tryThis": [],
+   "location": {
+    "lat": 40.721237,
+    "lng": -74.003888
+   },
+   "address": "Mock Street 15",
+   "distanceMeters": 400,
+   "walkMinutes": 5,
+   "rating": 4.6,
+   "ratingCount": 764,
+   "priceLevel": 2,
+   "hours": {
+    "status": "open",
+    "statusText": "Open until 23:00",
+    "alwaysOpen": false,
+    "today": [
+     {
+      "open": "12:00",
+      "close": "23:00"
+     }
+    ],
+    "week": [
+     {
+      "date": "2026-12-23",
+      "windows": [
+       {
+        "open": "12:00",
+        "close": "23:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-24",
+      "windows": [
+       {
+        "open": "12:00",
+        "close": "23:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-25",
+      "windows": [
+       {
+        "open": "12:00",
+        "close": "23:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-26",
+      "windows": [
+       {
+        "open": "12:00",
+        "close": "23:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-27",
+      "windows": [
+       {
+        "open": "12:00",
+        "close": "23:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-28",
+      "windows": [
+       {
+        "open": "12:00",
+        "close": "23:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-29",
+      "windows": [
+       {
+        "open": "12:00",
+        "close": "23:00"
+       }
+      ]
+     }
+    ],
+    "usual": [
+     {
+      "weekday": 1,
+      "windows": [
+       {
+        "open": "12:00",
+        "close": "23:00"
+       }
+      ]
+     },
+     {
+      "weekday": 2,
+      "windows": [
+       {
+        "open": "12:00",
+        "close": "23:00"
+       }
+      ]
+     },
+     {
+      "weekday": 3,
+      "windows": [
+       {
+        "open": "12:00",
+        "close": "23:00"
+       }
+      ]
+     },
+     {
+      "weekday": 4,
+      "windows": [
+       {
+        "open": "12:00",
+        "close": "23:00"
+       }
+      ]
+     },
+     {
+      "weekday": 5,
+      "windows": [
+       {
+        "open": "12:00",
+        "close": "23:00"
+       }
+      ]
+     },
+     {
+      "weekday": 6,
+      "windows": [
+       {
+        "open": "12:00",
+        "close": "23:00"
+       }
+      ]
+     },
+     {
+      "weekday": 7,
+      "windows": [
+       {
+        "open": "12:00",
+        "close": "23:00"
+       }
+      ]
+     }
+    ]
+   },
+   "googleMapsUrl": "https://www.google.com/maps/search/?api=1&query=40.721237,-74.003888",
+   "websiteUrl": null
+  },
+  {
+   "id": "mock-nordic-kitchen",
+   "name": "Nordic Kitchen",
+   "kind": "Tasting menu · €€€",
+   "blurb": "Dinner only. Tasting menu, booking advised.",
+   "knownFor": null,
+   "tryThis": [],
+   "location": {
+    "lat": 40.718675,
+    "lng": -73.992728
+   },
+   "address": "Mock Street 15",
+   "distanceMeters": 800,
+   "walkMinutes": 10,
+   "rating": 4.8,
+   "ratingCount": 388,
+   "priceLevel": 4,
+   "hours": {
+    "status": "closed",
+    "statusText": "Opens 17:00",
+    "alwaysOpen": false,
+    "today": [
+     {
+      "open": "17:00",
+      "close": "24:00"
+     }
+    ],
+    "week": [
+     {
+      "date": "2026-12-23",
+      "windows": [
+       {
+        "open": "17:00",
+        "close": "24:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-24",
+      "windows": [
+       {
+        "open": "17:00",
+        "close": "24:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-25",
+      "windows": [
+       {
+        "open": "17:00",
+        "close": "24:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-26",
+      "windows": [
+       {
+        "open": "17:00",
+        "close": "24:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-27",
+      "windows": [
+       {
+        "open": "17:00",
+        "close": "24:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-28",
+      "windows": [
+       {
+        "open": "17:00",
+        "close": "24:00"
+       }
+      ]
+     },
+     {
+      "date": "2026-12-29",
+      "windows": [
+       {
+        "open": "17:00",
+        "close": "24:00"
+       }
+      ]
+     }
+    ],
+    "usual": [
+     {
+      "weekday": 1,
+      "windows": [
+       {
+        "open": "17:00",
+        "close": "24:00"
+       }
+      ]
+     },
+     {
+      "weekday": 2,
+      "windows": [
+       {
+        "open": "17:00",
+        "close": "24:00"
+       }
+      ]
+     },
+     {
+      "weekday": 3,
+      "windows": [
+       {
+        "open": "17:00",
+        "close": "24:00"
+       }
+      ]
+     },
+     {
+      "weekday": 4,
+      "windows": [
+       {
+        "open": "17:00",
+        "close": "24:00"
+       }
+      ]
+     },
+     {
+      "weekday": 5,
+      "windows": [
+       {
+        "open": "17:00",
+        "close": "24:00"
+       }
+      ]
+     },
+     {
+      "weekday": 6,
+      "windows": [
+       {
+        "open": "17:00",
+        "close": "24:00"
+       }
+      ]
+     },
+     {
+      "weekday": 7,
+      "windows": [
+       {
+        "open": "17:00",
+        "close": "24:00"
+       }
+      ]
+     }
+    ]
+   },
+   "googleMapsUrl": "https://www.google.com/maps/search/?api=1&query=40.718675,-73.992728",
+   "websiteUrl": null
+  }
+ ],
+ "meta": {
+  "radiusMeters": 1600,
+  "candidatesChecked": 4,
+  "providers": {
+   "llm": "heuristic",
+   "places": "mock"
+  }
+ }
+}

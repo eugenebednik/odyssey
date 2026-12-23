@@ -1,0 +1,30 @@
+{
+ "mode": "walk",
+ "source": "estimate",
+ "results": [
+  {
+   "id": "mock-city-museum-of-art",
+   "minutes": 6,
+   "distanceMeters": 458,
+   "estimated": true
+  },
+  {
+   "id": "mock-maritime-museum",
+   "minutes": 14,
+   "distanceMeters": 1144,
+   "estimated": true
+  },
+  {
+   "id": "mock-museum-of-design",
+   "minutes": 9,
+   "distanceMeters": 728,
+   "estimated": true
+  },
+  {
+   "id": "mock-natural-history",
+   "minutes": 20,
+   "distanceMeters": 1560,
+   "estimated": true
+  }
+ ]
+}

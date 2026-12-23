@@ -1,0 +1,362 @@
+package com.eugenebednik.odyssey.core
+
+import androidx.compose.runtime.snapshots.Snapshot
+import java.time.Instant
+import java.time.ZoneId
+import java.util.Locale
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+
+private const val CODE = "K7M2PQ4T"
+private const val PLAN_ID = "K7M2PQ4TXH"
+
+// The planner, the trips and a day from a link as the app has them: one phone, one server, and what
+// the wiring alone decides. Twin of web/tests/unit/stores.test.ts.
+@OptIn(ExperimentalCoroutinesApi::class)
+class AppModelTest {
+    private class Bench(
+        private val test: TestScope, permission: PermissionState = PermissionState.Granted, val store: MemoryDayStore = MemoryDayStore(),
+        val api: FakeServer = FakeServer(), passes: MemoryPasses = MemoryPasses(),
+    ) {
+        private fun now(): Instant = NOW.plusMillis(test.testScheduler.currentTime)
+
+        val location = FakeLocation()
+        val app = AppModel(
+            api, location, location, MemoryPreferences(), store, passes, MemoryLeftTrip(), test.backgroundScope, Locale.US, now = ::now,
+            deviceZone = { ZoneId.of(NEW_YORK) },
+        )
+        val planner get() = app.planner
+        val trips get() = app.trips
+        val watching: Int get() = location.watches.size
+
+        init {
+            app.permissionChanged(permission)
+        }
+
+        /** Lets every answer that is ready arrive, and whoever watches the state see it, as Compose does. */
+        fun settle() = repeat(3) {
+            Snapshot.sendApplyNotifications()
+            test.runCurrent()
+        }
+
+        fun advance(ms: Long) {
+            test.advanceTimeBy(ms)
+            settle()
+        }
+
+        fun show() {
+            app.cameOnScreen()
+            settle()
+        }
+
+        fun planDay() {
+            planner.setPlace(SOHO)
+            settle()
+            planner.say("museums")
+            settle()
+            planner.togglePick(ART)
+            planner.togglePick(DESIGN)
+            planner.openDay()
+            settle()
+            assertNotNull(planner.day)
+        }
+
+        fun open(url: String): Boolean = app.open(url).also { settle() }
+    }
+
+    /** The app of somebody who is in a trip already, with the trip on screen. */
+    private fun TestScope.inTrip(permission: PermissionState = PermissionState.Granted, trip: Trip = makeTrip(), prepare: FakeTripApi.() -> Unit = {}) =
+        Bench(this, permission, api = FakeServer(trips = FakeTripApi(trip).apply(prepare)), passes = MemoryPasses().apply { all[CODE] = "pass-1" }).also {
+            it.show()
+            it.open("https://odyssey.example/t/$CODE")
+            assertEquals(CODE, it.trips.trip?.code)
+        }
+
+    // region Opening the app
+
+    @Test
+    fun `does nothing before it is on screen`() = runTest {
+        val t = Bench(this)
+        t.settle()
+        assertFalse(t.planner.ready)
+        assertTrue(t.api.trips.isUntouched)
+        assertEquals(0, t.watching)
+    }
+
+    @Test
+    fun `asks who is signed in once, however often it comes to the front, and not for the location`() = runTest {
+        val t = Bench(this, api = FakeServer(trips = FakeTripApi(isSignedIn = true)))
+        repeat(3) {
+            t.show()
+            t.app.cameOnScreen()
+            t.app.leftScreen()
+            t.app.leftScreen()
+        }
+        t.show()
+        assertTrue(t.planner.ready)
+        assertEquals(listOf("apple", "google"), t.trips.providers)
+        assertEquals(ANA, t.trips.account)
+        assertEquals(1 to 1, t.api.trips.me.asked.size to t.api.trips.loadProviders.asked.size)
+        assertTrue(t.location.fix.asked.isEmpty())
+        assertEquals(0, t.watching)
+    }
+
+    @Test
+    fun `shows the day this phone kept, without asking for one`() = runTest {
+        val before = Bench(this)
+        before.show()
+        before.planDay()
+        val again = Bench(this, store = before.store)
+        again.show()
+        assertEquals(Screen.Day, again.planner.screen)
+        assertEquals(before.planner.day, again.planner.day)
+        assertEquals(0, again.api.planning.run { search.asked.size + plan.asked.size + travel.asked.size + searchLocations.asked.size + reverse.asked.size })
+    }
+
+    @Test
+    fun `the clock on screen moves while the app is seen`() = runTest {
+        val t = Bench(this)
+        t.show()
+        t.advance(30_000)
+        assertEquals("12:40", t.planner.localNow.clockText)
+        t.advance(30_000)
+        assertEquals("12:41", t.planner.localNow.clockText)
+        t.app.leftScreen()
+        t.advance(5 * 60_000)
+        assertEquals("12:41", t.planner.localNow.clockText)
+        // Back: right at once.
+        t.app.cameOnScreen()
+        assertEquals("12:46", t.planner.localNow.clockText)
+    }
+
+    // endregion
+
+    // region The pin and the screen
+
+    @Test
+    fun `follows the person while the app is seen, and not a moment longer`() = runTest {
+        val t = Bench(this)
+        t.show()
+        t.planner.useDevice()
+        t.settle()
+        assertEquals(1, t.watching)
+        t.app.leftScreen()
+        assertEquals(0, t.watching)
+        t.show()
+        assertEquals(1, t.watching)
+        // A typed place is no reason to follow anybody.
+        t.planner.setPlace(SOHO)
+        t.settle()
+        assertEquals(0, t.watching)
+        t.app.leftScreen()
+        t.show()
+        assertEquals(0, t.watching)
+    }
+
+    @Test
+    fun `in a trip too, but only where the location is allowed already`() = runTest {
+        val t = inTrip(PermissionState.Prompt)
+        assertEquals(0, t.watching)
+        t.app.permissionChanged(PermissionState.Granted)
+        t.settle()
+        assertEquals(1, t.watching)
+        // Seeing where you are is not showing it.
+        t.location.moveTo(HERE)
+        t.advance(TripModel.PING_INTERVAL_MS)
+        assertTrue(t.api.trips.putPosition.asked.isEmpty())
+    }
+
+    @Test
+    fun `the way to the group is asked for as soon as the phone says where it is`() = runTest {
+        val stop = TripStop("Market Hall", "Food hall", 40.726276, -73.999308, "13:00", "14:00")
+        val t = inTrip(trip = makeTrip().copy(sharedPlan = SharedPlan("SoHo, Dec 23", "Ana", "2026-12-23T16:20:00Z", TripPlan(DATE, TravelMode.Walk, NEW_YORK, listOf(stop)))))
+        assertNull(t.trips.card?.way)
+        t.location.moveTo(HERE)
+        t.settle()
+        assertEquals("14 min walk for you.", t.trips.card?.way)
+        assertEquals(1, t.api.trips.memberRoute.asked.size)
+        assertEquals(HERE, t.api.trips.memberRoute.asked[0][2])
+    }
+
+    // endregion
+
+    // region Sharing and the screen
+
+    @Test
+    fun `stops when the app is hidden and goes on when it is back, if it was turned on here`() = runTest {
+        val t = inTrip()
+        t.trips.startSharing()
+        t.location.moveTo(HERE)
+        t.settle()
+        assertEquals(SwitchState.On, t.trips.switchState)
+        assertEquals(1, t.api.trips.putPosition.asked.size)
+
+        t.app.leftScreen()
+        assertFalse(t.trips.sharing)
+        assertEquals(0, t.watching)
+        t.advance(60_000)
+        assertEquals(1, t.api.trips.putPosition.asked.size)
+
+        t.show()
+        t.location.moveTo(HERE)
+        t.settle()
+        assertEquals(SwitchState.On, t.trips.switchState)
+        assertEquals(2, t.api.trips.putPosition.asked.size)
+    }
+
+    @Test
+    fun `the question about the location is not leaving the app`() = runTest {
+        val t = inTrip(PermissionState.Prompt)
+        t.trips.startSharing()
+        t.settle()
+        // On screen again, never having been away.
+        t.show()
+        t.advance(40_000)
+        assertEquals(SwitchState.Waiting, t.trips.switchState)
+        assertEquals(1, t.watching)
+        t.app.permissionChanged(PermissionState.Granted)
+        t.location.moveTo(HERE)
+        t.settle()
+        assertEquals(SwitchState.On, t.trips.switchState)
+    }
+
+    @Test
+    fun `never starts by itself, and looks at once at what the others see`() = runTest {
+        // From before the app was closed.
+        val t = inTrip { place(HERE) }
+        assertEquals(SwitchState.On, t.trips.switchState)
+        t.app.leftScreen()
+        // Too old to be shown by now.
+        t.api.trips.goQuiet()
+        t.show()
+        assertTrue(t.api.trips.putPosition.asked.isEmpty())
+        assertEquals(SwitchState.Off, t.trips.switchState)
+    }
+
+    @Test
+    fun `the host is asked to send a day the group does not have yet, a guest is not`() = runTest {
+        val t = inTrip()
+        assertEquals(GroupPlan(null), t.planner.groupPlan)
+        t.api.trips.server = t.api.trips.server.copy(youAreHost = false)
+        t.trips.refresh()
+        t.settle()
+        assertNull(t.planner.groupPlan)
+    }
+
+    @Test
+    fun `what a trip has to say is said on the one message strip`() = runTest {
+        val t = inTrip()
+        t.api.trips.server = t.api.trips.server.copy(members = t.api.trips.server.members + BEN_MEMBER)
+        t.advance(TripModel.REFRESH_INTERVAL_MS)
+        assertEquals("Ben joined the trip.", t.planner.message?.text)
+    }
+
+    // endregion
+
+    // region Signing out
+
+    @Test
+    fun `signing out clears the day on this phone`() = runTest {
+        val t = Bench(this, api = FakeServer(trips = FakeTripApi(isSignedIn = true)))
+        t.show()
+        t.planDay()
+        assertTrue(t.trips.isSignedIn)
+        assertNotNull(t.store.text)
+        t.trips.signOut()
+        t.settle()
+        assertNull(t.store.text)
+        assertEquals(listOf(null, null, 0, Screen.Say), t.planner.run { listOf(day, place, picks.size, screen) })
+        assertFalse(t.api.trips.isSignedIn)
+    }
+
+    // endregion
+
+    // region Links, back, and the map
+
+    @Test
+    fun `a link opens over whatever is there, one at a time`() = runTest {
+        val t = inTrip()
+        assertTrue(t.trips.viewing)
+        assertTrue(t.open("odyssey://p/$PLAN_ID"))
+        assertEquals(PLAN_ID, t.app.links.openId)
+        assertFalse(t.trips.viewing)
+        // The trip itself goes on.
+        assertEquals(CODE, t.trips.trip?.code)
+        assertTrue(t.open("https://odyssey.example/t/$CODE"))
+        assertNull(t.app.links.openId)
+        assertTrue(t.trips.viewing)
+        assertFalse(t.open("https://odyssey.example/privacy"))
+        assertTrue(t.trips.viewing)
+    }
+
+    @Test
+    fun `Back takes what lies on top, and leaves the app from the first screen only`() = runTest {
+        val t = inTrip()
+        t.trips.leaveView()
+        t.planDay()
+        t.open("https://odyssey.example/t/$CODE")
+        t.planner.openSheet(Sheet.Menu)
+        assertTrue(t.app.canGoBack)
+        assertTrue(t.app.back())
+        assertNull(t.planner.sheet)
+        assertTrue(t.trips.viewing)
+        assertTrue(t.app.back())
+        assertFalse(t.trips.viewing)
+        assertEquals(CODE, t.trips.trip?.code)
+        assertEquals(Screen.Day, t.planner.screen)
+        t.open("https://odyssey.example/p/$PLAN_ID")
+        assertTrue(t.app.back())
+        assertNull(t.app.links.openId)
+        assertTrue(t.app.back())
+        assertEquals(Screen.Pick, t.planner.screen)
+        assertTrue(t.app.back())
+        assertEquals(Screen.Say, t.planner.screen)
+        assertFalse(t.app.canGoBack)
+        assertFalse(t.app.back())
+    }
+
+    @Test
+    fun `the map is that of the screen on top`() = runTest {
+        val t = inTrip()
+        t.location.moveTo(HERE)
+        assertEquals(listOf(SceneMark("You", HERE)), t.app.mapScene(compact = true)?.marks)
+        // Nothing planned yet, and no place known: no map.
+        t.app.back()
+        assertNull(t.app.mapScene(compact = true))
+        t.planDay()
+        assertEquals(2, t.app.mapScene(compact = true)?.pins?.size)
+        // A link that leads nowhere shows nothing, not the day behind it.
+        t.open("https://odyssey.example/p/$PLAN_ID")
+        assertEquals(PlanLinkModel.State.Gone, t.app.links.state)
+        assertNull(t.app.mapScene(compact = true))
+    }
+
+    @Test
+    fun `everyone in a trip is on its map, and the stops`() = runTest {
+        val at = Coordinate(40.7301, -73.9923)
+        val ben = BEN_MEMBER.copy(sharing = true, position = TripPosition(at.lat, at.lng, 8, "2026-12-23T17:39:00Z"))
+        val plan = TripPlan(DATE, TravelMode.Walk, NEW_YORK, listOf(TripStop("Art", null, 40.727838, -73.995807, "10:00", "11:00"), TripStop("Market", null, 40.726276, -73.999308, "13:00", "14:00")))
+        val t = inTrip(trip = makeTrip().copy(members = listOf(ANA_MEMBER, ben), sharedPlan = SharedPlan("SoHo, Dec 23", "Ana", "2026-12-23T16:20:00Z", plan)))
+        t.location.moveTo(HERE)
+        t.settle()
+        val scene = assertNotNull(t.app.mapScene(compact = true))
+        assertEquals(listOf(ScenePerson("member-ben", "Ben", at)), scene.people)
+        // The first is over, the second is where the group is going.
+        assertEquals(listOf(PinRank.Other, PinRank.Open), scene.pins.map { it.rank })
+        assertEquals(listOf(HERE, plan.stops[1].coordinate), scene.path)
+        assertNull(scene.focus)
+        t.trips.showStop(0)
+        assertEquals("stop-0", t.app.mapScene(compact = true)?.focus)
+    }
+
+    // endregion
+}

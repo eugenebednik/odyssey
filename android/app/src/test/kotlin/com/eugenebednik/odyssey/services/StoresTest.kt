@@ -2,14 +2,15 @@ package com.eugenebednik.odyssey.services
 
 import android.content.SharedPreferences
 import com.eugenebednik.odyssey.core.ApiClient
-import com.eugenebednik.odyssey.core.DistanceUnit
 import com.eugenebednik.odyssey.core.LeftTrip
 import com.eugenebednik.odyssey.core.LegalContent
 import com.eugenebednik.odyssey.core.LegalModel
-import com.eugenebednik.odyssey.core.Radius
+import com.eugenebednik.odyssey.core.Prefs
+import com.eugenebednik.odyssey.core.Reach
 import com.eugenebednik.odyssey.core.TemperatureUnit
 import com.eugenebednik.odyssey.core.TimeFormat
 import com.eugenebednik.odyssey.core.TravelMode
+import com.eugenebednik.odyssey.core.UnitSystem
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -23,51 +24,51 @@ class StoresTest {
     @Test
     fun preferencesRoundTrip() {
         val prefs = MemoryPreferences()
-        val preferences = SharedPreferencesStore(prefs)
+        val store = SharedPreferencesStore(prefs)
+        assertEquals(Prefs(), store.load())
 
-        assertNull(preferences.loadRadius())
-        preferences.saveRadius(Radius(4.5, DistanceUnit.Mi))
-        assertEquals(Radius(4.5, DistanceUnit.Mi), preferences.loadRadius())
+        val chosen = Prefs(UnitSystem.Metric, TimeFormat.H24, TemperatureUnit.Fahrenheit, Reach(TravelMode.Drive, 20))
+        store.save(chosen)
+        assertEquals(chosen, store.load())
 
-        // Corrupt or out-of-range values are ignored rather than sent to the API.
-        prefs.edit().putLong("odyssey.radius.value", java.lang.Double.doubleToRawLongBits(9999.0)).apply()
-        assertNull(preferences.loadRadius())
-        prefs.edit().putString("odyssey.radius.unit", "furlongs").apply()
-        assertNull(preferences.loadRadius())
+        // One that is taken back is gone, and the others stay.
+        store.save(chosen.copy(timeFormat = null, reach = null))
+        assertEquals(Prefs(UnitSystem.Metric, null, TemperatureUnit.Fahrenheit, null), store.load())
     }
 
     @Test
-    fun travelModeRoundTrip() {
+    fun whatDoesNotFitReadsAsNothingStored() {
         val prefs = MemoryPreferences()
-        val preferences = SharedPreferencesStore(prefs)
+        val store = SharedPreferencesStore(prefs)
+        prefs.edit().putString("odyssey.time.format", "13h").putString("odyssey.temperature.unit", "kelvin").putString("odyssey.units", "furlongs")
+            .putString("odyssey.reach.mode", "walk").putInt("odyssey.reach.minutes", 7000).apply()
+        assertEquals(Prefs(), store.load())
 
-        assertNull(preferences.loadTravelMode())
-        preferences.saveTravelMode(TravelMode.Drive)
-        assertEquals(TravelMode.Drive, preferences.loadTravelMode())
-        prefs.edit().putString("odyssey.travel.mode", "teleport").apply()
-        assertNull(preferences.loadTravelMode())
+        // Of another type altogether, as another version might have written it.
+        prefs.edit().putInt("odyssey.units", 4).putString("odyssey.reach.minutes", "thirty").apply()
+        assertEquals(Prefs(), store.load())
     }
 
     @Test
-    fun clockAndTemperatureRoundTripAndMigration() {
+    fun theDistanceOfAnOlderAppIsTakenOver() {
         val prefs = MemoryPreferences()
-        val preferences = SharedPreferencesStore(prefs)
+        prefs.edit().putLong("odyssey.radius.value", java.lang.Double.doubleToRawLongBits(1.2)).putString("odyssey.radius.unit", "mi")
+            .putString("odyssey.travel.mode", "walk").putString("odyssey.time.format", "12h").apply()
+        val store = SharedPreferencesStore(prefs)
+        val before = store.load()
+        assertEquals(UnitSystem.Imperial, before.units)
+        assertEquals(TravelMode.Walk, before.reach?.mode)
+        assertEquals(Reach.nearest(1.2 * 1609.344, TravelMode.Walk), before.reach)
 
-        // A store written by an older build: radius and mode only.
-        preferences.saveRadius(Radius(3.0, DistanceUnit.Mi))
-        preferences.saveTravelMode(TravelMode.Drive)
-        assertNull(preferences.loadTimeFormat())
-        assertNull(preferences.loadTemperatureUnit())
+        // Written the new way from then on, and the old keys are gone.
+        store.save(before)
+        assertEquals(before, store.load())
+        assertEquals(emptyList(), prefs.all.keys.filter { "radius" in it || "travel" in it })
 
-        preferences.saveTimeFormat(TimeFormat.H12)
-        preferences.saveTemperatureUnit(TemperatureUnit.Fahrenheit)
-        assertEquals(TimeFormat.H12, preferences.loadTimeFormat())
-        assertEquals(TemperatureUnit.Fahrenheit, preferences.loadTemperatureUnit())
-        assertEquals(Radius(3.0, DistanceUnit.Mi), preferences.loadRadius()) // untouched
-
-        prefs.edit().putString("odyssey.time.format", "13h").putString("odyssey.temperature.unit", "kelvin").apply()
-        assertNull(preferences.loadTimeFormat())
-        assertNull(preferences.loadTemperatureUnit())
+        // Of no use: then the default applies.
+        val broken = MemoryPreferences()
+        broken.edit().putLong("odyssey.radius.value", java.lang.Double.doubleToRawLongBits(Double.NaN)).putString("odyssey.radius.unit", "mi").apply()
+        assertNull(SharedPreferencesStore(broken).load().reach)
     }
 
     @Test
@@ -123,6 +124,16 @@ class StoresTest {
         assertNull(trips.left())
         trips.remember(null)
         assertNull(prefs.getString("odyssey.left-trip", null))
+    }
+
+    @Test
+    fun signingOutTakesEveryTripPass() {
+        val trips = SharedPreferencesTrips(MemoryPreferences())
+        trips.setPass("pass-1", "ABC123")
+        trips.setPass("pass-2", "XYZ789")
+        trips.clear()
+        assertNull(trips.pass("ABC123"))
+        assertNull(trips.pass("XYZ789"))
     }
 }
 

@@ -1,241 +1,540 @@
 package com.eugenebednik.odyssey.core
 
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.time.Instant
+import java.time.ZoneId
 import kotlin.coroutines.cancellation.CancellationException
-import kotlin.time.Duration
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Group trips on the phone: signing in, hosting, joining by link, and putting yourself on the
- * map for the others. The Kotlin twin of OdysseyKit's `TripModel`.
+ * The switch "Show me on the map". Off, waiting for the first position, on, on without a signal,
+ * not allowed by the phone, and "I couldn't take you off".
+ */
+enum class SwitchState { Off, Waiting, On, Paused, Blocked, Stuck }
+
+/** "Next stop for everyone": where, when, and how far that is for this person. */
+data class TripCard(
+    val stop: TripStop,
+    val index: Int,
+    val number: Int,
+    val isNext: Boolean,
+    /** "The group is there 2:21 – 3:21 PM." */
+    val time: String?,
+    /** "23 min walk for you." */
+    val way: String?,
+    val directions: String,
+)
+
+/**
+ * Group trips: signing in, hosting, joining by link, and putting yourself on the map. The twin of
+ * OdysseyKit's TripModel and the website's groupTrip.ts.
  *
- * Two behaviours here are promises the privacy policy makes out loud, not implementation
- * details: sharing runs only while Odyssey is on screen (the app calls [stopWatching] when it
- * leaves the screen), and switching it off erases the position on the server rather than merely
- * ceasing to send.
+ * Two behaviours here are promises rather than implementation details, and the privacy policy says
+ * both out loud:
  *
- * The loops it runs (asking where everyone is, sending your own position, the first-fix
- * deadline) live in [scope], so a screen's lifecycle ends them and a test drives them on virtual
- * time. Location callbacks may arrive on any thread; they hop onto [scope] before touching state.
+ *  - Sharing only runs while Odyssey is actually on screen. [AppModel] calls [offScreen] the moment
+ *    it is hidden, so a phone in a pocket is not quietly reporting its position. Back on screen it
+ *    goes on ([backOnScreen]), but only when the person turned it on since the app was opened:
+ *    opening it never starts it.
+ *  - Switching sharing off erases the position on the server rather than just stopping the sends.
+ *
+ * All of it runs on the main thread. What a person asks for is a suspending function that returns
+ * when it is done; call it in a scope that outlives the screen. Everything that goes on by itself
+ * runs in [scope].
  */
 class TripModel(
-    private val api: ApiClient,
+    private val api: TripApi,
     private val watcher: LocationWatching,
     private val passes: TripPassStoring,
     private val leftTrips: LeftTripStoring,
     private val scope: CoroutineScope,
-    /**
-     * How long between asking where everyone is. Injectable only so a test can prove what the
-     * loop does: whether an ended trip reaches the panel depends on the loop, not just on
-     * [refresh].
-     */
-    private val refreshInterval: Duration = TripTiming.refresh,
+    /** Whether the location may be used. Null = not known yet. */
+    private val permission: () -> PermissionState?,
+    /** Where this phone is, for the way to the group. Null until there is a fix. */
+    private val here: () -> Coordinate?,
+    /** Walk or drive, as the planner has it: what a member starts with. */
+    private val travelMode: () -> TravelMode,
+    private val timeFormat: () -> TimeFormat,
+    /** The one message strip of the app. */
+    private val tell: (Message) -> Unit,
+    /** Signing out hands the phone to whoever is next: the day on it goes too. */
+    private val forgetDay: () -> Unit,
+    private val now: () -> Instant = Instant::now,
+    private val deviceZone: () -> ZoneId = ZoneId::systemDefault,
 ) {
+    private data class Fix(val at: Coordinate, val accuracy: Int?)
+
+    /** What went wrong, and what it was about: only the same thing working again makes it old news. */
+    private class Trouble(
+        val message: String,
+        val about: About,
+        /** Does again what failed. Absent when the same thing would only fail the same way. */
+        val again: (suspend () -> Unit)? = null,
+    ) {
+        /** Something the person asked for; or a position or a route, which are also sent and asked for by themselves. */
+        enum class About { Action, Position, Route }
+    }
+
+    // region State
+
     var account: Account? by mutableStateOf(null)
         private set
     var trip: Trip? by mutableStateOf(null)
         private set
     var myTrips: List<Trip> by mutableStateOf(emptyList())
         private set
+
+    /** This app is sending where you are, or about to. */
     var sharing: Boolean by mutableStateOf(false)
         private set
 
-    /** Asked to share, but nothing has reached the server yet. */
-    var awaitingFix: Boolean by mutableStateOf(false)
+    /** True between asking to share and a position actually reaching the server. */
+    private var awaitingFix = false
+
+    /** The person turned sharing on since the app was opened, and has not turned it off. */
+    private var wanted: Boolean by mutableStateOf(false)
+
+    /** The phone does not let Odyssey use the location. */
+    private var blocked: Boolean by mutableStateOf(false)
+
+    /** Turned off, but the server has not taken the position away yet. Tried again until it has. */
+    private var stuck: Boolean by mutableStateOf(false)
+
+    /** A position is being taken off the map right now. */
+    var switching: Boolean by mutableStateOf(false)
         private set
+
+    /** A position of this app has reached the server since sharing was turned on. */
+    private var reached: Boolean by mutableStateOf(false)
+
+    /** When the server last told us anything. */
+    private var heardAt: Instant by mutableStateOf(Instant.EPOCH)
+    private var clock: Instant by mutableStateOf(Instant.EPOCH)
     var busy: Boolean by mutableStateOf(false)
         private set
-    var error: String? by mutableStateOf(null)
+    private var trouble: Trouble? by mutableStateOf(null)
+    val error: String? get() = trouble?.message
+
+    /** [retry] can help with what [error] says. */
+    val canRetry: Boolean get() = trouble?.again != null
+
+    /** A live invite was opened, and no name has been given yet: its code. */
+    var joining: String? by mutableStateOf(null)
         private set
 
-    /**
-     * What became of a trip that is no longer here, for the people who were in it.
-     *
-     * Kept apart from [error] because nothing failed: the request worked and the answer was that
-     * the trip is over. It also has to outlive [close], since it is read after the map has
-     * emptied rather than before.
-     */
-    var notice: String? by mutableStateOf(null)
+    /** The link that was opened leads nowhere (any more). */
+    var dead: Boolean by mutableStateOf(false)
         private set
 
-    /**
-     * This member's own way to where the group is going. Null for the host, who has their own
-     * plan on screen, and null before anyone has shared one.
-     */
+    /** A link is being looked into: who this is, and whether they are in the trip already. */
+    var opening: Boolean by mutableStateOf(false)
+        private set
+
+    /** The trip's own screen (or its invite) is up. Leaving it leaves the trip running. */
+    var viewing: Boolean by mutableStateOf(false)
+        private set
+
+    /** This member's own way to the stop in the card. */
     var route: MemberRoute? by mutableStateOf(null)
         private set
     var routing: Boolean by mutableStateOf(false)
         private set
 
-    /**
-     * The last trip left on this device, offered back as "Rejoin". Leaving is a decision about
-     * today, not a door that locks behind you.
-     */
-    var left: LeftTrip? by mutableStateOf(leftTrips.left())
+    /** The stop somebody tapped. Null = the one that is next, whichever that is by now. */
+    private var picked: Int? by mutableStateOf(null)
+
+    /** How this person gets there, once they have said so. */
+    private var ownMode: TravelMode? by mutableStateOf(null)
+
+    /** The last trip this phone left, so "you can join again" is a button. */
+    var left: LeftTrip? by mutableStateOf(null)
         private set
 
-    /** Set when a share link was opened and we do not yet know what to call the person. */
-    var joiningCode: String? by mutableStateOf(null)
-        private set
-
-    /**
-     * A plan waiting on the sign-in that "Start a group trip from this" asked for. The trip
-     * starts the moment sign-in succeeds, so nobody has to go back and find the button again.
-     */
-    var pendingPlan: PendingTripPlan? by mutableStateOf(null)
-        private set
-
-    /** Which sign-in buttons are worth showing at all. */
+    /** Which sign-in providers this deployment can use; learned from the API at session time. */
     var providers: List<String> by mutableStateOf(emptyList())
         private set
-
-    /**
-     * The panel is collapsed, but the trip is still open and still refreshing. These used to be
-     * the same thing on the iPhone: "Hide" closed the trip, so everyone else's pins vanished off
-     * the map, which is the opposite of what the button says it does.
-     */
-    var panelHidden: Boolean by mutableStateOf(false)
-        private set
-
-    /**
-     * Sharing stopped because the device refused location. Kept apart from [error] so the screen
-     * can offer the one thing that fixes it, which is Settings, not "Try again".
-     */
-    var sharingBlocked: Boolean by mutableStateOf(false)
-        private set
-
-    /**
-     * The sign-in buttons could not be fetched: offline, or the API is down. Not the same as a
-     * deployment with no sign-in at all, and the screen must not say that it is.
-     */
-    var providersUnavailable: Boolean by mutableStateOf(false)
-        private set
+    private var providersKnown = false
 
     private var pass: String? = null
     private var watch: LocationWatch? = null
-    private var refreshJob: Job? = null
-    private var pingJob: Job? = null
-    private var deadlineJob: Job? = null
-    private var latest: Pair<Coordinate, Int?>? = null
+    private var refreshTimer: Job? = null
+    private var pingTimer: Job? = null
+    private var fixDeadline: Job? = null
+    private var latest: Fix? by mutableStateOf(null)
 
-    /** What the last failed [routeToStop] asked for (a null index is "wherever the group is") and said. */
-    private data class FailedRoute(val stopIndex: Int?, val message: String)
+    /** The position on its way to the server. One at a time. */
+    private var sending: Job? = null
 
-    private var failedRoute: FailedRoute? by mutableStateOf(null)
+    /** Counts what this app changed in the trip: a picture asked for before that is out of date. */
+    private var changes = 0
+
+    /** Counts the people at this phone: an answer meant for the one before is dropped. */
+    private var person = 0
+
+    /** Only the last route asked for counts. */
+    private var routeSeq = 0
+
+    /** What the route on screen was measured for. */
+    private var routedFrom: Coordinate? = null
+    private var routedTo: Int? by mutableStateOf(null)
+
+    // endregion
+
+    // region Derived
 
     val isSignedIn: Boolean get() = account != null
-
-    /** Everyone with something worth drawing. The map shows nothing for the rest. */
-    val pins: List<TripMember> get() = trip?.pins ?: emptyList()
     val members: List<TripMember> get() = trip?.members ?: emptyList()
+
+    /** Everyone with something worth drawing: the map shows nothing for the rest. */
+    val pins: List<TripMember> get() = trip?.pins ?: emptyList()
+    val you: TripMember? get() = trip?.you
+
+    /** What the name field of an invite starts with. */
+    val inviteName: String get() = account?.displayName ?: ""
+
+    /** Every trip there is something to open of: the ones this account started, and the one that is open. */
+    val trips: List<Trip> get() = listOfNotNull(trip?.takeIf { open -> myTrips.none { it.code == open.code } }) + myTrips
+
+    /**
+     * What the switch shows is what the server says, not what this app would like: "You're on the
+     * map" only while its last answer has the position in it, and is not so old that it no longer has.
+     */
+    val switchState: SwitchState
+        get() = when {
+            stuck -> SwitchState.Stuck
+            you?.position != null && clock.toEpochMilli() - heardAt.toEpochMilli() < LOST_AFTER_MS -> SwitchState.On
+            wanted -> if (reached) SwitchState.Paused else SwitchState.Waiting
+            blocked -> SwitchState.Blocked
+            else -> SwitchState.Off
+        }
+
+    /** The day the group sees. */
+    val plan: TripPlan? get() = trip?.sharedPlan?.plan
+
+    private fun clockAt(plan: TripPlan, moment: Instant) = WallClock.of(moment, zoneOrNull(plan.timeZone) ?: deviceZone())
+
+    /** The stop the group is at, or due at next, by the clock at its place. Null = no plan, or all of it is over. */
+    val nextIndex: Int? by derivedStateOf { plan?.let { DayPlanning.nextStopIndex(it.date, it.stops, clockAt(it, clock)) } }
+    val cardIndex: Int? get() = picked?.takeIf { plan?.stops?.getOrNull(it) != null } ?: nextIndex
+    val dayDone: Boolean get() = plan != null && cardIndex == null
+    val mode: TravelMode get() = ownMode ?: travelMode()
+
+    val stopRows: List<SharedStopRow>
+        get() = plan?.stops.orEmpty().mapIndexed { index, stop ->
+            SharedStopRow(
+                stop = stop,
+                index = index,
+                time = stop.arrive?.takeIf { it.isNotEmpty() }?.let { Format.clock(it, timeFormat()) },
+                state = SharedStopRow.State.of(index, nextIndex),
+                directions = Format.directionsUrl(MapPlace(stop.coordinate), mode),
+                shown = index == cardIndex,
+            )
+        }
+
+    val card: TripCard?
+        get() {
+            val index = cardIndex ?: return null
+            val stop = plan?.stops?.getOrNull(index) ?: return null
+            val way = route?.takeIf { it.stop.index == index && routedTo == index }
+            return TripCard(
+                stop = stop,
+                index = index,
+                number = index + 1,
+                isNext = index == nextIndex,
+                time = if (stop.arrive.isNullOrEmpty() || stop.depart.isNullOrEmpty()) null
+                else "The group is there ${Format.clockRange(stop.arrive, stop.depart, timeFormat())}.",
+                way = way?.let { "${Format.travel(it.minutes, mode)} for you." },
+                directions = Format.directionsUrl(MapPlace(stop.coordinate), mode),
+            )
+        }
+
+    /** The host, and whoever put it there. Anybody else would be taking something from the group. */
+    val canTakeOff: Boolean
+        get() {
+            val open = trip ?: return false
+            val shared = open.sharedPlan ?: return false
+            return open.youAreHost || shared.setBy == open.you?.displayName
+        }
+
+    private val hereNow: Coordinate? get() = latest?.at ?: here()
+
+    /**
+     * The line to draw: this member's own way there. The trip's plan is a loop from whoever made it,
+     * and its roads would be a path they are not on. When the router returned no geometry, a straight
+     * line from them to the stop is the honest fallback.
+     */
+    val routePath: List<Coordinate>?
+        get() {
+            val from = hereNow ?: return null
+            val current = route?.takeIf { it.stop.index == cardIndex } ?: return null
+            val road = current.encodedPolyline?.let { Polyline.decode(it) } ?: emptyList()
+            return if (road.size > 1) road else listOf(from, Coordinate(current.stop.lat, current.stop.lng))
+        }
+
+    // endregion
+
+    // region What went wrong, and news
+
+    private fun isEnded(error: Exception) = (error as? ApiError)?.code == "trip_ended"
+
+    /** The pass opens nothing any more: the trip is gone, or this person is no longer in it. */
+    private fun isOut(error: Exception) = (error as? ApiError)?.code.let { it == "trip_not_found" || it == "not_a_member" }
+
+    /** What failed by itself, in the background, does not talk over a message about something else. */
+    private fun fail(error: Exception, about: Trouble.About, again: suspend () -> Unit) {
+        val present = trouble
+        if (about != Trouble.About.Action && present != null && present.about != about) return
+        trouble = Trouble(describeError(error), about, again.takeIf { canRetry(error) })
+    }
+
+    /** It works again, so the message about it can go. Any other message stays. */
+    private fun works(about: Trouble.About) {
+        if (trouble?.about == about) trouble = null
+    }
+
+    /** "Try again" on the message. */
+    suspend fun retry() {
+        val again = trouble?.again
+        trouble = null
+        again?.invoke()
+    }
+
+    fun dismissError() {
+        trouble = null
+    }
+
+    /** News, on the app's one message strip. */
+    private fun say(text: String) = tell(Message(text, seconds = MESSAGE_SECONDS))
+
+    /**
+     * Everything the person asks for goes through here. [again] is the whole of it, with what they
+     * gave the first time; [code] is the trip it is about. Null means it did not happen, and that
+     * whatever there was to say about it has been said.
+     */
+    private suspend fun <T : Any> attempt(again: suspend () -> Unit, code: String? = null, run: suspend () -> T): T? {
+        val asker = person
+        busy = true
+        trouble = null
+        try {
+            return run().takeIf { asker == person }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (asker != person) return null
+            // An ended trip is news, not a failed request, wherever it surfaces: reopening it from
+            // the menu, sending a position, or the five-second refresh.
+            if (isEnded(error)) {
+                noteEnded(code ?: trip?.code)
+                return null
+            }
+            // The client has let go of a sign-in the server no longer takes, so the screen does too.
+            if (!api.isSignedIn && (error as? ApiError)?.code == "sign_in_required") account = null
+            fail(error, Trouble.About.Action, again)
+            return null
+        } finally {
+            busy = false
+        }
+    }
+
+    /** What [run] answers; null when the trip is gone or this person is out of it. */
+    private suspend fun <T : Any> unlessOut(run: suspend () -> T): T? = try {
+        run()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        if (!isOut(error)) throw error
+        null
+    }
+
+    /**
+     * Every answer that carries the trip comes through here, whatever was asked, so a plan that was
+     * changed or taken off is noticed no matter which request heard of it first. [asOf] is what
+     * [changes] was when it was asked. [mine] = it is what this person just did, so it is no news.
+     */
+    private fun show(next: Trip, held: String, asOf: Int = changes, mine: Boolean = false) {
+        // Closed or signed out meanwhile, or asked before something we have changed since.
+        if (pass != held || asOf != changes) return
+        val before = trip
+        trip = next
+        heard()
+
+        if (you?.position == null) {
+            // Sharing is on and the others have lost you all the same: it is looking again.
+            if (sharing) awaitingFix = true
+            // It has gone by itself, or on another device: there is nothing left to take off.
+            stuck = false
+        }
+
+        if (before != null && !mine) {
+            for (member in next.members) {
+                if (!member.isYou && before.members.none { it.id == member.id }) say("${member.displayName} joined the trip.")
+            }
+        }
+
+        // The plan changed under us: the old route goes to the wrong place, or to no place at all.
+        if (next.sharedPlan?.setAt != before?.sharedPlan?.setAt) {
+            picked = null
+            dropRoute()
+            if (!mine && before != null) say(next.sharedPlan?.let { "${it.setBy} changed the day." } ?: "The day was taken off the trip.")
+        }
+        keepRoute()
+    }
+
+    private fun heard() {
+        clock = now()
+        heardAt = clock
+    }
+
+    // endregion
 
     // region Account
 
+    suspend fun signIn(provider: String, idToken: String, name: String? = null) {
+        attempt(again = { signIn(provider, idToken, name) }) {
+            val signedIn = api.signIn(provider, idToken, name)
+            account = signedIn
+            loadMyTrips()
+        }
+    }
+
+    private var restoring: Job? = null
+    private var accountAsked: Deferred<Result<Unit>>? = null
+
+    /**
+     * Picks up a session kept from before, quietly: a failure just means signed out. What is known is
+     * not asked for again. It opens no trip and shares nothing.
+     */
     suspend fun restore() {
-        // The provider list comes with an anonymous session. A launch that starts signed in never
-        // asks for one by itself, so it is asked for here: otherwise signing out would find the
-        // list empty and the screen would say that signing in is not set up.
-        reloadProviders()
-
-        if (!api.isSignedIn) return
-        try {
-            account = api.me()
-            loadMyTrips()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // A stored token the server no longer honours simply means signed out.
-            account = null
-        }
-    }
-
-    suspend fun signIn(provider: String, idToken: String, name: String?) {
-        guarded {
-            account = api.signIn(provider, idToken, name)
-            loadMyTrips()
-        }
-        val pending = pendingPlan
-        if (isSignedIn && pending != null) {
-            pendingPlan = null
-            createAround(pending.title, pending.stops)
-        }
-    }
-
-    /** "Start a group trip from this": now when signed in, otherwise straight after signing in. */
-    suspend fun startTrip(title: String, stops: List<SharedPlanStop>) {
-        if (isSignedIn) {
-            pendingPlan = null
-            createAround(title, stops)
-        } else {
-            pendingPlan = PendingTripPlan(title, stops)
-        }
+        if (left == null) left = leftTrips.left()
+        val running = restoring?.takeIf { it.isActive } ?: scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            coroutineScope {
+                launch { loadProviders() }
+                loadAccount()
+            }
+        }.also { restoring = it }
+        running.join()
     }
 
     /**
-     * The trip screen closed without signing in: the person changed their mind, and a trip they
-     * did not ask for again must not appear the next time they sign in.
+     * The provider list comes with an anonymous session. A launch that starts signed in never asks
+     * for one by itself, so it is asked for here: otherwise signing out would find the list empty and
+     * the screen would say that signing in is not set up on this deployment.
      */
-    fun forgetPendingPlan() {
-        pendingPlan = null
-    }
-
-    /**
-     * A sign-in that never got as far as the API. A cancelled sheet is handled by the caller, but
-     * a misconfigured client or a sheet that failed to open has to say something.
-     */
-    fun reportSignInProblem(message: String = "Could not sign in with Google. Try again.") {
-        error = message
-    }
-
-    suspend fun signOut() {
-        api.signOut()
-        account = null
-        pendingPlan = null
-        myTrips = emptyList()
-        // The buttons are about to be shown again: take what the client knows by now.
-        reloadProviders()
-    }
-
-    /** Asks again which sign-in buttons to show. "Try again" after a launch with no connection. */
-    suspend fun reloadProviders() {
+    private suspend fun loadProviders() {
+        if (providersKnown) return
         try {
             providers = api.loadSignInProviders()
-            providersUnavailable = false
+            providersKnown = true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            providersUnavailable = true
+            // The API cannot be reached: nothing known for now, which is the honest answer.
         }
+    }
+
+    private suspend fun loadAccount() {
+        if (account != null) return
+        try {
+            knowAccount()
+            if (account != null) loadMyTrips()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Not reachable. Still signed in as far as anyone knows; the next question asks again.
+        }
+    }
+
+    /**
+     * Who is signed in, asked once however many need to know. Throws only when it could not be asked:
+     * a sign-in that has run out is an answer, and the answer is nobody.
+     */
+    private suspend fun knowAccount() {
+        if (!api.isSignedIn || account != null) return
+        val asked = accountAsked?.takeIf { it.isActive } ?: person.let { asker ->
+            scope.async(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    val me = api.me()
+                    if (asker == person) account = me
+                    Result.success(Unit)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (canRetry(error)) Result.failure(error) else Result.success(Unit)
+                }
+            }.also { accountAsked = it }
+        }
+        asked.await().getOrThrow()
+    }
+
+    /**
+     * Signing out hands this phone to whoever is next, so nothing that opens a trip stays on it: not
+     * the open trip, and not a pass that would let them see everyone in it, or end it. Nor does the
+     * day that was being put together.
+     */
+    fun signOut() {
+        val code = trip?.code
+        val held = pass
+        val seen = sharing || sending?.isActive == true || you?.position != null
+        forgetPerson()
+        forgetDay()
+        // Off the map while the pass is still in hand. If it does not get through, the position goes
+        // by itself in a few minutes, as it does for an app that was closed.
+        if (code != null && held != null && seen) {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    takeOffMap(code, held)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // As above.
+                }
+            }
+        }
+        // The buttons are about to be shown again: take what the client knows by now.
+        providers = api.signInProviders
     }
 
     suspend fun deleteAccount() {
-        guarded {
-            api.deleteAccount()
-            stopWatching()
-            account = null
-            myTrips = emptyList()
-            trip = null
-            pass = null
-            forgetRoute()
-            // Said once, plainly, because the only other sign is that the buttons came back.
-            notice = "Your account is deleted, with the trips you started and everyone's positions in them."
-        }
+        attempt(again = ::deleteAccount) { api.deleteAccount() } ?: return
+        forgetPerson()
+        forgetDay()
+    }
+
+    private fun forgetPerson() {
+        person += 1
+        api.signOut()
+        account = null
+        myTrips = emptyList()
+        close()
+        passes.clear()
+        remember(null)
+        trouble = null
+        joining = null
+        dead = false
+        ownMode = null
     }
 
     private suspend fun loadMyTrips() {
-        myTrips = try {
+        val asker = person
+        val mine = try {
             api.myTrips()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
+            // Signed out, or not reachable: nothing to list.
             emptyList()
         }
+        if (asker == person) myTrips = mine
     }
 
     // endregion
@@ -243,251 +542,362 @@ class TripModel(
     // region Hosting and joining
 
     suspend fun create(name: String) {
-        guarded {
-            val created = api.createTrip(name)
-            adopt(created.trip, created.tripToken)
-            loadMyTrips()
-        }
+        create(name, again = { create(name) })
+    }
+
+    private suspend fun create(name: String, again: suspend () -> Unit): Boolean {
+        val created = attempt(again) { api.createTrip(name) } ?: return false
+        adopt(created.trip, created.tripToken)
+        loadMyTrips()
+        return true
     }
 
     /**
-     * Starts a trip around a day plan: the thing most people actually want after planning one.
+     * Opening a share link, or one of the trips in the menu.
      *
-     * Creating and attaching in one step rather than making someone start a trip, find it, and
-     * then go back for the plan. The trip takes the plan's name, because "Museums · Mon 5 Oct" is
-     * what the group is being invited to.
-     */
-    suspend fun createAround(title: String, stops: List<SharedPlanStop>) {
-        guarded {
-            val created = api.createTrip(title)
-            adopt(created.trip, created.tripToken)
-            update(api.sharePlan(created.trip.code, created.tripToken, title, stops))
-            loadMyTrips()
-        }
-    }
-
-    /**
-     * Opening a share link, or reopening one of your own trips.
-     *
-     * A pass held on this device rejoins silently. Without one, someone signed in is rejoined
-     * under their account name (the API hands a signed-in person their existing membership back),
-     * so a host is never asked to join their own trip and a second device does not add a second
-     * pin. Only a guest with no account has to say what to call them.
+     * Whoever is in it already goes straight in: with the pass this phone holds, or because they
+     * started it. Everybody else sees the invitation, but only once it is known to lead somewhere:
+     * nobody types a name for a trip that is over, and none is asked for because a request failed.
      */
     suspend fun open(code: String) {
-        notice = null
+        viewing = true
+        if (trip?.code == code) return refresh()
+        opening = true
+        try {
+            enter(code)
+        } finally {
+            opening = false
+        }
+    }
 
+    private enum class Looked { Mine, Open, Dead }
+
+    private suspend fun enter(code: String) {
+        joining = null
+        dead = false
+        val again: suspend () -> Unit = { open(code) }
         val existing = passes.pass(code)
+
         if (existing != null) {
-            try {
-                adopt(api.trip(code, existing), existing)
-                return
-            } catch (ended: ApiError.TripEnded) {
-                // Ended means ended: there is nothing to rejoin, and trying would replace a clear
-                // explanation with "that trip link is not valid any more".
-                noteEnded(code)
-                return
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                passes.setPass(null, code)
+            // Over, or not reachable: said, and nothing to be invited to.
+            val answer = attempt(again, code) { listOfNotNull(unlessOut { api.trip(code, existing) }) } ?: return
+            val opened = answer.firstOrNull()
+            if (opened != null) return adopt(opened, existing)
+            passes.setPass(null, code)
+        }
+
+        // Who this is comes first: the host does not get invited to their own trip, and a name that
+        // is known is filled in.
+        val looked = attempt(again, code) {
+            knowAccount()
+            if (account != null && myTrips.isEmpty()) loadMyTrips()
+            when {
+                account != null && myTrips.any { it.code == code } -> Looked.Mine
+                api.tripIsOpen(code) -> Looked.Open
+                else -> Looked.Dead
             }
         }
-
-        val name = account?.displayName
-        if (name != null) {
-            join(code, name)
-            return
-        }
-
-        joiningCode = code
-    }
-
-    /** "Not now" on an invite: nothing was joined, so there is nothing to undo. */
-    fun cancelJoining() {
-        joiningCode = null
-    }
-
-    suspend fun join(code: String, displayName: String) {
-        guarded {
-            val joined = api.joinTrip(code, displayName)
-            adopt(joined.trip, joined.tripToken)
-            joiningCode = null
+        when (looked) {
+            Looked.Mine -> join(code, inviteName)
+            Looked.Open -> joining = code
+            Looked.Dead -> noteGone(code)
+            null -> {}
         }
     }
 
-    private fun adopt(next: Trip, token: String) {
-        notice = null
-        error = null
-        forgetRoute()
-        if (next.code == left?.code) remember(null)
+    /** False = no name was given. */
+    suspend fun join(code: String, displayName: String): Boolean {
+        val name = displayName.trim()
+        if (name.isEmpty()) {
+            trouble = Trouble("Type a name first. A nickname is fine.", Trouble.About.Action)
+            return false
+        }
+        val answer = attempt(again = { join(code, name) }, code) { listOfNotNull(unlessOut { api.joinTrip(code, name) }) } ?: return true
+        joining = null
+        val joined = answer.firstOrNull()
+        // Gone: it ended while they were typing.
+        if (joined == null) noteGone(code) else adopt(joined.trip, joined.tripToken)
+        return true
+    }
+
+    private fun adopt(next: Trip, tripToken: String) {
+        // Sharing was turned on for the people in the other trip, not for these.
+        if (next.code != trip?.code) {
+            wanted = false
+            stopWatching()
+            reached = false
+            stuck = false
+            picked = null
+        }
+        dead = false
+        dropRoute()
         trip = next
-        pass = token
-        passes.setPass(token, next.code)
-        sharing = next.you?.sharing ?: false
+        heard()
+        pass = tripToken
+        passes.setPass(tripToken, next.code)
+        if (next.code == left?.code) remember(null)
         startRefreshing()
+        // Opening somebody else's trip, the first question is "where am I supposed to be?", so it is
+        // answered without waiting for a refresh or a tap.
+        askRouteSoon()
     }
 
     suspend fun leave() {
-        val code = trip?.code ?: return
+        val open = trip ?: return
         val held = pass ?: return
-        val name = trip?.name ?: code
-        guarded { api.leaveTrip(code, held) }
-        passes.setPass(null, code)
-        // Remembered so leaving is reversible from the app rather than only from whoever still
-        // has the link. The row and the position are gone from the server either way.
-        remember(LeftTrip(code, name))
+        val me = open.you?.displayName ?: inviteName
+        // Still in it as long as the server has not heard: closing the trip here and dropping the
+        // pass would leave them on everyone's map with nothing to leave by.
+        attempt(again = ::leave, open.code) {
+            unlessOut { api.leaveTrip(open.code, held) }
+            true
+        } ?: return
+        passes.setPass(null, open.code)
+        // Remembered so leaving is reversible from the app rather than only from whoever still has
+        // the link. The row and the position are gone from the server either way.
+        remember(LeftTrip(open.code, open.name))
         close()
+        val again = Message.Action("Join again") { scope.launch(start = CoroutineStart.UNDISPATCHED) { rejoin(me) } }
+        tell(Message("You left the trip. The same link lets you back in.", action = again))
     }
 
     /**
-     * Back into a trip this device left. A fresh join: the old row and position went when they
-     * left, so this is a new membership under the same name.
+     * Back into a trip this phone left. A fresh join: the old row and position went when they left,
+     * so this is a new membership under the same name.
      */
     suspend fun rejoin(displayName: String) {
         val code = left?.code ?: return
         join(code, displayName)
-        if (trip != null) remember(null)
-    }
-
-    fun forgetLeftTrip() {
+        if (trip?.code != code) return
         remember(null)
+        viewing = true
     }
 
-    private fun remember(trip: LeftTrip?) {
-        left = trip
-        leftTrips.remember(trip)
+    private fun remember(next: LeftTrip?) {
+        left = next
+        leftTrips.remember(next)
     }
 
     suspend fun end() {
         val code = trip?.code ?: return
         val held = pass ?: return
-        guarded { api.endTrip(code, held) }
-        passes.setPass(null, code)
-        close()
+        attempt(again = ::end, code) {
+            unlessOut { api.endTrip(code, held) }
+            true
+        } ?: return
+        forgetTrip(code)
+        say("The trip has ended for everyone.")
         loadMyTrips()
     }
 
     /**
-     * You are on somebody else's trip: the planner is not yours, and the map should show your way
-     * to the group rather than the host's loop.
+     * Starts a trip around a day: the thing most people want after planning one. Created and filled
+     * in one step rather than making someone start a trip, find it, and come back for the plan. True
+     * = the trip is there, and its screen is up.
      */
-    val isMember: Boolean get() = trip != null && trip?.youAreHost == false
-
-    val sharedStops: List<SharedPlanStop> get() = trip?.sharedPlan?.plan?.stops ?: emptyList()
-
-    /**
-     * Asks for your own way to where the group is going.
-     *
-     * [stopIndex] is what tapping a stop in the itinerary sends; without it the server reads the
-     * plan's timetable, so three clients cannot each decide where the group is.
-     */
-    suspend fun routeToStop(stopIndex: Int? = null, origin: Coordinate?, mode: TravelMode, localTime: String) {
-        val code = trip?.code ?: return
-        val held = pass ?: return
-        val plan = trip?.sharedPlan
-        if (!isMember || plan == null || origin == null) {
-            // Nowhere to go, or nowhere to route from. Not a failure: there is no plan, or the
-            // device has not said where it is yet. Either way the old directions are over.
-            forgetRoute()
-            return
-        }
-
-        routing = true
-        try {
-            val answer = api.memberRoute(code, held, origin, mode, localTime, stopIndex)
-            // The plan was taken off or swapped while this was on its way: it leads nowhere now.
-            if (trip?.sharedPlan?.setAt != plan.setAt) return
-            route = answer
-            failedRoute = null
-            error = null
-        } catch (ended: ApiError.TripEnded) {
-            noteEnded(code)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            if (trip?.sharedPlan?.setAt != plan.setAt) return
-            // A route that failed is not worth throwing somebody out of a trip for: the stops are
-            // still on the map and trying again is a tap away.
-            error = describe(failure).also { failedRoute = FailedRoute(stopIndex, it) }
-        } finally {
-            routing = false
-        }
-    }
-
-    /** The last [routeToStop] failed, its message is still up, and "Try again" can ask for the same stop. */
-    val canRetryRoute: Boolean get() = failedRoute != null && failedRoute?.message == error
-
-    /**
-     * "Try again" after a failed [routeToStop]: the stop is the one that was asked for, everything
-     * else is as it is now.
-     */
-    suspend fun retryRoute(origin: Coordinate?, mode: TravelMode, localTime: String) {
-        val failed = failedRoute ?: return
-        if (canRetryRoute) routeToStop(failed.stopIndex, origin, mode, localTime)
-    }
-
-    private fun forgetRoute() {
-        // Not finding the way to a plan that is gone is no longer a problem either.
-        if (canRetryRoute) error = null
-        route = null
-        failedRoute = null
+    suspend fun createAround(name: String, title: String, day: TripPlan): Boolean {
+        if (!create(name, again = { createAround(name, title, day) })) return false
+        sharePlan(title, day)
+        viewing = true
+        return true
     }
 
     /**
-     * The trip as the server now has it. A way to the group belongs to one shared plan: when that
-     * plan is taken off, or another takes its place, nobody may be sent along the old one.
+     * Puts the day on the trip. One plan per trip: adding another replaces it, which is the same
+     * thing the API does, so the screen never has to reconcile two.
      */
-    private fun update(next: Trip) {
-        if (next.sharedPlan?.setAt != trip?.sharedPlan?.setAt) forgetRoute()
-        trip = next
-    }
-
-    /** The line to draw: their own way there, or a straight one when no geometry came back. */
-    fun routePath(origin: Coordinate?): List<Coordinate> {
-        val route = route ?: return emptyList()
-        origin ?: return emptyList()
-        val road = route.encodedPolyline?.let { Polyline.decode(it) } ?: emptyList()
-        return if (road.size > 1) road else listOf(origin, route.stop.coordinate)
-    }
-
-    /** Hands the day plan to the group. One plan per trip, so this replaces whatever was there. */
-    suspend fun sharePlan(title: String, stops: List<SharedPlanStop>) {
-        val code = trip?.code ?: return
-        val held = pass ?: return
-        guarded { update(api.sharePlan(code, held, title, stops)) }
+    suspend fun sharePlan(title: String, day: TripPlan) {
+        val first = trip?.sharedPlan == null
+        val shared = change(again = { sharePlan(title, day) }) { code, held -> api.sharePlan(code, held, title, day) }
+        if (shared && !first) say("The group sees this day now.")
     }
 
     suspend fun unsharePlan() {
-        val code = trip?.code ?: return
-        val held = pass ?: return
-        guarded { update(api.unsharePlan(code, held)) }
+        if (change(again = ::unsharePlan) { code, held -> api.unsharePlan(code, held) }) say("The day was taken off the trip.")
     }
 
-    /** Collapses the panel. The trip stays open and the pins keep moving. */
-    fun hidePanel() {
-        panelHidden = true
+    /** Something the person changes in the open trip. The answer is the trip as it is now. */
+    private suspend fun change(again: suspend () -> Unit, ask: suspend (code: String, held: String) -> Trip): Boolean {
+        val code = trip?.code ?: return false
+        val held = pass ?: return false
+        val changed = attempt(again, code) { ask(code, held) } ?: return false
+        changes += 1
+        show(changed, held, mine = true)
+        return true
     }
 
-    fun showPanel() {
-        panelHidden = false
-        // Worth a request: the app may have been in the background with the refresh suspended.
-        scope.launch { refresh() }
+    // endregion
+
+    // region The way to the group
+
+    /** Tapping a stop makes it the one in the card; tapping the next one follows the clock again. */
+    suspend fun showStop(index: Int) {
+        if (plan?.stops?.getOrNull(index) == null) return
+        picked = index.takeIf { it != nextIndex }
+        askRoute()
+    }
+
+    /** "Go by car" / "Go on foot": this person's way only. */
+    @JvmName("chooseMode")
+    suspend fun setMode(next: TravelMode) {
+        if (next == mode) return
+        ownMode = next
+        dropRoute()
+        askRoute()
     }
 
     /**
-     * Leaves the trip *view*: used when the trip is gone, or after leaving or ending it. This does
-     * stop the pins, because there is no longer a trip to draw.
+     * Asks again when the answer on screen is about another stop than the card (the group has moved
+     * on), or about somewhere this person no longer is. Called often, asks seldom: each is paid for.
      */
-    fun close() {
+    fun keepRoute() {
+        val from = hereNow ?: return
+        val to = cardIndex ?: return
+        val before = routedFrom
+        if (routing || (before != null && routedTo == to && Ground.meters(before, from) < NEW_ROUTE_METERS)) return
+        askRouteSoon()
+    }
+
+    private fun askRouteSoon() {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { askRoute() }
+    }
+
+    private suspend fun askRoute() {
+        val code = trip?.code ?: return
+        val held = pass ?: return
+        val from = hereNow
+        val to = cardIndex
+        val day = plan
+        // Nowhere to route from, or to. Not an error: the phone simply has not said where it is yet,
+        // or the group has no plan, or has done it.
+        if (from == null || to == null || day == null) return dropRoute()
+
+        routeSeq += 1
+        val seq = routeSeq
+        routedFrom = from
+        routedTo = to
+        routing = true
+        try {
+            // The stop is always named: the way has to be the way to the one in the card.
+            val next = api.memberRoute(code, held, from, mode, clockAt(day, now()).localTimeString, to)
+            if (seq != routeSeq) return
+            route = next
+            works(Trouble.About.Route)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (seq != routeSeq) return
+            when {
+                isEnded(error) -> noteEnded(code)
+                // Taken off a moment ago, and we have not heard yet. Nothing went wrong.
+                (error as? ApiError)?.code == "no_shared_plan" -> {
+                    dropRoute()
+                    refresh()
+                }
+                // A route that failed is not worth throwing someone out of a trip for; the stops are
+                // still on the map and the next attempt is a tap away.
+                else -> fail(error, Trouble.About.Route, ::askRoute)
+            }
+        } finally {
+            if (seq == routeSeq) routing = false
+        }
+    }
+
+    /** There is nothing to go to any more, so neither is there a way to it, or a complaint about it. */
+    private fun dropRoute() {
+        routeSeq += 1
+        route = null
+        routedFrom = null
+        routedTo = null
+        routing = false
+        works(Trouble.About.Route)
+    }
+
+    // endregion
+
+    // region The map
+
+    /**
+     * Everyone who is on it, the stops, and this person's own way to the one in the card. Null = no
+     * trip is open, or there is nothing in it to show.
+     */
+    val mapScene: MapScene?
+        get() {
+            val open = trip ?: return null
+            val stops = stopRows.map { row ->
+                ScenePin(
+                    id = "stop-${row.index}", at = row.stop.coordinate, label = row.number.toString(), name = row.stop.name, status = "Stop ${row.number}",
+                    rank = when {
+                        row.shown -> PinRank.Open
+                        row.state == SharedStopRow.State.Done -> PinRank.Other
+                        else -> PinRank.Picked
+                    },
+                    picked = row.state != SharedStopRow.State.Done,
+                    closed = false,
+                )
+            }
+            val people = pins.filterNot { it.isYou }.mapNotNull { member -> member.position?.let { ScenePerson(member.id, member.displayName, it.coordinate) } }
+            val marks = listOfNotNull((hereNow ?: you?.position?.coordinate)?.let { SceneMark("You", it) })
+            return MapScene(
+                step = "trip ${open.code} ${open.sharedPlan?.setAt}",
+                fit = stops.map { it.at } + people.map { it.at } + marks.map { it.at },
+                focus = cardIndex?.takeIf { picked != null }?.let { "stop-$it" },
+                pins = stops,
+                people = people,
+                marks = marks,
+                path = routePath,
+            ).takeIf { it.fit.isNotEmpty() }
+        }
+
+    // endregion
+
+    // region The trip's screen, and the end of a trip
+
+    /** Leaves the trip's screen only: the trip goes on, everyone stays on the map, and so do you. */
+    fun leaveView() {
+        viewing = false
+        joining = null
+        dead = false
+        trouble = null
+    }
+
+    /** There is no trip here any more: after leaving or ending it, or because it is gone. */
+    private fun close() {
+        wanted = false
         stopWatching()
-        refreshJob?.cancel()
-        refreshJob = null
+        stopRefreshing()
+        dropRoute()
         trip = null
         pass = null
-        forgetRoute()
-        sharing = false
-        panelHidden = false
+        picked = null
+        reached = false
+        stuck = false
+        blocked = false
+    }
+
+    /** A trip that is over is forgotten: no pass, no line in the menu, no "join again". */
+    private fun forgetTrip(code: String) {
+        passes.setPass(null, code)
+        if (left?.code == code) remember(null)
+        myTrips = myTrips.filter { it.code != code }
+        if (trip?.code == code) close()
+    }
+
+    /** The trip was ended while we were in it, or since we last looked. */
+    private fun noteEnded(code: String?) {
+        val wasOpen = trip != null && trip?.code == code
+        if (code != null) forgetTrip(code)
+        trouble = null
+        // Its screen has nothing else to show; anywhere else the message is enough.
+        dead = viewing
+        if (wasOpen || !viewing) tell(Message("The host ended this trip."))
+    }
+
+    /** The link leads nowhere any more, and nobody can say why. */
+    private fun noteGone(code: String) {
+        forgetTrip(code)
+        dead = viewing
+        if (!viewing) say("Your group trip is over.")
     }
 
     // endregion
@@ -496,96 +906,169 @@ class TripModel(
 
     fun startSharing() {
         if (trip == null || pass == null || watch != null) return
+        trouble = null
+        wanted = true
+        blocked = false
+        stuck = false
+        reached = false
+        startWatching()
+    }
+
+    /**
+     * Back on screen: goes on with what the person turned on, and never with anything else. The
+     * switch may have been on before the app was closed, or on another phone; that is not this one's
+     * to start again.
+     */
+    fun resumeSharing() {
+        if (!wanted || trip == null || pass == null || watch != null) return
+        startWatching()
+    }
+
+    private fun startWatching() {
         sharing = true
         awaitingFix = true
-        error = null
-        sharingBlocked = false
+        var refused = false
 
-        watch = watcher.watch(
-            onFix = { coordinate, accuracy ->
-                scope.launch {
-                    latest = coordinate to accuracy
-                    // Send the first one at once: five seconds of nothing reads as broken.
-                    if (awaitingFix) flush()
-                }
+        val started = watcher.watch(
+            onFix = { at, accuracy ->
+                latest = Fix(at, accuracy)
+                // Send the first one at once rather than waiting out the interval: the point of
+                // turning this on is appearing on the map, and five seconds of nothing reads as broken.
+                if (awaitingFix) scope.launch(start = CoroutineStart.UNDISPATCHED) { flush() }
+                keepRoute()
             },
-            onError = { failure ->
-                scope.launch {
-                    stopSharing()
-                    // Turning location off for Odyssey is the usual reason, and the switch
-                    // flicking back to off with no word said reads as a bug.
-                    if (failure == LocationError.Denied) {
-                        sharingBlocked = true
-                        error = "Location access is off for Odyssey, so nothing was shared. " +
-                            "Allow it in Settings, then switch this on again."
-                    }
+            onError = { error ->
+                if (error is LocationError.Unavailable) {
+                    // "Cannot tell right now". The watch carries on, but the last fix is no longer one
+                    // to keep sending as though it were current.
+                    latest = null
+                } else {
+                    // Refused, or a phone without a location. Nothing more will come, so say which.
+                    refused = true
+                    if (error is LocationError.Denied) blocked = true else trouble = Trouble(LOCATION_NOT_SUPPORTED, Trouble.About.Position)
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) { withdraw() }
                 }
             },
         )
+        // It can say so before that call returns. There is nothing to wait for then, and a handle kept
+        // here would make the next press do nothing.
+        if (refused) return started.stop()
+        watch = started
 
-        pingJob = scope.launch {
-            while (isActive) {
-                delay(TripTiming.ping)
-                flush()
+        // Sent on a timer rather than on every fix: a phone can report many times a second, and the
+        // map does not move meaningfully between them.
+        pingTimer = every(PING_INTERVAL_MS) { flush() }
+
+        // While the phone is still asking, nothing runs out: [permissionChanged] starts it.
+        if (permission() == PermissionState.Granted) startDeadline()
+    }
+
+    /**
+     * Permission granted with no position forthcoming is silent by design, so it needs its own
+     * deadline: otherwise the switch lies.
+     */
+    private fun startDeadline() {
+        if (fixDeadline != null) return
+        fixDeadline = scope.launch {
+            delay(FIRST_FIX_DEADLINE_MS)
+            fixDeadline = null
+            // With a position in hand it is the connection that is in the way, and [flush] says so. It
+            // was on before: that is "no signal", which the switch says, and it keeps looking.
+            if (!awaitingFix || latest != null || reached) return@launch
+            trouble = Trouble(NO_POSITION_IN_TIME, Trouble.About.Position) { startSharing() }
+            // "Nobody sees you" has to be so: an older position may still be on everyone's map.
+            if (you?.position != null) {
+                withdraw()
+            } else {
+                wanted = false
+                stopWatching()
             }
         }
+    }
 
-        deadlineJob = scope.launch {
-            delay(TripTiming.firstFix)
-            if (!awaitingFix) return@launch
-            stopWatching()
-            error = "Could not get a position from this device, so nothing was shared."
-        }
+    /** The phone was asked, or somebody changed it in its settings. */
+    fun permissionChanged(state: PermissionState) {
+        if (state != PermissionState.Denied) blocked = false
+        if (state == PermissionState.Granted && sharing && awaitingFix && latest == null) startDeadline()
     }
 
     private suspend fun flush() {
         val code = trip?.code ?: return
         val held = pass ?: return
-        val (coordinate, accuracy) = latest ?: return
+        val position = latest ?: return
+        if (sending?.isActive == true) return
+        sending = scope.launch(start = CoroutineStart.UNDISPATCHED) { send(code, held, position) }
+        sending?.join()
+    }
+
+    private suspend fun send(code: String, held: String, position: Fix) {
+        val asOf = changes
         try {
-            update(api.putPosition(code, held, coordinate.lat, coordinate.lng, accuracy))
+            val answer = api.putPosition(code, held, position.at.lat, position.at.lng, position.accuracy)
+            if (pass != held) return
+            show(answer, held, asOf)
+            changes += 1
+            // Turned off, refused or hidden while this was on its way: what is said now is about that.
+            if (!sharing) return
+            works(Trouble.About.Position)
+            reached = true
             awaitingFix = false
-            deadlineJob?.cancel()
-            deadlineJob = null
-            clearBackgroundError()
-        } catch (ended: ApiError.TripEnded) {
-            noteEnded(code)
+            clearDeadline()
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (failure: Exception) {
-            error = describe(failure)
-            backgroundError = error
+        } catch (error: Exception) {
+            if (pass != held) return
+            if (isEnded(error)) noteEnded(code) else if (sharing) fail(error, Trouble.About.Position, ::flush)
         }
     }
 
-    /** The message the background send last put up, which a later success may take down. */
-    private var backgroundError: String? = null
-
-    private fun clearBackgroundError() {
-        if (error != null && error == backgroundError) error = null
-        backgroundError = null
+    private fun clearDeadline() {
+        fixDeadline?.cancel()
+        fixDeadline = null
     }
 
-    /** Withdrawing consent. The coordinates are erased on the server, not merely no longer sent. */
+    /** Withdrawing consent: the position is erased on the server, not merely no longer sent. */
     suspend fun stopSharing() {
+        trouble = null
+        withdraw()
+    }
+
+    private suspend fun withdraw() {
         val code = trip?.code
         val held = pass
+        wanted = false
+        reached = false
         stopWatching()
-        if (code == null || held == null) return
+        if (code == null || held == null || switching) return
+        switching = true
         try {
-            update(api.stopSharing(code, held))
-            error = null
+            val answer = takeOffMap(code, held)
+            if (pass != held) return
+            changes += 1
+            stuck = false
+            show(answer, held)
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (failure: Exception) {
-            error = describe(failure)
+        } catch (error: Exception) {
+            if (pass != held) return
+            // Said by the switch itself, and tried again with the next look at the trip. Unless they
+            // have turned it on again meanwhile.
+            if (isEnded(error)) noteEnded(code) else stuck = !wanted
+        } finally {
+            switching = false
         }
+    }
+
+    private suspend fun takeOffMap(code: String, held: String): Trip {
+        // A position still on its way would arrive after the erasing and put them back.
+        sending?.join()
+        return api.stopSharing(code, held)
     }
 
     /**
-     * Stops the device reporting without touching what the server holds. This is what leaving
-     * the screen calls: closing Odyssey is not the same as withdrawing consent, and the position
-     * already sent ages out by itself within a few minutes.
+     * Stops the phone reporting, without touching what the server holds. Hiding or closing the app is
+     * not the same as withdrawing consent, and the position we already sent ages out by itself within
+     * a few minutes.
      */
     fun stopWatching() {
         watch?.stop()
@@ -593,111 +1076,94 @@ class TripModel(
         latest = null
         sharing = false
         awaitingFix = false
-        pingJob?.cancel()
-        pingJob = null
-        deadlineJob?.cancel()
-        deadlineJob = null
+        clearDeadline()
+        pingTimer?.cancel()
+        pingTimer = null
     }
 
     // endregion
 
     // region Seeing everyone else
 
-    private fun startRefreshing() {
-        refreshJob?.cancel()
-        refreshJob = scope.launch {
-            while (isActive) {
-                delay(refreshInterval)
-                refresh()
-            }
+    private fun every(milliseconds: Long, work: suspend () -> Unit): Job = scope.launch {
+        while (true) {
+            delay(milliseconds)
+            // On its own, so that a slow answer holds up nothing and stopping the timer cancels none.
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { work() }
         }
+    }
+
+    private fun startRefreshing() {
+        stopRefreshing()
+        // No immediate call: whoever starts this has just been told, or asks by themselves.
+        refreshTimer = every(REFRESH_INTERVAL_MS) { refresh() }
+    }
+
+    private fun stopRefreshing() {
+        refreshTimer?.cancel()
+        refreshTimer = null
+    }
+
+    /** Off screen nobody looks, so nobody asks either, and nobody is told where this phone is. */
+    fun offScreen() {
+        stopWatching()
+        stopRefreshing()
+    }
+
+    /** Goes on with what was turned on here, and asks at once what the others see by now. */
+    suspend fun backOnScreen() {
+        resumeSharing()
+        if (trip == null) return
+        startRefreshing()
+        refresh()
     }
 
     suspend fun refresh() {
         val code = trip?.code ?: return
         val held = pass ?: return
+        clock = now()
+        if (stuck) return withdraw()
+        val asOf = changes
         try {
-            update(api.trip(code, held))
-            // A refresh that works clears the complaint of a background send that did not, and
-            // only that one: a message about something the person did (no position found, a
-            // failed share) stays until they act or dismiss it, not five seconds.
-            clearBackgroundError()
-        } catch (failure: ApiError) {
-            if (failure is ApiError.TripEnded) {
-                noteEnded(code)
-                return
-            }
-
-            // Only a trip that is genuinely gone closes the view. A blip, a cold start, a 503 is
-            // transient, and the next tick five seconds from now sorts it out: closing on any
-            // failure threw someone out of a live trip and deleted the pass that would have let
-            // them back in without rejoining. The web client learned this first.
-            if (!isGone(failure)) return
-
-            passes.setPass(null, code)
-            close()
-            // Last: closing takes down what was said about the route, which can be the same words.
-            error = failure.userMessage
+            show(api.trip(code, held), held, asOf)
+            // Whatever the message on screen is about, it is not this: a refresh that works says
+            // nothing about a location that is blocked or a plan that could not be shared.
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
-            // Not an API answer at all: no signal about the trip, so nothing is closed.
+        } catch (error: Exception) {
+            if (pass != held) return
+            // Only a trip that is genuinely gone closes the view. Everything else (a blip, a cold
+            // start, a 500) is transient, and the next look in five seconds will sort it out. Closing
+            // on any failure meant one bad request threw someone out of a live trip and deleted the
+            // pass that would have let them back in without rejoining.
+            if (isEnded(error)) noteEnded(code) else if (isOut(error)) noteGone(code)
         }
-    }
-
-    /**
-     * The trip was ended while we were in it. Named, because "this trip has ended" on its own is
-     * thin when someone is holding a phone that was showing a map a second ago.
-     */
-    private fun noteEnded(code: String) {
-        val name = trip?.name
-        notice = if (name != null) {
-            "“$name” has ended. The host closed it, and everyone’s pins are gone."
-        } else {
-            "That trip has ended. The host closed it, and everyone’s pins are gone."
-        }
-        error = null
-        passes.setPass(null, code)
-        close()
-        scope.launch { loadMyTrips() }
-    }
-
-    fun dismissNotice() {
-        notice = null
     }
 
     // endregion
 
-    // region Helpers
+    companion object {
+        /** How often we send our own position, and how often we ask where everyone else is. */
+        const val PING_INTERVAL_MS = 5_000L
+        const val REFRESH_INTERVAL_MS = 5_000L
 
-    private suspend fun guarded(run: suspend () -> Unit) {
-        busy = true
-        error = null
-        try {
-            run()
-        } catch (ended: ApiError.TripEnded) {
-            // Wherever it surfaces, an ended trip is news rather than a failed request.
-            trip?.code?.let { noteEnded(it) }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            error = describe(failure)
-        } finally {
-            busy = false
-        }
+        /**
+         * How long to wait for a first fix before giving up, once it is allowed. Permission can be
+         * granted and still produce no position: a phone indoors, or an emulator with no location
+         * set. Without a deadline the switch would sit there claiming to share.
+         */
+        const val FIRST_FIX_DEADLINE_MS = 20_000L
+
+        /** The server shows a position for this long after it was sent. */
+        const val LOST_AFTER_MS = 5 * 60_000L
+
+        /** The way to the group is measured again once the person is this far from where it was measured. */
+        private const val NEW_ROUTE_METERS = 100.0
+        private const val MESSAGE_SECONDS = 6
+
+        // Each says what happened and what to do about it. None of them is a fault in Odyssey.
+        private const val LOCATION_NOT_SUPPORTED = "This device cannot give Odyssey a position, so nobody sees you."
+        private const val NO_POSITION_IN_TIME =
+            "I couldn't find where you are, so nobody sees you. Check that location is switched on for this device, then try again."
     }
-
-    private companion object {
-        /** Whether an error means this trip no longer exists for us, as opposed to a bad moment. */
-        fun isGone(error: ApiError): Boolean = when (error) {
-            is ApiError.NotFound -> error.code == "trip_not_found"
-            is ApiError.Unauthenticated -> true
-            else -> false
-        }
-
-        fun describe(error: Exception): String =
-            (error as? ApiError)?.userMessage ?: "Something went wrong. Try again."
-    }
-
-    // endregion
 }

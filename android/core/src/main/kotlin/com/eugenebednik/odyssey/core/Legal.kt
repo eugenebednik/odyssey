@@ -171,6 +171,11 @@ sealed interface LegalFetch {
     data object NotModified : LegalFetch
 }
 
+fun interface LegalFetching {
+    /** Public endpoint: no session, no token. */
+    suspend fun legal(ifNoneMatch: String?): LegalFetch
+}
+
 data class StoredLegal(val content: LegalContent, val etag: String?)
 
 /**
@@ -189,7 +194,7 @@ interface LegalStoring {
  * Feeds the About / Legal panel. Renders instantly from the stored (or bundled) copy and
  * revalidates once per launch in the background, never blocking anything.
  */
-class LegalModel(private val api: OdysseyApi, private val store: LegalStoring) {
+class LegalModel(private val api: LegalFetching, private val store: LegalStoring) {
     var content: LegalContent by mutableStateOf(LegalContent.bundled)
         private set
 

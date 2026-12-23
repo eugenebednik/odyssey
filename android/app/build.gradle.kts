@@ -42,6 +42,9 @@ android {
         // The web OAuth client: Credential Manager asks Google for an ID token addressed to it,
         // and the API checks that audience. Public by design, like the iPhone's client ID.
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", quoted(setting("googleWebClientId")))
+        // Apple's name for the website: Android signs in with Apple through the same page in the
+        // browser, so it is one account here and there. Public as well.
+        buildConfigField("String", "APPLE_SERVICES_ID", quoted(setting("appleServicesId", "com.eugenebednik.odyssey.web")))
         // Empty means the built-in placeholder map, as on the iPhone.
         manifestPlaceholders["mapsApiKey"] = setting("mapsApiKey")
         buildConfigField("boolean", "HAS_MAPS_KEY", setting("mapsApiKey").isNotEmpty().toString())
@@ -83,6 +86,21 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    testOptions {
+        // The tests show the real screens on the JVM: no emulator, no device.
+        unitTests {
+            isIncludeAndroidResources = true
+            all {
+                it.maxHeapSize = "2g"
+                // With -PscreenPictures=<folder> the tests also save a picture of each screen there.
+                providers.gradleProperty("screenPictures").orNull?.let { folder ->
+                    it.systemProperty("screenPictures", folder)
+                    it.systemProperty("roborazzi.test.record", "true")
+                }
+            }
+        }
+    }
+
     lint {
         warningsAsErrors = false
         abortOnError = true
@@ -105,12 +123,10 @@ dependencies {
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)
     implementation(libs.compose.material3)
-    implementation(libs.compose.material.icons)
     implementation(libs.compose.ui.tooling.preview)
     debugImplementation(libs.compose.ui.tooling)
     implementation(libs.activity.compose)
     implementation(libs.lifecycle.runtime.compose)
-    implementation(libs.lifecycle.process)
     implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
@@ -122,7 +138,15 @@ dependencies {
     implementation(libs.maps.compose)
     implementation(libs.play.services.location)
     implementation(libs.browser)
+    // The app is compiled against the version it ships with, and not against a far older one that
+    // cannot take the answers of the phone's own menus.
+    constraints { implementation(libs.fragment) }
 
     // JUnit 4: the runner Android's unit-test tasks use without extra set-up.
     testImplementation(kotlin("test-junit"))
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test.junit4)
+    debugImplementation(libs.compose.ui.test.manifest)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.roborazzi)
 }

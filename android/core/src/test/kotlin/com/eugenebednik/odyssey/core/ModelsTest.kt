@@ -12,8 +12,50 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+
+/** The answer to POST /v1/venues/search in docs/api-contract.md. */
+internal val SEARCH_EXAMPLE = """
+{
+  "intent": { "key": "museums", "label": "Museums · today" },
+  "summary": "Four museums within a 20-minute walk. The Museum of Design stays open late tonight.",
+  "venues": [
+    {
+      "id": "ChIJ…", "name": "City Museum of Art", "kind": "Art museum",
+      "blurb": "Free entry after 16:00 today. Allow 90 minutes.", "knownFor": "Impressionist collection and rooftop view",
+      "tryThis": [ { "name": "Water Lilies room", "source": "reviews" } ],
+      "location": { "lat": 38.7139, "lng": -9.1334 }, "address": "R. Example 1, Lisboa", "distanceMeters": 450, "walkMinutes": 6,
+      "rating": 4.6, "ratingCount": 1832, "priceLevel": 2,
+      "hours": {
+        "status": "open", "statusText": "Open until 18:00", "alwaysOpen": false, "today": [ { "open": "10:00", "close": "18:00" } ],
+        "week": [ { "date": "2026-09-20", "windows": [ { "open": "10:00", "close": "18:00" } ] }, { "date": "2026-09-21", "windows": [] } ],
+        "usual": [ { "weekday": 1, "windows": [] }, { "weekday": 2, "windows": [ { "open": "10:00", "close": "18:00" } ] } ]
+      },
+      "googleMapsUrl": "https://maps.google.com/?cid=…", "websiteUrl": null
+    }
+  ],
+  "meta": { "radiusMeters": 2000, "candidatesChecked": 38, "providers": { "llm": "claude", "places": "google" } }
+}
+"""
+
+/** The answer to POST /v1/plans there. */
+private const val PLAN_EXAMPLE = """
+{
+  "headline": "Museums first while they are quiet, lunch in the middle, the waterfront to finish.",
+  "mode": "walk", "date": "2026-09-20", "startTime": "10:00", "endTime": "15:35", "endsNextDay": false,
+  "totalMinutes": 335, "travelMinutes": 65, "visitMinutes": 270, "waitMinutes": 0, "distanceMeters": 5200,
+  "stops": [ { "id": "ChIJ…", "order": 1, "name": "City Museum of Art", "kind": "Art museum",
+               "location": { "lat": 38.709, "lng": -9.128 }, "travelMinutes": 12, "distanceMeters": 950,
+               "arrive": "10:12", "depart": "11:42", "waitMinutes": 0, "dwellMinutes": 62, "intendedMinutes": 90,
+               "note": "Start here while it is quiet.", "warning": null } ],
+  "returnLeg": { "travelMinutes": 14, "distanceMeters": 1100, "arrive": "15:35" },
+  "encodedPolyline": "_p~iF~ps|U_ulLnnqC_mqNvxq`@",
+  "meta": { "providers": { "llm": "claude", "routing": "google", "orderedBy": "llm" } },
+  "somethingNew": { "ignored": true }
+}
+"""
 
 // Twin of ModelsTests.swift: wire models match docs/api-contract.md.
 class ModelsTest {
@@ -24,13 +66,13 @@ class ModelsTest {
 
     @Test
     fun `decodes the contract venue search example`() {
-        val response = decode(VenueSearchResponse.serializer(), Fixtures.contractSearchJson)
+        val response = decode(VenueSearchResponse.serializer(), SEARCH_EXAMPLE)
 
         assertEquals(SearchIntent("museums", "Museums · today"), response.intent)
         assertTrue(response.summary.startsWith("Four museums"))
         assertEquals(2000.0, response.meta.radiusMeters)
         assertEquals(38, response.meta.candidatesChecked)
-        assertEquals(SearchProviders("gemini", "google"), response.meta.providers)
+        assertEquals(SearchProviders("claude", "google"), response.meta.providers)
 
         val venue = response.venues.first()
         assertEquals("ChIJ…", venue.id)
@@ -49,6 +91,8 @@ class ModelsTest {
         assertEquals("Open until 18:00", venue.hours.statusText)
         assertEquals(false, venue.hours.alwaysOpen)
         assertEquals(listOf(HoursWindow("10:00", "18:00")), venue.hours.today)
+        assertEquals(DatedWindows("2026-09-21", emptyList()), venue.hours.week?.last())
+        assertEquals(WeekdayWindows(2, listOf(HoursWindow("10:00", "18:00"))), venue.hours.usual?.last())
     }
 
     @Test
@@ -70,6 +114,9 @@ class ModelsTest {
         assertNull(venue.websiteUrl)
         assertEquals(120.5, venue.distanceMeters)
         assertEquals(HoursStatus.Unknown, venue.hours.status)
+        // An older server sends neither.
+        assertNull(venue.hours.week)
+        assertNull(venue.hours.usual)
     }
 
     @Test
@@ -82,7 +129,6 @@ class ModelsTest {
         val empty = decode(Venue.serializer(), explicitNulls)
         assertNull(empty.knownFor)
         assertTrue(empty.tryThis.isEmpty())
-        assertNull(empty.tryThis.provenanceText)
 
         val both = """
         {"id":"x","name":"N","kind":"K","blurb":"B","knownFor":"Pastéis de nata",
@@ -100,19 +146,6 @@ class ModelsTest {
         assertEquals(TryThis.Source.WellKnown, future[0].source)
         val encoded = OdysseyJson.encodeToString(ListSerializer(TryThis.serializer()), listOf(TryThis("X", TryThis.Source.WellKnown)))
         assertEquals("""[{"name":"X","source":"well_known"}]""", encoded)
-    }
-
-    @Test
-    fun `provenance line`() {
-        val reviews = TryThis("A", TryThis.Source.Reviews)
-        val known = TryThis("B", TryThis.Source.WellKnown)
-        assertNull(emptyList<TryThis>().provenanceText)
-        assertEquals("Praised in visitor reviews", listOf(reviews).provenanceText)
-        assertEquals("Widely known", listOf(known).provenanceText)
-        // Mixed: reviews win.
-        assertEquals("Praised in visitor reviews", listOf(known, reviews).provenanceText)
-        assertEquals("Praised in visitor reviews", listOf(reviews, known).provenanceText)
-        assertEquals("Widely known", listOf(known, known).provenanceText)
     }
 
     @Test
@@ -193,9 +226,10 @@ class ModelsTest {
 
     @Test
     fun `malformed date is a decoding error`() {
-        assertFailsWith<ApiError.Decoding> {
+        val thrown = assertFailsWith<ApiError> {
             decode(Session.serializer(), """{"token":"t","tokenType":"Bearer","expiresAt":"tomorrow"}""")
         }
+        assertEquals(ApiError.UNREADABLE, thrown.code)
     }
 
     @Test
@@ -204,7 +238,7 @@ class ModelsTest {
             LocationSearchResponse.serializer(),
             """{"results":[{"label":"Alfama · Lisbon","lat":38.7118,"lng":-9.13}]}""",
         )
-        assertEquals(listOf(Fixtures.lisbon), search.results)
+        assertEquals(listOf(LocationResult("Alfama · Lisbon", lat = 38.7118, lng = -9.13)), search.results)
         assertEquals(Coordinate(38.7118, -9.13), search.results[0].coordinate)
 
         val reverse = decode(
@@ -227,6 +261,10 @@ class ModelsTest {
             """{"location":{"label":"42.2076, -83.3608","city":null,"lat":42.2076,"lng":-83.3608}}""",
         )
         assertNull(unnamed.location.city)
+
+        // Several places of one name are told apart by their detail.
+        val springfield = decode(LocationResult.serializer(), """{"label":"Springfield","detail":"Illinois, United States","city":"Springfield","lat":39.7817,"lng":-89.6501}""")
+        assertEquals(SPRINGFIELDS[0], springfield)
 
         // Older payloads without the key still decode.
         val legacy = decode(LocationResult.serializer(), """{"label":"Porto","lat":41.15,"lng":-8.61}""")
@@ -271,6 +309,72 @@ class ModelsTest {
         assertNull(bare.error.details)
     }
 
+    // region Your day
+
+    @Test
+    fun `decodes the contract plan example`() {
+        val plan = decode(DayPlan.serializer(), PLAN_EXAMPLE)
+        assertEquals(TravelMode.Walk to "2026-09-20", plan.mode to plan.date)
+        assertEquals("10:00" to "15:35", plan.startTime to plan.endTime)
+        assertEquals(listOf(335, 65, 270, 0), listOf(plan.totalMinutes, plan.travelMinutes, plan.visitMinutes, plan.waitMinutes))
+        val stop = plan.stops.single()
+        assertEquals(Coordinate(38.709, -9.128), stop.location)
+        assertEquals("10:12" to "11:42", stop.arrive to stop.depart)
+        assertEquals(62 to 90, stop.dwellMinutes to stop.intendedMinutes)
+        assertNull(stop.warning)
+        assertNull(stop.address)
+        assertTrue(stop.tryThis.isEmpty())
+        assertEquals(PlanReturnLeg(14, 1100.0, "15:35"), plan.returnLeg)
+        assertEquals("llm", plan.meta?.providers?.orderedBy)
+        assertEquals(3, Polyline.decode(plan.encodedPolyline!!).size)
+    }
+
+    @Test
+    fun `a plan without what is new, or may be null, still decodes`() {
+        val plan = decode(
+            DayPlan.serializer(),
+            PLAN_EXAMPLE.replace("\"_p~iF~ps|U_ulLnnqC_mqNvxq`@\"", "null").replace(""", "intendedMinutes": 90""", "")
+                .replace("\"Museums first while they are quiet, lunch in the middle, the waterfront to finish.\"", "null")
+                .replace(""""meta": { "providers": { "llm": "claude", "routing": "google", "orderedBy": "llm" } },""", ""),
+        )
+        assertNull(plan.encodedPolyline)
+        assertNull(plan.headline)
+        assertNull(plan.meta)
+        assertEquals(62, plan.stops[0].intendedMinutes)
+    }
+
+    @Test
+    fun `a plan request sends what the contract asks for, and nothing that is not known`() {
+        val at = WallClock.parse("${DATE}T12:40")!!
+        val stops = listOf(DayPlanning.stopRequest(ART, at, 45), DayPlanning.stopRequest(PARK, at))
+        val whole = json(PlanRequest.serializer(), PlanRequest(PlanOrigin(SOHO.lat, SOHO.lng, SOHO.label), "${DATE}T12:40", TravelMode.Drive, true, TimeFormat.H12, stops))
+        assertEquals(setOf("origin", "localTime", "mode", "keepOrder", "timeFormat", "stops"), whole.keys)
+        assertEquals("""["drive","12h"]""", listOf(whole["mode"], whole["timeFormat"]).joinToString(",", "[", "]"))
+        val first = whole["stops"]!!.jsonArray[0].jsonObject
+        assertEquals(setOf("id", "name", "kind", "lat", "lng", "hours", "dwellMinutes", "address", "knownFor", "tryThis"), first.keys)
+        // Only the windows of that day: eight stops with a week each come near the size limit.
+        assertEquals("""{"status":"open","alwaysOpen":false,"today":[{"open":"10:00","close":"18:00"}]}""", first["hours"].toString())
+        val second = whole["stops"]!!.jsonArray[1].jsonObject
+        assertTrue("dwellMinutes" !in second && "address" !in second)
+
+        val plain = json(PlanRequest.serializer(), PlanRequest(PlanOrigin(1.0, 2.0), "${DATE}T12:40", TravelMode.Walk, stops = stops))
+        assertEquals(setOf("origin", "localTime", "mode", "stops"), plain.keys)
+        assertEquals(setOf("lat", "lng"), plain["origin"]!!.jsonObject.keys)
+    }
+
+    @Test
+    fun `the plan goes back for its PDF as it was received`() {
+        val plan = answerPlan(
+            PlanRequest(PlanOrigin(SOHO.lat, SOHO.lng), "${DATE}T12:40", TravelMode.Walk, stops = listOf(DayPlanning.stopRequest(ART, WallClock.parse("${DATE}T12:40")!!))),
+        )
+        val body = json(PlanPdfRequest.serializer(), PlanPdfRequest(UnitSystem.Imperial, TimeFormat.H12, "SoHo", plan))
+        assertEquals(setOf("units", "timeFormat", "locationLabel", "plan"), body.keys)
+        assertEquals("imperial", body["units"]!!.jsonPrimitive.content)
+        assertEquals(plan, OdysseyJson.decodeFromJsonElement(DayPlan.serializer(), body["plan"]!!))
+    }
+
+    // endregion
+
     // region Sign-in providers in the session
 
     @Test
@@ -286,6 +390,51 @@ class ModelsTest {
         val session = decode(Session.serializer(), """{"token":"t","tokenType":"Bearer","expiresAt":"2026-09-20T15:20:00Z"}""")
         assertTrue(session.signInProviders.isEmpty())
         assertEquals("t", session.token)
+    }
+
+    // endregion
+
+    // region Trips
+
+    @Test
+    fun `a trip with a day and two people`() {
+        val response = decode(
+            TripResponse.serializer(),
+            """
+            {"trip":{"code":"K7M2PQ4T","name":"SoHo, Dec 23","shareUrl":"https://odyssey.example/t/K7M2PQ4T","expiresAt":"2027-01-22T17:40:00Z","youAreHost":false,
+             "sharedPlan":{"title":"SoHo, Dec 23","setBy":"Ana","setAt":"2026-12-23T16:20:00Z","plan":{"date":"2026-12-23","mode":"walk","timeZone":"America/New_York",
+               "stops":[{"name":"Market Hall","kind":"Food hall","lat":40.726276,"lng":-73.999308,"arrive":"15:29","depart":"16:09"}]}},
+             "members":[{"id":"m1","displayName":"Ana","isHost":true,"isYou":false,"sharing":true,"position":{"lat":40.7,"lng":-74,"accuracyM":12,"at":"2026-12-23T17:40:00Z"}},
+                        {"id":"m2","displayName":"Ben","isHost":false,"isYou":true,"sharing":false,"position":null}]},"tripToken":"pass-2"}
+            """,
+        )
+        val trip = response.trip
+        assertEquals("pass-2", response.tripToken)
+        assertEquals("America/New_York" to "16:09", trip.sharedPlan?.plan?.timeZone to trip.sharedPlan?.plan?.stops?.first()?.depart)
+        assertEquals(listOf("Ana"), trip.pins.map { it.displayName })
+        assertEquals("Ben", trip.you?.displayName)
+        assertEquals(listOf("Ana, started the trip", "Ben (you)"), trip.members.map { it.title })
+        assertEquals(listOf("On the map", "Not on the map"), trip.members.map { it.status })
+    }
+
+    // Sent by an app from before a plan had a date, a way of getting there or times.
+    @Test
+    fun `an older plan still reads`() {
+        val plan = decode(TripPlan.serializer(), """{"stops":[{"name":"Market Hall","lat":40.7,"lng":-74}]}""")
+        assertEquals(TripPlan(stops = listOf(TripStop(name = "Market Hall", lat = 40.7, lng = -74.0))), plan)
+    }
+
+    @Test
+    fun `a route to the group`() {
+        val route = decode(
+            MemberRoute.serializer(),
+            """
+            {"stop":{"index":1,"name":"Museum of Design","lat":40.72483,"lng":-74.011453,"arrive":"13:42","depart":"15:12"},
+             "minutes":12,"distanceMeters":950,"encodedPolyline":null,"estimated":true}
+            """,
+        )
+        assertEquals(1 to 12, route.stop.index to route.minutes)
+        assertEquals(true to null, route.estimated to route.encodedPolyline)
     }
 
     // endregion

@@ -1,300 +1,139 @@
 package com.eugenebednik.odyssey.ui
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.eugenebednik.odyssey.core.LegalAttribution
 import com.eugenebednik.odyssey.core.LegalContent
 import com.eugenebednik.odyssey.core.LegalModel
-import com.eugenebednik.odyssey.core.LegalStorageItem
-import com.eugenebednik.odyssey.theme.AccentHairline
-import com.eugenebednik.odyssey.theme.GlowButton
-import com.eugenebednik.odyssey.theme.LogoMark
+import com.eugenebednik.odyssey.theme.Heading
+import com.eugenebednik.odyssey.theme.LinkButton
 import com.eugenebednik.odyssey.theme.Nocturne
+import com.eugenebednik.odyssey.theme.OdyIcons
 import com.eugenebednik.odyssey.theme.OdyType
+import com.eugenebednik.odyssey.theme.Small
+import com.eugenebednik.odyssey.theme.Sub
 import kotlinx.coroutines.launch
 
-/** Which section the panel opens on. */
-enum class LegalPanelSection(
-    /** The footer label. */
-    val title: String,
-    /** The heading the panel scrolls to: longer than the footer label where that reads better. */
-    val heading: String,
-) {
-    About("About", "About"),
-    Privacy("Privacy", "Privacy policy"),
-    Cookies("Cookies", "Cookies and local storage"),
-    Legal("Legal", "Legal"),
+/** The four texts about Odyssey, each a page of its own. */
+enum class LegalPage(val title: String) { How("How it works"), Privacy("Privacy"), Cookies("Cookies"), Terms("Terms") }
+
+/** A piece of one of them: it is what the table of contents leads to. */
+internal class LegalPart(val heading: String?, val text: List<String>, val items: List<Item> = emptyList()) {
+    class Item(val name: String, val kind: String?, val text: List<String>)
 }
 
-/**
- * About / Legal in the existing glass dialog language. The body scrolls; Close stays pinned.
- * The panel opens with [section] at the top, so "Privacy" in the footer lands on the policy.
- */
-@Composable
-fun LegalPanelView(
-    model: LegalModel,
-    section: LegalPanelSection,
-    onDone: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val scope = LocalAppScope.current
-    val content = model.content
-    val entries = remember(content) { legalEntries(content) }
-
-    // A section's heading sits 22dp below the text before it; skip that gap so the heading
-    // itself is what lands at the top.
-    val gap = with(LocalDensity.current) { SECTION_GAP.roundToPx() }
-    val listState = rememberLazyListState(
-        initialFirstVisibleItemIndex = entries
-            .indexOfFirst { it is LegalEntry.Heading && it.section == section }
-            .coerceAtLeast(0),
-        initialFirstVisibleItemScrollOffset = if (section == LegalPanelSection.About) 0 else gap,
-    )
-
-    LaunchedEffect(model) {
-        scope.launch { model.refreshOnce() }
-    }
-
-    Box(modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize()) {
-            Header(content)
-
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(start = 22.dp, end = 22.dp, bottom = 8.dp),
-            ) {
-                items(entries) { entry -> Entry(entry) }
-            }
-
-            GlowButton(
-                "Close",
-                onClick = onDone,
-                fillWidth = true,
-                modifier = Modifier.padding(start = 22.dp, end = 22.dp, top = 10.dp, bottom = 12.dp),
-            )
-        }
-        AccentHairline(Modifier.align(Alignment.TopCenter))
+internal fun legalParts(content: LegalContent, page: LegalPage): List<LegalPart> {
+    // The policy points to it by this name, so it is on that page too.
+    val services = LegalPart("Data and services", emptyList(), content.attributions.map { LegalPart.Item(it.name, null, listOf(it.detail)) })
+    return when (page) {
+        LegalPage.How -> listOf(LegalPart(null, content.about))
+        LegalPage.Privacy -> listOf(LegalPart("In short", content.privacy.summary)) + content.privacy.detail.map { LegalPart(it.heading, listOf(it.body)) } + services
+        LegalPage.Cookies -> listOf(
+            LegalPart("In short", content.cookies.summary),
+            LegalPart("What is kept, and for how long", emptyList(), content.cookies.detail.map { LegalPart.Item(it.name, it.kind, listOf(it.purpose, it.retention)) }),
+        )
+        LegalPage.Terms -> content.disclaimer.map { LegalPart(it.heading, listOf(it.body)) } + services
     }
 }
 
 /**
- * Quiet footer at the bottom of the idle sheet: About · Privacy · Cookies · Legal, then the
- * copyright line. Deliberately the smallest type on screen: it must not compete with the
- * controls above it. On a narrow phone with large text the links wrap onto a second line
- * rather than running off the edge.
+ * One of the texts, over everything else, with its own table of contents and the way back. All of it
+ * comes from the API and is shown as text; the address of the contact form is the only link in it.
  */
 @Composable
-fun LegalFooter(copyright: String, onOpen: (LegalPanelSection) -> Unit, modifier: Modifier = Modifier) {
-    Column(modifier.fillMaxWidth()) {
-        FlowRow(itemVerticalAlignment = Alignment.CenterVertically) {
-            LegalPanelSection.entries.forEachIndexed { index, section ->
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (index > 0) {
-                        Text(
-                            "·",
-                            style = OdyType.mono(Nocturne.mutedDeep),
-                            modifier = Modifier
-                                .padding(start = 4.dp)
-                                .clearAndSetSemantics { },
-                        )
-                    }
-                    Box(
-                        Modifier
-                            .defaultMinSize(minHeight = Nocturne.hitTarget)
-                            .clickable(role = Role.Button, onClickLabel = "open the ${section.title.lowercase()} panel") {
-                                onOpen(section)
+fun LegalPanelView(legal: LegalModel, page: LegalPage, onDone: () -> Unit) {
+    val app = LocalAppScope.current
+    // The copy on this phone is there at once. Whether there is a newer one is asked now, and not before anybody reads it.
+    LaunchedEffect(legal) { app.launch { legal.refreshOnce() } }
+    val content = legal.content
+    val parts = remember(content, page) { legalParts(content, page) }
+    val contents = parts.withIndex().filter { it.value.heading != null }
+    val scope = rememberCoroutineScope()
+    key(page) {
+        val state = rememberLazyListState()
+        Box(
+            // What lies under it is not to be pressed through it.
+            Modifier.fillMaxSize().background(Nocturne.canvas).pointerInput(Unit) { }.semantics { paneTitle = page.title }.windowInsetsPadding(WindowInsets.safeDrawing),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            Column(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
+                LinkButton("Back to Odyssey", onDone, Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp), icon = OdyIcons.back)
+                LazyColumn(Modifier.fillMaxWidth().weight(1f), state, contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 24.dp)) {
+                    item("title") { Heading(page.title, Modifier.padding(bottom = 6.dp)) }
+                    if (contents.size > 1) {
+                        item("contents") {
+                            Column(Modifier.padding(bottom = 8.dp)) {
+                                for ((index, part) in contents) LinkButton(part.heading.orEmpty(), onClick = { scope.launch { state.animateScrollToItem(index + 2) } })
                             }
-                            .padding(horizontal = 2.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(section.title.uppercase(), style = OdyType.mono(Nocturne.mutedDim))
+                        }
                     }
+                    items(parts.size) { Part(parts[it], content.contactUrl) }
+                    item("copyright") { Small(content.copyright, Modifier.padding(top = 24.dp)) }
                 }
             }
         }
-
-        if (copyright.isNotEmpty()) {
-            Text(
-                copyright,
-                style = OdyType.mono(Nocturne.mutedDeep, tracking = 0.05),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp),
-            )
-        }
-    }
-}
-
-private val SECTION_GAP = 22.dp
-
-/**
- * The panel's text as one flat list, so the list can open on a section by its position: the
- * same order as the web panel and the iPhone's.
- */
-private sealed interface LegalEntry {
-    data class Heading(val section: LegalPanelSection, val first: Boolean) : LegalEntry
-    data class Paragraph(val text: String) : LegalEntry
-    data class SubHeading(val text: String) : LegalEntry
-    data class Storage(val item: LegalStorageItem, val first: Boolean) : LegalEntry
-    data class Attribution(val item: LegalAttribution, val first: Boolean) : LegalEntry
-    data class Copyright(val text: String) : LegalEntry
-}
-
-private fun legalEntries(content: LegalContent): List<LegalEntry> = buildList {
-    add(LegalEntry.Heading(LegalPanelSection.About, first = true))
-    content.about.forEach { add(LegalEntry.Paragraph(it)) }
-
-    if (!content.privacy.isEmpty) {
-        add(LegalEntry.Heading(LegalPanelSection.Privacy, first = false))
-        content.privacy.summary.forEach { add(LegalEntry.Paragraph(it)) }
-        content.privacy.detail.forEach {
-            add(LegalEntry.SubHeading(it.heading))
-            add(LegalEntry.Paragraph(it.body))
-        }
-    }
-
-    if (!content.cookies.isEmpty) {
-        add(LegalEntry.Heading(LegalPanelSection.Cookies, first = false))
-        content.cookies.summary.forEach { add(LegalEntry.Paragraph(it)) }
-        content.cookies.detail.forEachIndexed { index, item -> add(LegalEntry.Storage(item, first = index == 0)) }
-    }
-
-    add(LegalEntry.Heading(LegalPanelSection.Legal, first = false))
-    content.disclaimer.forEach {
-        add(LegalEntry.SubHeading(it.heading))
-        add(LegalEntry.Paragraph(it.body))
-    }
-
-    if (content.attributions.isNotEmpty()) {
-        add(LegalEntry.SubHeading("Built with"))
-        content.attributions.forEachIndexed { index, item -> add(LegalEntry.Attribution(item, first = index == 0)) }
-    }
-
-    add(LegalEntry.Copyright(content.copyright))
-}
-
-@Composable
-private fun Header(content: LegalContent) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(start = 22.dp, end = 22.dp, top = 26.dp, bottom = 4.dp)
-            .semantics(mergeDescendants = true) { heading() },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        LogoMark(24.dp)
-        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(content.app, style = OdyType.body(17, FontWeight.Medium))
-            Text(
-                content.tagline,
-                style = OdyType.body(12, color = Nocturne.muted),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
     }
 }
 
 @Composable
-private fun Entry(entry: LegalEntry) {
-    when (entry) {
-        is LegalEntry.Heading -> Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(top = (if (entry.first) 0.dp else SECTION_GAP) + 14.dp, bottom = 8.dp)
-                .semantics { heading() },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(entry.section.heading.uppercase(), style = OdyType.mono(Nocturne.accent))
-            AccentHairline(Modifier.weight(1f), opacity = 0.5f)
-        }
-
-        is LegalEntry.Paragraph -> Text(
-            entry.text,
-            style = paragraph(13, 20, Nocturne.textTertiary),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 8.dp),
-        )
-
-        is LegalEntry.SubHeading -> Text(
-            entry.text,
-            style = OdyType.body(14, FontWeight.Medium),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 12.dp, bottom = 3.dp)
-                .semantics { heading() },
-        )
-
-        is LegalEntry.Storage -> Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(top = if (entry.first) 4.dp else 10.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(entry.item.name, style = OdyType.mono(Nocturne.accentText))
-                Text(entry.item.kind, style = OdyType.mono(Nocturne.mutedDeep))
+private fun Part(part: LegalPart, contact: String) {
+    Column(Modifier.fillMaxWidth()) {
+        part.heading?.let { Text(it, style = OdyType.body(17, FontWeight.Medium), modifier = Modifier.padding(top = 20.dp, bottom = 6.dp).semantics { heading() }) }
+        for (text in part.text) Paragraph(text, contact)
+        for (item in part.items) {
+            Column(Modifier.padding(vertical = 8.dp).semantics(mergeDescendants = true) { }) {
+                Text(item.name, style = OdyType.body(15, FontWeight.Medium, Nocturne.textSecondary))
+                item.kind?.let { Small(it) }
+                for (text in item.text) Sub(text, Modifier.padding(top = 2.dp))
             }
-            Text(entry.item.purpose, style = paragraph(12.5f, 18, Nocturne.textSecondary))
-            Text(entry.item.retention, style = OdyType.body(12, color = Nocturne.mutedDeep))
         }
-
-        is LegalEntry.Attribution -> Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(top = if (entry.first) 2.dp else 8.dp)
-                .semantics(mergeDescendants = true) {},
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(entry.item.name, style = OdyType.body(13, FontWeight.Medium, Nocturne.textSecondary))
-            Text(entry.item.detail, style = paragraph(12.5f, 18, Nocturne.muted))
-        }
-
-        is LegalEntry.Copyright -> Text(
-            entry.text,
-            style = OdyType.mono(Nocturne.mutedDim, tracking = 0.06),
-            modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
-        )
     }
 }
 
-/** Reading text: the iPhone's extra line spacing, as a line height. */
-private fun paragraph(size: Number, lineHeight: Int, color: Color): TextStyle =
-    OdyType.body(size.toInt(), color = color).copy(fontSize = size.toFloat().sp, lineHeight = lineHeight.sp)
+@Composable
+private fun Paragraph(text: String, contact: String) {
+    val phone = LocalPhone.current
+    val pieces = if (contact.isEmpty()) listOf(text) else text.split(contact)
+    Text(
+        buildAnnotatedString {
+            for ((index, piece) in pieces.withIndex()) {
+                if (index > 0) {
+                    val look = TextLinkStyles(SpanStyle(color = Nocturne.accentTextStrong, textDecoration = TextDecoration.Underline))
+                    withLink(LinkAnnotation.Clickable("contact", look) { phone.openPage(contact) }) { append(contact.removePrefix("https://")) }
+                }
+                append(piece)
+            }
+        },
+        style = OdyType.body(15, color = Nocturne.textTertiary), modifier = Modifier.padding(bottom = 10.dp),
+    )
+}

@@ -1,0 +1,94 @@
+{
+ "headline": "A loop through your picks, ordered to keep the road time short.",
+ "mode": "walk",
+ "date": "2026-12-23",
+ "startTime": "12:40",
+ "endTime": "16:55",
+ "endsNextDay": false,
+ "totalMinutes": 255,
+ "travelMinutes": 35,
+ "visitMinutes": 220,
+ "waitMinutes": 0,
+ "distanceMeters": 2842,
+ "stops": [
+  {
+   "id": "mock-maritime-museum",
+   "order": 1,
+   "name": "Maritime Museum",
+   "kind": "History",
+   "knownFor": null,
+   "tryThis": [],
+   "address": "Mock Street 16",
+   "location": {
+    "lat": 40.719343,
+    "lng": -73.990957
+   },
+   "travelMinutes": 14,
+   "distanceMeters": 1144,
+   "arrive": "12:54",
+   "depart": "14:24",
+   "waitMinutes": 0,
+   "dwellMinutes": 90,
+   "intendedMinutes": 90,
+   "note": "",
+   "warning": null
+  },
+  {
+   "id": "mock-city-museum-of-art",
+   "order": 2,
+   "name": "City Museum of Art",
+   "kind": "Art museum",
+   "knownFor": null,
+   "tryThis": [],
+   "address": "Mock Street 19",
+   "location": {
+    "lat": 40.725893,
+    "lng": -73.997604
+   },
+   "travelMinutes": 15,
+   "distanceMeters": 1194,
+   "arrive": "14:39",
+   "depart": "16:09",
+   "waitMinutes": 0,
+   "dwellMinutes": 90,
+   "intendedMinutes": 90,
+   "note": "",
+   "warning": null
+  },
+  {
+   "id": "mock-market-hall",
+   "order": 3,
+   "name": "Market Hall",
+   "kind": "Food hall",
+   "knownFor": null,
+   "tryThis": [],
+   "address": "Mock Street 12",
+   "location": {
+    "lat": 40.725,
+    "lng": -73.999604
+   },
+   "travelMinutes": 3,
+   "distanceMeters": 254,
+   "arrive": "16:12",
+   "depart": "16:52",
+   "waitMinutes": 0,
+   "dwellMinutes": 40,
+   "intendedMinutes": 40,
+   "note": "",
+   "warning": null
+  }
+ ],
+ "returnLeg": {
+  "travelMinutes": 3,
+  "distanceMeters": 250,
+  "arrive": "16:55"
+ },
+ "encodedPolyline": null,
+ "meta": {
+  "providers": {
+   "llm": "heuristic",
+   "routing": "estimate",
+   "orderedBy": "optimizer"
+  }
+ }
+}

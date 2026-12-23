@@ -1,0 +1,81 @@
+{
+ "trip": {
+  "code": "K7M2PQ4T",
+  "name": "SoHo, Dec 23",
+  "shareUrl": "https://odyssey.example/t/K7M2PQ4T",
+  "expiresAt": "2027-01-22T20:02:11Z",
+  "youAreHost": true,
+  "sharedPlan": {
+   "title": "Museums and lunch in SoHo",
+   "setBy": "Ana",
+   "setAt": "2026-12-23T17:39:30Z",
+   "plan": {
+    "stops": [
+     {
+      "name": "Maritime Museum",
+      "lat": 40.719343,
+      "lng": -73.990957,
+      "kind": "History",
+      "arrive": "12:54",
+      "depart": "14:24"
+     },
+     {
+      "name": "City Museum of Art",
+      "lat": 40.725893,
+      "lng": -73.997604,
+      "kind": "Art museum",
+      "arrive": "14:39",
+      "depart": "16:09"
+     },
+     {
+      "name": "Market Hall",
+      "lat": 40.725,
+      "lng": -73.999604,
+      "kind": "Food hall",
+      "arrive": "16:12",
+      "depart": "16:52"
+     }
+    ],
+    "date": "2026-12-23",
+    "mode": "walk",
+    "timeZone": "America/New_York"
+   }
+  },
+  "members": [
+   {
+    "id": "01a2a47f-3c12-76c4-a4eb-8acbb7f63598",
+    "displayName": "Ana",
+    "isHost": true,
+    "isYou": true,
+    "sharing": true,
+    "position": {
+     "lat": 40.7233,
+     "lng": -74,
+     "accuracyM": 12,
+     "at": "2026-12-23T17:39:30Z"
+    }
+   },
+   {
+    "id": "01a2a47f-3c3d-75c6-932e-99d8466e2ef8",
+    "displayName": "Ben",
+    "isHost": false,
+    "isYou": false,
+    "sharing": true,
+    "position": {
+     "lat": 40.7259,
+     "lng": -73.9962,
+     "accuracyM": 12,
+     "at": "2026-12-23T17:39:30Z"
+    }
+   },
+   {
+    "id": "01a2a47f-3c46-72d4-9a61-d48eef401da9",
+    "displayName": "Cleo",
+    "isHost": false,
+    "isYou": false,
+    "sharing": false,
+    "position": null
+   }
+  ]
+ }
+}

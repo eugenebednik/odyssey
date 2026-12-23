@@ -1,6 +1,5 @@
 package com.eugenebednik.odyssey.map
 
-import android.graphics.Point
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -19,17 +18,18 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.eugenebednik.odyssey.core.Coordinate
 import com.eugenebednik.odyssey.core.GeoBounds
-import com.eugenebednik.odyssey.core.MapCameraCommand
 import com.eugenebednik.odyssey.core.MapCameraModel
 import com.eugenebednik.odyssey.core.MapPadding
+import com.eugenebednik.odyssey.core.MapPoint
+import com.eugenebednik.odyssey.core.MapScene
+import com.eugenebednik.odyssey.core.MapSize
+import com.eugenebednik.odyssey.core.PlacedPin
 import com.eugenebednik.odyssey.theme.Nocturne
-import com.google.android.gms.maps.CameraUpdate
+import com.eugenebednik.odyssey.theme.reducedMotion
 import com.google.android.gms.maps.CameraUpdateFactory
 import com.google.android.gms.maps.GoogleMapOptions
 import com.google.android.gms.maps.Projection
@@ -37,7 +37,6 @@ import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.Dash
 import com.google.android.gms.maps.model.Gap
 import com.google.android.gms.maps.model.LatLng
-import com.google.android.gms.maps.model.LatLngBounds
 import com.google.android.gms.maps.model.MapStyleOptions
 import com.google.maps.android.compose.CameraMoveStartedReason
 import com.google.maps.android.compose.Circle
@@ -53,42 +52,43 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.hypot
-import kotlin.math.max
+import kotlin.math.pow
 
 /**
  * Google Maps SDK for Android, styled to the Nocturne canvas. The map is always freely pannable
- * and zoomable (rotate and tilt off); everything drawn on it (radius circle, venue badges,
- * members, route) is a geographic overlay. The camera only moves programmatically through
- * [MapCameraModel] commands.
- *
- * @param onViewport user position and radius length on screen, for the radar and pin layered
- *   above the map.
+ * and zoomable (rotate and tilt off); everything drawn on it (the ring, pins, people, the way) is
+ * a geographic overlay. The camera only moves by itself when [MapCameraModel] says so.
  */
 @Composable
-fun GoogleMapView(
+internal fun GoogleMapView(
     scene: MapScene,
     camera: MapCameraModel,
-    onSelect: (String) -> Unit,
-    onViewport: (MapViewport?) -> Unit,
+    padding: MapPadding?,
+    names: Boolean,
+    onPin: (String) -> Unit,
+    onPerson: (String) -> Unit,
+    onProjection: (MapProjection?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    val layoutDirection = LocalLayoutDirection.current
-    val latestScene by rememberUpdatedState(scene)
-    val latestCamera by rememberUpdatedState(camera)
-    val latestOnSelect by rememberUpdatedState(onSelect)
-    val latestOnViewport by rememberUpdatedState(onViewport)
+    val still = reducedMotion()
+    val latestOnPin by rememberUpdatedState(onPin)
+    val latestOnPerson by rememberUpdatedState(onPerson)
+    val latestOnProjection by rememberUpdatedState(onProjection)
+    val free = padding ?: MapPadding()
 
     val cameraState = rememberCameraPositionState {
-        position = CameraPosition.fromLatLngZoom(LatLng(scene.user?.lat ?: 38.7118, scene.user?.lng ?: -9.13), 14f)
+        val start = GeoBounds.of(scene.fit)?.center ?: Coordinate(0.0, 0.0)
+        position = CameraPosition.fromLatLngZoom(start.toLatLng(), 13f)
     }
-    var mapSize by remember { mutableStateOf(IntSize.Zero) }
+    var pixels by remember { mutableStateOf(IntSize.Zero) }
+    val size = with(density) { MapSize(pixels.width.toDp().value.toDouble(), pixels.height.toDp().value.toDouble()) }
     var loaded by remember { mutableStateOf(false) }
-    var handledCommandId by remember { mutableIntStateOf(0) }
-    // Fitting needs a laid-out, loaded map.
-    val ready = loaded && mapSize.width > 1 && mapSize.height > 1
+    var handledMove by remember { mutableIntStateOf(0) }
+    // Fitting needs a laid-out, loaded map, and to know which part of it is free.
+    val ready = loaded && pixels.width > 1 && pixels.height > 1 && padding != null
 
     val properties = remember {
         MapProperties(
@@ -113,182 +113,139 @@ fun GoogleMapView(
         )
     }
 
-    /** The region in view inside the padding, from the projection itself. */
-    fun visible(projection: Projection?): GeoBounds? {
-        projection ?: return null
-        val inset = latestScene.padding.inPixels(density.density)
-        val leading = inset.leading.toInt()
-        val left = if (layoutDirection == LayoutDirection.Ltr) leading else 0
-        val right = mapSize.width - if (layoutDirection == LayoutDirection.Ltr) 0 else leading
-        val top = inset.top.toInt()
-        val bottom = max(top, mapSize.height - inset.bottom.toInt())
-        val corners = listOf(Point(left, top), Point(right, top), Point(left, bottom), Point(right, bottom))
-            .map { projection.fromScreenLocation(it) }
-        return GeoBounds.of(corners.map { Coordinate(it.latitude, it.longitude) })
-    }
-
-    suspend fun animate(update: CameraUpdate) {
+    // Each move once.
+    LaunchedEffect(camera.moveId, ready) {
+        val target = camera.target
+        if (!ready || target == null || camera.moveId == handledMove) return@LaunchedEffect
+        val first = handledMove == 0
+        handledMove = camera.moveId
+        // The new padding reaches the map first: the middle of the free part is what it centres on.
+        withFrameNanos { }
+        val view = fitting(target, size, free)
+        val update = CameraUpdateFactory.newLatLngZoom(view.center.toLatLng(), zoomFor(view.metersPerPoint, view.center.lat))
         try {
-            cameraState.animate(update)
+            if (first || still) cameraState.move(update) else cameraState.animate(update, Nocturne.Motion.SHEET_MILLIS)
         } catch (cancelled: CancellationException) {
-            // A finger, or the next command, took over the camera: that is not a failure.
+            // A finger, or the next move, took over the camera: that is not a failure.
             currentCoroutineContext().ensureActive()
         } catch (_: IllegalStateException) {
-            // The map lost its size in between (a rotation): the next command will frame it.
+            // The map lost its size in between (a rotation): the next move will frame it.
         }
     }
 
-    fun fit(bounds: GeoBounds, paddingDp: Int): CameraUpdate =
-        CameraUpdateFactory.newLatLngBounds(bounds.toLatLngBounds(), with(density) { paddingDp.dp.roundToPx() })
-
-    // Camera commands, once each. Padding lands first: fitting, the visible region and the
-    // Google logo all respect it.
-    LaunchedEffect(scene.commandId, ready) {
-        if (!ready) return@LaunchedEffect
-        val current = latestScene
-        val command = current.command ?: return@LaunchedEffect
-        if (current.commandId == handledCommandId) return@LaunchedEffect
-        handledCommandId = current.commandId
-        withFrameNanos { }
-        when (command) {
-            is MapCameraCommand.Frame -> animate(fit(GeoBounds.around(command.center, command.radiusMeters), 24))
-            is MapCameraCommand.Fit -> animate(fit(command.bounds, 36))
-            is MapCameraCommand.MoveTo -> animate(CameraUpdateFactory.newLatLng(command.coordinate.toLatLng()))
-            is MapCameraCommand.EnsureRadar -> {
-                // The live radius slider: zoom out only once the radar outgrows what is visible.
-                if (MapCameraModel.radarOutgrows(command.center, command.radiusMeters, visible(cameraState.projection))) {
-                    animate(fit(GeoBounds.around(command.center, command.radiusMeters), 24))
-                }
-            }
-            is MapCameraCommand.Reveal -> {
-                if (MapCameraModel.needsReveal(command.coordinate, visible(cameraState.projection))) {
-                    animate(fit(command.bounds, 48))
-                }
-            }
-        }
-    }
-
-    // A finger moved the map: never fight it, just offer the re-centre button.
+    // A finger moved the map: never fight it, just offer "Show all".
     LaunchedEffect(cameraState) {
         snapshotFlow { cameraState.isMoving && cameraState.cameraMoveStartedReason == CameraMoveStartedReason.GESTURE }
-            .collect { byGesture -> if (byGesture) latestCamera.userDidMoveMap() }
+            .collect { byGesture -> if (byGesture) camera.userDidMoveMap() }
     }
 
-    // Where the user and the radius edge are on screen, on every camera move. Restarted when the
-    // padding changes, which moves the picture without moving the camera.
-    LaunchedEffect(scene.user, scene.radiusMeters, scene.padding, ready) {
-        val user = scene.user
-        if (user == null || !ready) {
-            latestOnViewport(null)
-            return@LaunchedEffect
-        }
-        // Let the new padding reach the map before projecting through it.
+    // Where things are on screen. Restarted when the padding changes, which moves the picture without
+    // moving the camera. While the camera moves only the radar follows, each time; which pins have
+    // room for a name is worked out when it stands still.
+    var resting by remember { mutableStateOf<Projection?>(null) }
+    LaunchedEffect(padding, ready) {
+        if (!ready) return@LaunchedEffect
         withFrameNanos { }
         withFrameNanos { }
-        snapshotFlow { cameraState.position }.collect {
+        snapshotFlow { cameraState.position to cameraState.isMoving }.collect { (position, moving) ->
             val projection = cameraState.projection ?: return@collect
-            val point = projection.toScreenLocation(user.toLatLng())
-            // Mercator-correct at the user's latitude, so the radar's edge is the radius.
-            val eastward = user.lng + scene.radiusMeters / (111_320 * max(0.01, cos(user.lat * PI / 180)))
-            val edge = projection.toScreenLocation(LatLng(user.lat, eastward))
-            latestOnViewport(
-                MapViewport(
-                    userPoint = Offset(point.x.toFloat(), point.y.toFloat()),
-                    radiusPx = hypot((edge.x - point.x).toFloat(), (edge.y - point.y).toFloat()),
-                ),
-            )
+            val metersPerPixel = metersPerPixel(position, density.density)
+            latestOnProjection(MapProjection(metersPerPixel) { projection.toScreenLocation(it.toLatLng()).let { at -> Offset(at.x.toFloat(), at.y.toFloat()) } })
+            if (!moving) resting = projection
         }
     }
+    val now = resting
+    val placed = if (now == null) emptyMap() else placePins(scene, size, free, names) { at ->
+        now.toScreenLocation(at.toLatLng()).let { MapPoint((it.x / density.density).toDouble(), (it.y / density.density).toDouble()) }
+    }
 
-    val padding = scene.padding
     GoogleMap(
-        modifier = modifier.onSizeChanged { mapSize = it },
+        modifier = modifier.onSizeChanged { pixels = it },
         cameraPositionState = cameraState,
         googleMapOptionsFactory = { GoogleMapOptions().backgroundColor(Nocturne.canvas.toArgb()) },
         properties = properties,
         uiSettings = uiSettings,
         onMapLoaded = { loaded = true },
-        contentPadding = PaddingValues(start = padding.leading.dp, top = padding.top.dp, bottom = padding.bottom.dp),
+        contentPadding = PaddingValues(start = free.leading.dp, top = free.top.dp, end = free.trailing.dp, bottom = free.bottom.dp),
         mapColorScheme = ComposeMapColorScheme.DARK,
     ) {
-        // The radius circle is geographic. The "you are here" pin itself is drawn by MapCanvas
-        // (projected through the viewport) so that it always sits above the radar layers.
-        scene.user?.let { user ->
+        scene.ring?.let { ring ->
             Circle(
-                center = user.toLatLng(),
-                radius = scene.radiusMeters,
-                strokeColor = Nocturne.accent(0.45f),
-                fillColor = Nocturne.accent(0.05f),
-                strokeWidth = with(density) { 1.dp.toPx() },
-                clickable = false,
+                center = ring.center.toLatLng(), radius = ring.meters, strokeColor = Nocturne.accent(0.6f), fillColor = Nocturne.accent(0.05f),
+                strokeWidth = with(density) { 1.dp.toPx() }, clickable = false,
             )
         }
 
-        // The accent route: a dashed line from the user to the selected venue, or, while a day
-        // plan is shown, the planned loop as a solid line (decoded road geometry when the API
-        // sent it). The marching dashes are placeholder-only: a map polyline cannot animate.
-        val route = scene.routeCoordinates
-        if (route.size >= 2) {
+        // The way: solid for the roads of a day, dashed for a straight line that is only a sketch.
+        val path = scene.path.orEmpty()
+        if (path.size >= 2) {
             val dash = with(density) { 6.dp.toPx() }
             Polyline(
-                points = route.map { it.toLatLng() },
-                color = Nocturne.accent,
-                width = with(density) { (if (scene.planRoute.isEmpty()) 2.dp else 3.5.dp).toPx() },
-                pattern = if (scene.planRoute.isEmpty()) listOf(Dash(dash), Gap(dash)) else null,
-                geodesic = false,
-                zIndex = 1f,
+                points = path.map { it.toLatLng() }, color = Nocturne.accent, width = with(density) { (if (scene.sketch) 2.dp else 3.5.dp).toPx() },
+                pattern = if (scene.sketch) listOf(Dash(dash), Gap(dash)) else null, geodesic = false, zIndex = 1f,
             )
         }
 
         for (pin in scene.pins) {
+            val place = placed[pin.id] ?: PlacedPin(dot = false)
             key(pin.id) {
                 MarkerComposable(
-                    pin,
-                    state = rememberUpdatedMarkerState(position = pin.coordinate.toLatLng()),
-                    contentDescription = "${pin.name}, pin ${pin.indexText}",
-                    anchor = Offset(0.5f, (PIN_PADDING + PIN_HEIGHT) / (PIN_PADDING * 2 + PIN_HEIGHT)),
-                    zIndex = if (pin.isSelected) 4f else 2f,
+                    pin, place,
+                    state = rememberUpdatedMarkerState(position = pin.at.toLatLng()),
+                    contentDescription = "${pin.name}, ${pin.status}",
+                    anchor = if (place.dot) Offset(0.5f, 0.5f) else Offset(0.5f, (AROUND + PIN_HEIGHT) / (AROUND * 2f + PIN_HEIGHT)),
+                    zIndex = 6f - pin.rank.ordinal,
                     // Handled: no info window, no automatic camera jump.
                     onClick = {
-                        latestOnSelect(pin.id)
+                        latestOnPin(pin.id)
                         true
                     },
                 ) {
-                    // Room around the 30 × 40 badge so its glow is not clipped by the bitmap.
-                    PinBadge(pin, Modifier.padding(PIN_PADDING.dp))
+                    // Room around it, so that neither its glow nor a name that stands to one side is
+                    // cut off by the edge of the picture.
+                    PinBadge(pin, place, Modifier.padding(horizontal = (AROUND + abs(place.nameShift ?: 0.0)).dp, vertical = AROUND.dp))
                 }
             }
         }
 
         // The others in a group trip. Keyed by their own ids, so a member leaving removes only
-        // their pin, and a member id can never collide with a venue id.
-        for (member in scene.members) {
-            key("member-${member.id}") {
+        // their pin, and a member id can never collide with that of a place.
+        for (person in scene.people) {
+            key("person ${person.id}") {
                 MarkerComposable(
-                    member,
-                    state = rememberUpdatedMarkerState(position = member.coordinate.toLatLng()),
-                    contentDescription = if (member.isHost) "${member.name}, host" else member.name,
-                    // TripMemberPin centres its dot, and the padding is even all round.
+                    person,
+                    state = rememberUpdatedMarkerState(position = person.at.toLatLng()),
+                    contentDescription = person.name,
                     anchor = Offset(0.5f, 0.5f),
-                    // Below the venue pins and the user: useful, not the point of the screen.
-                    zIndex = 1f,
+                    zIndex = 7f,
+                    onClick = {
+                        latestOnPerson(person.id)
+                        true
+                    },
+                ) { PersonPin(person, Modifier.padding(AROUND.dp)) }
+            }
+        }
+        for (mark in scene.marks) {
+            key("mark ${mark.label}") {
+                MarkerComposable(
+                    mark.label,
+                    state = rememberUpdatedMarkerState(position = mark.at.toLatLng()),
+                    contentDescription = mark.label,
+                    anchor = Offset(0.5f, 0.5f),
+                    zIndex = 8f,
                     onClick = { true },
-                ) {
-                    TripMemberPin(member.name, Modifier.padding(PIN_PADDING.dp), isHost = member.isHost)
-                }
+                ) { MarkPin(mark, Modifier.padding(AROUND.dp)) }
             }
         }
     }
 }
 
-private const val PIN_PADDING = 12f
-private const val PIN_HEIGHT = 40f
+private const val AROUND = 12
 
 private fun Coordinate.toLatLng() = LatLng(lat, lng)
 
-private fun GeoBounds.toLatLngBounds() = LatLngBounds(LatLng(south, west), LatLng(north, east))
-
-private fun MapPadding.inPixels(density: Float) = MapPadding(top * density, bottom * density, leading * density)
+private fun metersPerPixel(position: CameraPosition, density: Float): Double =
+    2 * PI * 6_378_137 / 256 * cos(position.target.latitude * PI / 180) / 2.0.pow(position.zoom.toDouble()) / density
 
 /**
  * Dark style close to the canvas: #12141f land, slightly lighter roads, muted labels,
@@ -299,7 +256,7 @@ object NocturneMapStyle {
     [
       {"elementType":"geometry","stylers":[{"color":"#12141f"}]},
       {"elementType":"labels.icon","stylers":[{"visibility":"off"}]},
-      {"elementType":"labels.text.fill","stylers":[{"color":"#75798c"}]},
+      {"elementType":"labels.text.fill","stylers":[{"color":"#9397ab"}]},
       {"elementType":"labels.text.stroke","stylers":[{"color":"#0f1019"}]},
       {"featureType":"administrative","elementType":"geometry","stylers":[{"color":"#292b31"}]},
       {"featureType":"administrative.locality","elementType":"labels.text.fill","stylers":[{"color":"#b2b6ca"}]},
@@ -307,7 +264,7 @@ object NocturneMapStyle {
       {"featureType":"poi.park","elementType":"geometry","stylers":[{"visibility":"on"},{"color":"#141a24"}]},
       {"featureType":"road","elementType":"geometry","stylers":[{"color":"#1d2030"}]},
       {"featureType":"road","elementType":"geometry.stroke","stylers":[{"color":"#161826"}]},
-      {"featureType":"road","elementType":"labels.text.fill","stylers":[{"color":"#595d6c"}]},
+      {"featureType":"road","elementType":"labels.text.fill","stylers":[{"color":"#7d8196"}]},
       {"featureType":"road.highway","elementType":"geometry","stylers":[{"color":"#262a44"}]},
       {"featureType":"road.arterial","elementType":"geometry","stylers":[{"color":"#20233a"}]},
       {"featureType":"transit","stylers":[{"visibility":"off"}]},

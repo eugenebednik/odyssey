@@ -1,317 +1,473 @@
 package com.eugenebednik.odyssey.core
 
+import java.io.IOException
+import java.time.Instant
 import java.time.ZoneId
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.Locale
+import kotlin.random.Random
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 
-// The Kotlin twin of ios/OdysseyKit/Tests/OdysseyKitTests/Fixtures.swift. Keep the two in step:
-// the same cases on both sides is what stops the apps drifting apart.
+// Shapes and values as the API sends them: taken from its answers with mock providers, on Wednesday,
+// 23 December 2026. The same as web/tests/fixtures.ts and OdysseyKit's Fixtures.swift: the same
+// cases on all three is what stops them drifting apart.
 
-object Fixtures {
-    fun hours(
-        windows: List<Pair<String, String>>,
-        status: HoursStatus = HoursStatus.Open,
-        alwaysOpen: Boolean = false,
-    ) = Hours(status, "", alwaysOpen, windows.map { HoursWindow(it.first, it.second) })
+internal const val DATE = "2026-12-23"
+/** 12:40 in New York, 17:40 in Lisbon. */
+internal val NOW: Instant = Instant.parse("2026-12-23T17:40:00Z")
+internal const val NEW_YORK = "America/New_York"
+internal const val LISBON_ZONE = "Europe/Lisbon"
+/** The space before AM and PM, where no line breaks. */
+internal const val S = "\u00a0"
 
-    fun venue(
-        id: String,
-        name: String = "City Museum of Art",
-        distance: Double = 450.0,
-        walk: Int = 6,
-        hours: Hours = hours(listOf("10:00" to "18:00")),
-        knownFor: String? = "Impressionist collection and rooftop view",
-        tryThis: List<TryThis> = listOf(TryThis("Water Lilies room", TryThis.Source.Reviews)),
-    ) = Venue(
-        id = id, name = name, kind = "Art museum", blurb = "Free entry after 16:00 today.",
-        knownFor = knownFor, tryThis = tryThis,
-        location = Coordinate(38.7139, -9.1334), address = "R. Example 1, Lisboa",
-        distanceMeters = distance, walkMinutes = walk, rating = 4.6, ratingCount = 1832, priceLevel = 2,
-        hours = hours, googleMapsUrl = "https://maps.google.com/?cid=1", websiteUrl = null,
-    )
+/** The API writes "neighbourhood · city". */
+internal val SOHO = LocationResult(lat = 40.7233, lng = -74.0, label = "SoHo · New York", city = "New York")
+internal val LISBON = LocationResult(lat = 38.7118, lng = -9.13, label = "Alfama · Lisbon", city = "Lisbon")
+internal val MIDTOWN = LocationResult(lat = 40.758, lng = -73.985, label = "Midtown · New York", city = "New York")
+internal val SPRINGFIELDS = listOf(
+    LocationResult("Springfield", "Springfield", "Illinois, United States", 39.7817, -89.6501),
+    LocationResult("Springfield", "Springfield", "Missouri, United States", 37.209, -93.2923),
+    LocationResult("Springfield", "Springfield", "Massachusetts, United States", 42.1015, -72.5898),
+)
 
-    fun response(venues: List<Venue> = listOf(venue("a"), venue("b", name = "Museum of Design"))) = VenueSearchResponse(
-        intent = SearchIntent("museums", "Museums · today"),
-        summary = "Two museums nearby.",
-        venues = venues,
-        meta = SearchMeta(2000.0, 38, SearchProviders("mock", "mock")),
-    )
+/** A position of the phone in SoHo, without a name as every such position is. */
+internal val HERE = SOHO.coordinate
 
-    val lisbon = LocationResult(label = "Alfama · Lisbon", lat = 38.7118, lng = -9.13)
-    val afternoon = WallClock(2026, 9, 20, 14, 20)
+internal fun window(open: String, close: String) = HoursWindow(open, close)
 
-    /** Where the tests' phone lives, unless a test says otherwise: the place [lisbon] is in. */
-    val lisbonZone: ZoneId = ZoneId.of("Europe/Lisbon")
+/** The same windows every day, unless `week` or `usual` say otherwise. */
+internal fun makeHours(
+    windows: List<HoursWindow> = listOf(window("10:00", "18:00")),
+    status: HoursStatus = if (windows.isEmpty()) HoursStatus.Closed else HoursStatus.Open,
+    statusText: String = if (windows.isEmpty()) "Closed today" else "Open until ${windows[0].close}",
+) = Hours(
+    status, statusText, alwaysOpen = false, today = windows,
+    week = (0..6).map { DatedWindows(CalendarDay.adding(it, DATE), windows) },
+    usual = (1..7).map { WeekdayWindows(it, windows) },
+)
 
-    /** The venue-search example from docs/api-contract.md, verbatim. */
-    val contractSearchJson = """
-    {
-      "intent": { "key": "museums", "label": "Museums · today" },
-      "summary": "Four museums within a 20-minute walk. The Museum of Design stays open late tonight.",
-      "venues": [
-        {
-          "id": "ChIJ…",
-          "name": "City Museum of Art",
-          "kind": "Art museum",
-          "blurb": "Free entry after 16:00 today. Allow 90 minutes.",
-          "knownFor": "Impressionist collection and rooftop view",
-          "tryThis": [ { "name": "Water Lilies room", "source": "reviews" } ],
-          "location": { "lat": 38.7139, "lng": -9.1334 },
-          "address": "R. Example 1, Lisboa",
-          "distanceMeters": 450,
-          "walkMinutes": 6,
-          "rating": 4.6,
-          "ratingCount": 1832,
-          "priceLevel": 2,
-          "hours": {
-            "status": "open",
-            "statusText": "Open until 18:00",
-            "alwaysOpen": false,
-            "today": [ { "open": "10:00", "close": "18:00" } ]
-          },
-          "googleMapsUrl": "https://maps.google.com/?cid=…",
-          "websiteUrl": null
-        }
-      ],
-      "meta": { "radiusMeters": 2000, "candidatesChecked": 38, "providers": { "llm": "gemini", "places": "google" } }
-    }
-    """.trimIndent()
+/** What the API says about a place without opening hours, such as a park. */
+internal val UNKNOWN_HOURS = Hours(HoursStatus.Unknown, "Hours unknown", alwaysOpen = false, today = emptyList())
 
-    /** A plausible answer: the requested stops in reverse order, 90 minutes each. */
-    fun plan(request: PlanRequest, polyline: String? = null): DayPlan {
-        val stops = request.stops.reversed().mapIndexed { index, stop ->
-            PlanStop(
-                id = stop.id, order = index + 1, name = stop.name, kind = stop.kind,
-                location = Coordinate(stop.lat, stop.lng),
-                // The API echoes back what it was given.
-                address = stop.address, knownFor = stop.knownFor, tryThis = stop.tryThis ?: emptyList(),
-                travelMinutes = 12, distanceMeters = 950.0,
-                arrive = "10:12", depart = "11:42", dwellMinutes = 90, note = "Start here while it is quiet.",
-                warning = if (index == 1) "Likely closed when you get there." else null,
-            )
-        }
-        return DayPlan(
-            headline = "Museums first while they are quiet.", mode = request.mode, date = request.localTime.take(10),
-            startTime = request.localTime.takeLast(5), endTime = "19:55", totalMinutes = 335, travelMinutes = 65,
-            visitMinutes = 270, distanceMeters = 5200.0, stops = stops,
-            returnLeg = PlanReturnLeg(14, 1100.0, "19:55"),
-            encodedPolyline = polyline, meta = PlanMeta(PlanMeta.Providers("mock", "estimate", "optimizer")),
+/** Other windows on some dates: a holiday, say. */
+internal fun Hours.onDates(vararg dates: Pair<String, List<HoursWindow>>) =
+    copy(week = week!!.map { day -> day.copy(windows = dates.toMap()[day.date] ?: day.windows) })
+
+/** Other windows on some weekdays of an ordinary week (1 = Monday). */
+internal fun Hours.onWeekdays(vararg days: Pair<Int, List<HoursWindow>>) = copy(
+    week = week!!.map { day -> day.copy(windows = days.toMap()[CalendarDay.weekday(day.date)] ?: day.windows) },
+    usual = usual!!.map { day -> day.copy(windows = days.toMap()[day.weekday] ?: day.windows) },
+)
+
+internal fun makeContext(timeZone: String? = NEW_YORK) = ContextResponse(
+    weather = Weather(8.0, 46.4, "Clear"), daylight = Daylight("07:17", "16:32", 232), timeZone = timeZone,
+)
+
+internal val ART = Venue(
+    id = "mock-city-museum-of-art", name = "City Museum of Art", kind = "Art museum",
+    blurb = "Impressionists on the top floor, and a quiet courtyard.", knownFor = "Impressionist collection and rooftop view",
+    tryThis = listOf(TryThis("Water Lilies room", TryThis.Source.Reviews)), location = Coordinate(40.727838, -73.995807), address = "Mock Street 19",
+    distanceMeters = 616.0, walkMinutes = 8, rating = 4.8, ratingCount = 5210, priceLevel = 2, hours = makeHours(),
+    googleMapsUrl = "https://maps.google.com/?cid=19", websiteUrl = "https://example.com/art",
+)
+internal val DESIGN = ART.copy(
+    id = "mock-museum-of-design", name = "Museum of Design", kind = "Design & architecture", location = Coordinate(40.72483, -74.011453),
+    distanceMeters = 980.0, walkMinutes = 12, address = "Mock Street 17", hours = makeHours(listOf(window("11:00", "20:00"))), knownFor = null, tryThis = emptyList(),
+)
+internal val MARITIME = ART.copy(
+    id = "mock-maritime-museum", name = "Maritime Museum", kind = "History", location = Coordinate(40.716374, -73.984176),
+    distanceMeters = 1540.0, walkMinutes = 19, address = "Mock Street 16", hours = makeHours(listOf(window("10:00", "17:00"))),
+)
+internal val MARKET = ART.copy(
+    id = "mock-market-hall", name = "Market Hall", kind = "Food hall", location = Coordinate(40.726276, -73.999308),
+    distanceMeters = 336.0, walkMinutes = 4, address = "Mock Street 12", hours = makeHours(listOf(window("08:00", "20:00"))),
+)
+internal val KITCHEN = ART.copy(
+    id = "mock-nordic-kitchen", name = "Nordic Kitchen", kind = "Restaurant", location = Coordinate(40.715206, -73.987275),
+    distanceMeters = 1400.0, walkMinutes = 18, address = "Mock Street 14", hours = makeHours(listOf(window("17:00", "24:00")), HoursStatus.Closed, "Opens 17:00"),
+)
+internal val PARK = ART.copy(
+    id = "mock-riverside-park", name = "Riverside Park", kind = "Park", location = Coordinate(40.7205, -73.991),
+    distanceMeters = 820.0, walkMinutes = 10, address = null, rating = null, ratingCount = null, priceLevel = null, hours = UNKNOWN_HOURS, websiteUrl = null,
+)
+
+internal val MUSEUMS = listOf(MARITIME, ART, DESIGN)
+internal val LUNCH = listOf(MARKET, KITCHEN)
+
+internal fun makeResponse(venues: List<Venue> = MUSEUMS) = VenueSearchResponse(
+    intent = SearchIntent("museums", "Museums · today"), summary = "${venues.size} places for museums nearby.", venues = venues,
+    meta = SearchMeta(1850.0, 38, SearchProviders("heuristic", "mock")),
+)
+
+/** Minutes the server allows without being told how long. */
+private const val DEFAULT_STAY = 60
+private const val LEG_MINUTES = 10
+private const val LEG_METERS = 800.0
+
+private fun hhmm(minutes: Int) = "%02d:%02d".format(minutes / 60 % 24, minutes % 60)
+
+/**
+ * Answers a plan request the way the server does, with ten minutes between any two places: it leaves
+ * later when the first place is not open yet, waits at the door, and cuts a stay at closing time.
+ */
+internal fun answerPlan(request: PlanRequest): DayPlan {
+    fun windowOf(hours: PlanStopHours) = hours.today.firstOrNull()?.let { HoursLogic.minutes(it.open)!! to HoursLogic.minutes(it.close)!! }
+    val start = maxOf(HoursLogic.minutes(request.localTime.drop(11))!!, (windowOf(request.stops[0].hours)?.first ?: 0) - LEG_MINUTES)
+    var at = start
+    val stops = request.stops.mapIndexed { i, stop ->
+        val window = windowOf(stop.hours)
+        val reached = at + LEG_MINUTES
+        val arrive = maxOf(reached, window?.first ?: 0)
+        val intended = stop.dwellMinutes ?: DEFAULT_STAY
+        val late = window != null && arrive >= window.second
+        val dwell = if (window != null && !late) minOf(intended, window.second - arrive) else intended
+        at = arrive + dwell
+        PlanStop(
+            id = stop.id, order = i + 1, name = stop.name, kind = stop.kind, location = Coordinate(stop.lat, stop.lng), address = stop.address,
+            knownFor = stop.knownFor, tryThis = stop.tryThis, travelMinutes = LEG_MINUTES, distanceMeters = LEG_METERS, arrive = hhmm(arrive), depart = hhmm(at),
+            waitMinutes = arrive - reached, dwellMinutes = dwell, intendedMinutes = intended, note = if (request.keepOrder == true) "" else "About ${stop.name}.",
+            warning = if (late) "Likely closed when you get there." else null,
         )
     }
-
-    fun manyVenues(count: Int) = (1..count).map { venue("v$it", name = "Venue $it") }
+    val end = at + LEG_MINUTES
+    val own = request.keepOrder == true
+    return DayPlan(
+        headline = if (own) null else "A loop through your picks, ordered to keep the road time short.", mode = request.mode, date = request.localTime.take(10),
+        startTime = hhmm(start), endTime = hhmm(end), endsNextDay = end >= 1440, totalMinutes = end - start, travelMinutes = LEG_MINUTES * (stops.size + 1),
+        visitMinutes = stops.sumOf { it.dwellMinutes }, waitMinutes = stops.sumOf { it.waitMinutes }, distanceMeters = LEG_METERS * (stops.size + 1), stops = stops,
+        returnLeg = PlanReturnLeg(LEG_MINUTES, LEG_METERS, hhmm(end)),
+        meta = PlanMeta(PlanMeta.Providers(if (own) null else "heuristic", "estimate", if (own) "person" else "optimizer")),
+    )
 }
+
+internal val ANA = Account("account-ana", "Ana", "ana@example.com", "apple")
+
+internal val ANA_MEMBER = TripMember("member-ana", "Ana", isHost = true, isYou = true, sharing = false)
+internal val BEN_MEMBER = TripMember("member-ben", "Ben", isHost = false, isYou = false, sharing = false)
+
+internal fun makeTrip() = Trip(
+    code = "K7M2PQ4T", name = "SoHo, Dec 23", shareUrl = "https://odyssey.example/t/K7M2PQ4T", expiresAt = "2027-01-22T17:40:00Z",
+    youAreHost = true, sharedPlan = null, members = listOf(ANA_MEMBER),
+)
+
+internal fun offline() = ApiError(ApiError.OFFLINE, message = "Network request failed.")
+internal fun broken() = ApiError("upstream_failed", 502, "Venue search is unavailable.")
+
+internal fun atTime(local: String) = When.At(WallClock.parse(local)!!)
 
 // region Fakes
 
 /** Scripted HTTP transport: pops one canned response per request and records what was sent. */
-class FakeTransport : HttpTransport {
+internal class FakeTransport : HttpTransport {
     class Reply(val status: Int, val body: String, val headers: Map<String, String> = emptyMap())
 
     private val queue = ArrayDeque<Result<Reply>>()
-    private val recorded = mutableListOf<HttpRequest>()
-
-    val requests: List<HttpRequest> get() = synchronized(this) { recorded.toList() }
+    val requests = mutableListOf<HttpRequest>()
     val paths: List<String> get() = requests.map { it.path }
 
-    fun enqueue(status: Int, body: String, headers: Map<String, String> = emptyMap()) = synchronized(this) {
-        queue.addLast(Result.success(Reply(status, body, headers)))
-    }
+    fun enqueue(status: Int, body: String, headers: Map<String, String> = emptyMap()) = queue.addLast(Result.success(Reply(status, body, headers)))
 
-    fun enqueue(error: Throwable) = synchronized(this) {
-        queue.addLast(Result.failure(error))
-    }
+    fun enqueue(error: Throwable) = queue.addLast(Result.failure(error))
 
     fun enqueueSession(token: String = "tok-1", expiresAt: String = "2099-01-01T00:00:00Z") =
         enqueue(201, """{"token":"$token","tokenType":"Bearer","expiresAt":"$expiresAt"}""")
 
     override suspend fun send(request: HttpRequest): HttpResponse {
-        val next = synchronized(this) {
-            recorded += request
-            queue.removeFirstOrNull()
-        } ?: throw java.io.IOException("No scripted response")
-        val reply = next.getOrThrow()
+        requests += request
+        val reply = (queue.removeFirstOrNull() ?: throw IOException("No scripted response")).getOrThrow()
         return HttpResponse(reply.status, reply.body.encodeToByteArray(), reply.headers)
     }
 }
 
-/** Lets a test hold a suspending call open and release it later. */
-class Gate {
-    private val opened = CompletableDeferred<Unit>()
-    private val waiting = AtomicInteger()
+/** One kind of question: what was asked, and how it is answered. Never at once, as no server does. */
+internal class Question<Q, A>(var answer: suspend (Q) -> A) {
+    val asked = mutableListOf<Q>()
+    private val next = ArrayDeque<suspend (Q) -> A>()
 
-    suspend fun await() {
-        if (opened.isCompleted) return
-        waiting.incrementAndGet()
-        try {
-            opened.await()
-        } finally {
-            waiting.decrementAndGet()
+    /** Another answer, to the next question only. */
+    fun once(answer: suspend (Q) -> A) = next.addLast(answer)
+
+    fun failsOnce(error: Exception) = once { throw error }
+
+    fun neverOnce() = once { awaitCancellation() }
+
+    /**
+     * An answer that comes when the test says so. It comes even to somebody who has stopped waiting:
+     * that is what a late answer is.
+     */
+    fun later(): CompletableDeferred<A> = CompletableDeferred<A>().also { gate -> once { withContext(NonCancellable) { gate.await() } } }
+
+    suspend operator fun invoke(question: Q): A {
+        asked += question
+        val how = next.removeFirstOrNull() ?: answer
+        yield()
+        return how(question)
+    }
+}
+
+internal class FakeApi : OdysseyApi {
+    val lists = mutableMapOf("museums" to MUSEUMS, "lunch" to LUNCH, "parks" to listOf(PARK, ART), "nothing" to emptyList())
+    private val places = mapOf("soho" to listOf(SOHO), "lisbon" to listOf(LISBON), "springfield" to SPRINGFIELDS)
+
+    val searchLocations = Question<String, List<LocationResult>> {
+        places[it.lowercase()] ?: throw ApiError("location_not_found", 404, "No place matches that description.")
+    }
+    val reverse = Question<Coordinate, LocationResult> { SOHO.copy(lat = it.lat, lng = it.lng) }
+    val context = Question<Pair<Coordinate, String>, ContextResponse> { (at, _) -> makeContext(if (at.lng > -20) LISBON_ZONE else NEW_YORK) }
+    val search = Question<VenueSearchRequest, VenueSearchResponse> { makeResponse(lists[it.query.lowercase()] ?: MUSEUMS) }
+    val travel = Question<TravelTimesRequest, TravelTimesResponse> { request ->
+        TravelTimesResponse(request.mode, "estimate", request.destinations.mapIndexed { i, to -> TravelTime(to.id, 5 + i, 1000.0 + i, estimated = false) })
+    }
+    val plan = Question<PlanRequest, DayPlan> { answerPlan(it) }
+    val pdf = Question<PlanPdfRequest, ByteArray> { "%PDF".encodeToByteArray() }
+    val link = Question<Pair<String, TripPlan>, CreatedPlanLink> {
+        CreatedPlanLink("K7M2PQ4TXH", "https://odyssey.example/p/K7M2PQ4TXH", "2027-01-22T17:40:00Z")
+    }
+    val openLink = Question<String, PlanLink> { throw ApiError("shared_plan_not_found", 404, "This link does not work any more.") }
+
+    override suspend fun searchLocations(query: String) = searchLocations.invoke(query)
+    override suspend fun reverseGeocode(coordinate: Coordinate) = reverse(coordinate)
+    override suspend fun context(location: Coordinate, localTime: String) = context.invoke(location to localTime)
+    override suspend fun searchVenues(request: VenueSearchRequest) = search(request)
+    override suspend fun travelTimes(request: TravelTimesRequest) = travel(request)
+    override suspend fun plan(request: PlanRequest) = plan.invoke(request)
+    override suspend fun planPdf(request: PlanPdfRequest) = pdf(request)
+    override suspend fun createPlanLink(title: String, plan: TripPlan) = link(title to plan)
+    override suspend fun planLink(id: String) = openLink(id)
+    override suspend fun warmUp() = Unit
+}
+
+/** Accounts and trips. What one call changes, the next one sees, as on the real server. What was asked is kept as a list of what was sent. */
+internal class FakeTripApi(
+    /** The trip as the server has it. */
+    var server: Trip = makeTrip(),
+    override var isSignedIn: Boolean = false,
+    var mine: List<Trip> = emptyList(),
+    private val now: () -> Instant = { NOW },
+) : TripApi {
+    override var signInProviders = listOf("apple", "google")
+
+    val loadProviders = Question<Unit, List<String>> { signInProviders }
+    val signIn = Question<List<Any?>, Account> {
+        isSignedIn = true
+        ANA
+    }
+    val me = Question<Unit, Account> { ANA }
+    val deleteAccount = Question<Unit, Unit> {}
+    val createTrip = Question<String, TripResponse> { TripResponse(server, "pass-host") }
+    val myTrips = Question<Unit, List<Trip>> { mine }
+    val joinTrip = Question<List<Any?>, TripResponse> { TripResponse(server, "pass-guest") }
+    val tripIsOpen = Question<String, Boolean> { true }
+    val trip = Question<List<Any?>, Trip> { server }
+    val putPosition = Question<List<Any?>, Trip> { (_, _, at, accuracy) ->
+        place(at as Coordinate, accuracy as Int?)
+        server
+    }
+    val stopSharing = Question<List<Any?>, Trip> {
+        place(null)
+        server
+    }
+    val leaveTrip = Question<List<Any?>, Unit> {}
+    val endTrip = Question<List<Any?>, Unit> {}
+    val sharePlan = Question<List<Any?>, Trip> { (_, _, title, plan) ->
+        server = server.copy(sharedPlan = SharedPlan(title as String, "Ana", now().toString(), plan as TripPlan))
+        server
+    }
+    val unsharePlan = Question<List<Any?>, Trip> {
+        server = server.copy(sharedPlan = null)
+        server
+    }
+    val memberRoute = Question<List<Any?>, MemberRoute> { asked -> routeTo(asked[5] as Int) }
+
+    private val questions =
+        listOf(loadProviders, signIn, me, deleteAccount, createTrip, myTrips, joinTrip, tripIsOpen, trip, putPosition, stopSharing, leaveTrip, endTrip, sharePlan, unsharePlan, memberRoute)
+    val isUntouched: Boolean get() = questions.all { it.asked.isEmpty() }
+
+    fun routeTo(index: Int): MemberRoute {
+        val stop = server.sharedPlan!!.plan.stops[index]
+        return MemberRoute(MemberRoute.Stop(index, stop.name, stop.lat, stop.lng, stop.arrive, stop.depart), 14, 1120.0, estimated = true)
+    }
+
+    private fun changeYou(change: (TripMember) -> TripMember) {
+        server = server.copy(members = server.members.map { if (it.isYou) change(it) else it })
+    }
+
+    fun place(at: Coordinate?, accuracy: Int? = null) =
+        changeYou { it.copy(sharing = at != null, position = at?.let { TripPosition(at.lat, at.lng, accuracy, now().toString()) }) }
+
+    /** Five minutes without a word from this phone: the pin is no longer shown, `sharing` stays. */
+    fun goQuiet() = changeYou { it.copy(position = null) }
+
+    val yours: TripPosition? get() = server.you!!.position
+
+    override suspend fun loadSignInProviders() = loadProviders(Unit)
+    override suspend fun signIn(provider: String, idToken: String, name: String?) = signIn.invoke(listOf(provider, idToken, name))
+    override fun signOut() {
+        isSignedIn = false
+    }
+
+    override suspend fun me() = me.invoke(Unit)
+    override suspend fun deleteAccount() = deleteAccount.invoke(Unit)
+    override suspend fun createTrip(name: String) = createTrip.invoke(name)
+    override suspend fun myTrips() = myTrips.invoke(Unit)
+    override suspend fun joinTrip(code: String, displayName: String) = joinTrip.invoke(listOf(code, displayName))
+    override suspend fun tripIsOpen(code: String) = tripIsOpen.invoke(code)
+    override suspend fun trip(code: String, pass: String) = trip.invoke(listOf(code, pass))
+    override suspend fun putPosition(code: String, pass: String, lat: Double, lng: Double, accuracyM: Int?) =
+        putPosition.invoke(listOf(code, pass, Coordinate(lat, lng), accuracyM))
+
+    override suspend fun stopSharing(code: String, pass: String) = stopSharing.invoke(listOf(code, pass))
+    override suspend fun leaveTrip(code: String, pass: String) = leaveTrip.invoke(listOf(code, pass))
+    override suspend fun endTrip(code: String, pass: String) = endTrip.invoke(listOf(code, pass))
+    override suspend fun sharePlan(code: String, pass: String, title: String, plan: TripPlan) = sharePlan.invoke(listOf(code, pass, title, plan))
+    override suspend fun unsharePlan(code: String, pass: String) = unsharePlan.invoke(listOf(code, pass))
+    override suspend fun memberRoute(code: String, pass: String, origin: Coordinate, mode: TravelMode, localTime: String, stopIndex: Int?) =
+        memberRoute.invoke(listOf(code, pass, origin, mode, localTime, stopIndex))
+}
+
+/** One server for all of it, as the real client is. */
+internal class FakeServer(val planning: FakeApi = FakeApi(), val trips: FakeTripApi = FakeTripApi()) : OdysseyApi by planning, TripApi by trips
+
+/** The phone's location: single fixes, and as many watches as somebody asks for. */
+internal class FakeLocation : LocationProviding, LocationWatching {
+    class Watch(val onFix: (Coordinate, Int?) -> Unit, val onError: (Throwable) -> Unit)
+
+    val fix = Question<Unit, Coordinate> { HERE }
+    val watches = mutableListOf<Watch>()
+
+    /** Said before the call that asked has even returned: a phone without a location, say. */
+    var refusal: Throwable? = null
+    var watchesAsked = 0
+        private set
+
+    override suspend fun currentLocation() = fix(Unit)
+
+    override fun watch(onFix: (Coordinate, Int?) -> Unit, onError: (Throwable) -> Unit): LocationWatch {
+        watchesAsked += 1
+        refusal?.let {
+            onError(it)
+            return LocationWatch {}
         }
+        val watch = Watch(onFix, onError).also { watches += it }
+        return LocationWatch { watches -= watch }
     }
 
-    fun open() {
-        opened.complete(Unit)
-    }
+    fun moveTo(at: Coordinate, accuracy: Int? = 12) = watches.toList().forEach { it.onFix(at, accuracy) }
 
-    val waitingCount: Int get() = waiting.get()
+    fun lose(error: Throwable) = watches.toList().forEach { it.onError(error) }
 }
 
-class FakeApi : OdysseyApi {
-    private val _searchRequests = mutableListOf<VenueSearchRequest>()
-    private val _locationQueries = mutableListOf<String>()
-    private val _contextCalls = mutableListOf<String>()
-    private val _travelRequests = mutableListOf<TravelTimesRequest>()
-    private val _planRequests = mutableListOf<PlanRequest>()
-    private val _legalETags = mutableListOf<String?>()
-    private val _planLinkRequests = mutableListOf<Pair<String, PlanLinkPlan>>()
-
-    var locationResults: Result<List<LocationResult>> = Result.success(listOf(Fixtures.lisbon))
-    var reverseResult: Result<LocationResult> = Result.success(Fixtures.lisbon)
-
-    /** When set, [reverseGeocode] suspends until the test opens it: the name comes late. */
-    var reverseGate: Gate? = null
-    var contextResult: Result<ContextResponse> = Result.success(
-        ContextResponse(
-            weather = Weather(22.0, 71.6, "Clear"),
-            daylight = Daylight("07:21", "19:48", 328),
-            timeZone = "Europe/Lisbon",
-        ),
-    )
-
-    /** When set, [context] suspends until the test opens it: weather and time zone come late. */
-    var contextGate: Gate? = null
-    var searchResult: Result<VenueSearchResponse> = Result.success(Fixtures.response())
-
-    /** When set, [searchVenues] suspends until the test opens it. */
-    var searchGate: Gate? = null
-
-    /** Null answers every destination with a routed time derived from the mode. */
-    var travelResult: Result<TravelTimesResponse>? = null
-
-    /** Gates by mode, so one slow answer can be overtaken by a later request. */
-    val travelGates = mutableMapOf<TravelMode, Gate>()
-
-    /** Null builds a plan that visits the requested stops in reverse order. */
-    var planResult: Result<DayPlan>? = null
-    var planGate: Gate? = null
-    var legalResult: Result<LegalFetch> = Result.success(LegalFetch.Modified(LegalContent.bundled, "W/\"bundled\""))
-    var planLinkResult: Result<CreatedPlanLink> = Result.success(
-        CreatedPlanLink("K7M2PQ4TXH", "https://odyssey.eugenebednik.com/p/K7M2PQ4TXH", "2099-01-01T00:00:00Z"),
-    )
-
-    val searchRequests: List<VenueSearchRequest> get() = synchronized(this) { _searchRequests.toList() }
-    val locationQueries: List<String> get() = synchronized(this) { _locationQueries.toList() }
-    val contextCalls: List<String> get() = synchronized(this) { _contextCalls.toList() }
-    val travelRequests: List<TravelTimesRequest> get() = synchronized(this) { _travelRequests.toList() }
-    val planRequests: List<PlanRequest> get() = synchronized(this) { _planRequests.toList() }
-
-    /** Every `ifNoneMatch` the model sent, in order. */
-    val legalETags: List<String?> get() = synchronized(this) { _legalETags.toList() }
-    val planLinkRequests: List<Pair<String, PlanLinkPlan>> get() = synchronized(this) { _planLinkRequests.toList() }
-
-    override suspend fun searchLocations(query: String): List<LocationResult> {
-        synchronized(this) { _locationQueries += query }
-        return locationResults.getOrThrow()
-    }
-
-    override suspend fun reverseGeocode(coordinate: Coordinate): LocationResult {
-        val result = reverseResult
-        reverseGate?.await()
-        return result.getOrThrow()
-    }
-
-    override suspend fun context(location: Coordinate, localTime: String): ContextResponse {
-        synchronized(this) { _contextCalls += localTime }
-        val result = contextResult
-        contextGate?.await()
-        return result.getOrThrow()
-    }
-
-    override suspend fun searchVenues(request: VenueSearchRequest): VenueSearchResponse {
-        synchronized(this) { _searchRequests += request }
-        val result = searchResult
-        searchGate?.await()
-        return result.getOrThrow()
-    }
-
-    override suspend fun travelTimes(request: TravelTimesRequest): TravelTimesResponse {
-        synchronized(this) { _travelRequests += request }
-        val scripted = travelResult
-        travelGates[request.mode]?.await()
-        if (scripted != null) return scripted.getOrThrow()
-        // Walking: 7 min / 520 m; driving: 3 min / 1400 m, distinct from the search estimate.
-        return TravelTimesResponse(
-            mode = request.mode, source = "google",
-            results = request.destinations.map {
-                val walk = request.mode == TravelMode.Walk
-                TravelTime(it.id, if (walk) 7 else 3, if (walk) 520.0 else 1400.0, estimated = false)
-            },
-        )
-    }
-
-    override suspend fun plan(request: PlanRequest): PlanResult {
-        synchronized(this) { _planRequests += request }
-        val scripted = planResult
-        planGate?.await()
-        if (scripted != null) return PlanResult(scripted.getOrThrow())
-        return PlanResult(Fixtures.plan(request))
-    }
-
-    override suspend fun legal(ifNoneMatch: String?): LegalFetch {
-        synchronized(this) { _legalETags += ifNoneMatch }
-        return legalResult.getOrThrow()
-    }
-
-    override suspend fun createPlanLink(title: String, plan: PlanLinkPlan): CreatedPlanLink {
-        synchronized(this) { _planLinkRequests += title to plan }
-        return planLinkResult.getOrThrow()
+internal class MemoryPreferences(var saved: Prefs = Prefs()) : PreferencesStoring {
+    override fun load(): Prefs = saved
+    override fun save(prefs: Prefs) {
+        saved = prefs
     }
 }
 
-class FakeLocator(
-    var result: Result<Coordinate> = Result.success(Coordinate(38.7118, -9.13)),
-) : LocationProviding {
-    override suspend fun currentLocation(): Coordinate = result.getOrThrow()
+internal class MemoryPasses : TripPassStoring {
+    val all = mutableMapOf<String, String>()
+
+    override fun pass(code: String) = all[code]
+    override fun setPass(pass: String?, code: String) {
+        if (pass == null) all.remove(code) else all[code] = pass
+    }
+
+    override fun clear() = all.clear()
 }
 
-class MemoryPreferences(
-    initial: Radius? = null,
-    mode: TravelMode? = null,
-    timeFormat: TimeFormat? = null,
-    temperature: TemperatureUnit? = null,
-) : PreferencesStoring {
-    @Volatile var saved: Radius? = initial
-        private set
+internal class MemoryLeftTrip : LeftTripStoring {
+    var trip: LeftTrip? = null
 
-    @Volatile var savedMode: TravelMode? = mode
-        private set
-
-    @Volatile var savedTimeFormat: TimeFormat? = timeFormat
-        private set
-
-    @Volatile var savedTemperature: TemperatureUnit? = temperature
-        private set
-
-    override fun loadRadius(): Radius? = saved
-    override fun saveRadius(radius: Radius) {
-        saved = radius
-    }
-
-    override fun loadTravelMode(): TravelMode? = savedMode
-    override fun saveTravelMode(mode: TravelMode) {
-        savedMode = mode
-    }
-
-    override fun loadTimeFormat(): TimeFormat? = savedTimeFormat
-    override fun saveTimeFormat(format: TimeFormat) {
-        savedTimeFormat = format
-    }
-
-    override fun loadTemperatureUnit(): TemperatureUnit? = savedTemperature
-    override fun saveTemperatureUnit(unit: TemperatureUnit) {
-        savedTemperature = unit
+    override fun left() = trip
+    override fun remember(trip: LeftTrip?) {
+        this.trip = trip
     }
 }
 
 // endregion
+
+/** The planner on a phone of its own, and everything around it. A launch of the app. */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal class Phone(
+    private val test: TestScope,
+    permission: PermissionState? = null,
+    zone: String = NEW_YORK,
+    locale: Locale = Locale.US,
+    prefs: Prefs = Prefs(),
+    /** Storage of one phone: it stays when the app is opened again. Everything goes through JSON, as it does there. */
+    val store: MemoryDayStore = MemoryDayStore(),
+    private var now: Instant = NOW,
+    run: Int = 1,
+) {
+    val api = FakeApi()
+    val location = FakeLocation()
+    val prefs = MemoryPreferences(prefs)
+    val planner = PlannerModel(
+        api, location, this.prefs, store, test.backgroundScope, watcher = location, now = { now }, deviceZone = { ZoneId.of(zone) }, locale = locale,
+        random = Random(run),
+    )
+
+    init {
+        if (permission != null) planner.permissionChanged(permission)
+        planner.start()
+    }
+
+    /** Lets every answer that is ready arrive. */
+    fun settle() = test.runCurrent()
+
+    fun advance(milliseconds: Long) {
+        test.advanceTimeBy(milliseconds)
+        test.runCurrent()
+    }
+
+    /** The clock moves on, and the app notices. */
+    fun pass(minutes: Double) = setNow(now.plusMillis((minutes * 60_000).toLong()))
+
+    fun pass(minutes: Int) = pass(minutes.toDouble())
+
+    fun setNow(next: Instant) {
+        now = next
+        planner.tick()
+    }
+
+    fun pick(vararg venues: Venue) = venues.forEach(planner::togglePick)
+
+    /** The day as it is kept. */
+    fun saved(): StoredDay = StoredDay.parse(store.text!!)!!
+
+    val lastPlan: PlanRequest get() = api.plan.asked.last()
+    val order: List<String> get() = planner.stopRows.map { it.stop.name }
+    val pickNames: List<String> get() = planner.picks.map { it.name }
+
+    /** Which screens lie behind the one on screen, the present one last. */
+    val steps: List<String>
+        get() = planner.trail.entries.map { entry ->
+            entry.screen.wire + (if (entry.screen == Screen.Pick) entry.n else "") + (if (entry.open || entry.edit) "+" else "") +
+                (entry.sheet?.let { ":${it.wire}" } ?: "")
+        }
+}
+
+/** SoHo is known, and "museums" have been looked for. */
+internal fun Phone.withList(words: String = "museums", place: LocationResult = SOHO): Phone {
+    planner.setPlace(place)
+    settle()
+    planner.say(words)
+    settle()
+    return this
+}
+
+/** A finished day of the art museum, the design museum and the market. */
+internal fun Phone.withDay(vararg venues: Venue = arrayOf(ART, DESIGN, MARKET)): Phone {
+    withList()
+    pick(*venues)
+    planner.openDay()
+    settle()
+    return this
+}

@@ -43,6 +43,8 @@ data class LocationResult(
     val label: String,
     /** The town / city part of the label; null when the place could not be named. */
     val city: String? = null,
+    /** Which one it is ("Illinois, United States"), when a search finds more than one. */
+    val detail: String? = null,
     val lat: Double,
     val lng: Double,
 ) {
@@ -60,7 +62,7 @@ data class ReverseGeocodeResponse(val location: LocationResult)
 
 // endregion
 
-// region Context (weather / daylight tiles)
+// region Context (weather, daylight and the clock at the place)
 
 @Serializable
 data class ContextRequest(val location: Coordinate, val localTime: String)
@@ -82,6 +84,7 @@ data class ContextResponse(
 
 // region Venue search
 
+/** [label] is read by the language model: left out for a place without a name. */
 @Serializable
 data class SearchLocation(val lat: Double, val lng: Double, val label: String? = null)
 
@@ -119,11 +122,31 @@ data class HoursWindow(
 )
 
 @Serializable
+data class DatedWindows(
+    /** `YYYY-MM-DD` */
+    val date: String,
+    /** Empty = closed that day. */
+    val windows: List<HoursWindow>,
+)
+
+@Serializable
+data class WeekdayWindows(
+    /** 1 = Monday to 7 = Sunday. */
+    val weekday: Int,
+    val windows: List<HoursWindow>,
+)
+
+@Serializable
 data class Hours(
     val status: HoursStatus,
-    val statusText: String,
+    val statusText: String = "",
     val alwaysOpen: Boolean,
+    /** The windows of the date asked about. */
     val today: List<HoursWindow>,
+    /** 7 dates from the asked one on, holidays included. Null = unknown, or an older server. */
+    val week: List<DatedWindows>? = null,
+    /** An ordinary week, 7 entries. Null = unknown. */
+    val usual: List<WeekdayWindows>? = null,
 )
 
 /**
@@ -145,14 +168,6 @@ data class TryThis(val name: String, val source: Source) {
 
     val id: String get() = name
 }
-
-/** Provenance line under the chips. Reviews win when the list mixes both. */
-val Collection<TryThis>.provenanceText: String?
-    get() = when {
-        isEmpty() -> null
-        any { it.source == TryThis.Source.Reviews } -> "Praised in visitor reviews"
-        else -> "Widely known"
-    }
 
 @Serializable
 data class Venue(
@@ -198,10 +213,8 @@ data class VenueSearchResponse(
 enum class TravelMode(val wire: String) {
     Walk("walk"), Drive("drive");
 
-    val label: String get() = if (this == Walk) "WALK" else "DRIVE"
-
-    /** Detail-card caption: "6 min on foot" / "7 min by car". */
-    val caption: String get() = if (this == Walk) "on foot" else "by car"
+    /** What the choice is called. */
+    val label: String get() = if (this == Walk) "On foot" else "By car"
 
     /** `travelmode` in a Google Maps directions link. */
     val googleMapsValue: String get() = if (this == Walk) "walking" else "driving"
@@ -218,7 +231,7 @@ data class TravelDestination(val id: String, val lat: Double, val lng: Double)
 
 @Serializable
 data class TravelTimesRequest(
-    /** The traveller's actual position. */
+    /** Where the list was looked for from. */
     val origin: Coordinate,
     val mode: TravelMode,
     val destinations: List<TravelDestination>,
@@ -229,7 +242,7 @@ data class TravelTime(
     val id: String,
     val minutes: Int,
     val distanceMeters: Double,
-    /** No route was available: a straight-line estimate, shown with a leading "≈". */
+    /** No route was available: reckoned from the straight line. */
     val estimated: Boolean,
 )
 

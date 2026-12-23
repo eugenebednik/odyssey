@@ -1,0 +1,170 @@
+package com.eugenebednik.odyssey.core
+
+import androidx.compose.runtime.snapshotFlow
+import java.time.Instant
+import java.time.ZoneId
+import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * Everything the app's screens stand on, wired together: the planner, group trips, a day opened from
+ * a link, and what happens as Odyssey comes onto the screen and leaves it.
+ */
+class AppModel<Api>(
+    api: Api,
+    location: LocationProviding,
+    watcher: LocationWatching,
+    preferences: PreferencesStoring,
+    dayStore: DayStore,
+    passes: TripPassStoring,
+    leftTrips: LeftTripStoring,
+    private val scope: CoroutineScope,
+    locale: Locale = Locale.getDefault(),
+    /** The phone's own 12- or 24-hour switch, which its language does not tell. */
+    defaultTimeFormat: TimeFormat = TimeFormat.default(locale),
+    now: () -> Instant = Instant::now,
+    deviceZone: () -> ZoneId = ZoneId::systemDefault,
+) where Api : OdysseyApi, Api : TripApi {
+    val planner = PlannerModel(api, location, preferences, dayStore, scope, watcher, now, deviceZone, locale, defaultTimeFormat)
+    val trips = TripModel(
+        api, watcher, passes, leftTrips, scope,
+        permission = { planner.permission },
+        here = { planner.here },
+        travelMode = { planner.mode },
+        timeFormat = { planner.timeFormat },
+        tell = planner::tell,
+        forgetDay = planner::forgetDay,
+        now = now,
+        deviceZone = deviceZone,
+    )
+    val links = PlanLinkModel(api, now, deviceZone)
+
+    private var ticking: Job? = null
+    private var onScreen = false
+
+    // region On screen and off
+
+    /**
+     * Each time the app comes to the front (`onStart`), after [permissionChanged]. The first time
+     * also begins: what is kept on this phone is read, and who is signed in is asked. It opens no
+     * trip and shares nothing.
+     */
+    fun cameOnScreen() {
+        if (onScreen) return
+        onScreen = true
+        val first = !planner.ready
+        planner.start()
+        if (first) listen()
+        ticking = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            while (true) {
+                planner.tick()
+                links.tick()
+                delay(TICK_MS)
+            }
+        }
+        if (planner.placeSource == PlaceSource.Device && planner.here != null) planner.follow()
+        followInTrip()
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            if (first) trips.restore()
+            if (onScreen) trips.backOnScreen()
+        }
+    }
+
+    /**
+     * The app went to the background (`onStop`, but not while the phone is only being turned). From
+     * here on its location is not used, by anything.
+     */
+    fun leftScreen() {
+        if (!onScreen) return
+        onScreen = false
+        ticking?.cancel()
+        planner.unfollow()
+        trips.offScreen()
+    }
+
+    /**
+     * Whether the location may be used. To be told before the first [cameOnScreen], after the phone's
+     * own question, and whenever the app comes to the front: it can have been changed in Settings.
+     */
+    fun permissionChanged(state: PermissionState) {
+        if (state == planner.permission) return
+        planner.permissionChanged(state)
+        trips.permissionChanged(state)
+        followInTrip()
+    }
+
+    private fun listen() {
+        // The way to the group is measured from where they are, so it cannot be asked for until they
+        // are somewhere; and again once they are somewhere else.
+        scope.launch { snapshotFlow { planner.here }.collect { trips.keepRoute() } }
+        scope.launch {
+            snapshotFlow { trips.trip to trips.viewing }.collect { (trip, _) ->
+                // What the group sees, for "Send the new day to the group". Only the host is asked to.
+                planner.groupPlan = trip?.takeIf { it.youAreHost }?.let { GroupPlan(it.sharedPlan?.plan) }
+                followInTrip()
+            }
+        }
+    }
+
+    /** Seeing a trip is reason enough to know the way to it, but not to ask for the location: only where that is allowed already. */
+    private fun followInTrip() {
+        if (onScreen && trips.trip != null && trips.viewing && planner.permission == PermissionState.Granted) planner.follow()
+    }
+
+    // endregion
+
+    // region Links
+
+    /** A tapped link. False = it is none of ours. */
+    fun open(url: String): Boolean {
+        val link = AppLink.parse(url) ?: return false
+        planner.closeSheet()
+        when (link) {
+            is AppLink.Trip -> {
+                links.close()
+                scope.launch(start = CoroutineStart.UNDISPATCHED) { trips.open(link.code) }
+            }
+            is AppLink.Plan -> {
+                trips.leaveView()
+                scope.launch(start = CoroutineStart.UNDISPATCHED) { links.open(link.id) }
+            }
+        }
+        return true
+    }
+
+    // endregion
+
+    // region Back
+
+    /** Whether [back] would do anything. False = it is Android's, and leaves the app. */
+    val canGoBack: Boolean get() = planner.sheet != null || links.openId != null || trips.viewing || planner.canGoBack
+
+    /** One step back: what lies on top goes first. A trip that is left this way goes on. */
+    fun back(): Boolean {
+        when {
+            planner.sheet != null -> return planner.back()
+            links.openId != null -> links.close()
+            trips.viewing -> trips.leaveView()
+            else -> return planner.back()
+        }
+        return true
+    }
+
+    // endregion
+
+    /** What the map shows. Null = there is nothing to show, so no map is loaded. See [MapScene.of] for [compact]. */
+    fun mapScene(compact: Boolean): MapScene? = when {
+        links.openId != null -> links.link?.let { MapScene.of(it, links.nextIndex) }
+        trips.viewing -> trips.mapScene
+        else -> MapScene.of(planner, compact)
+    }
+
+    companion object {
+        /** The clock on screen moves this often. */
+        const val TICK_MS = 10_000L
+    }
+}
