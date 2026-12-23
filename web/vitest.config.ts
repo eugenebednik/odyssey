@@ -3,7 +3,7 @@ import vue from '@vitejs/plugin-vue'
 import { defineConfig } from 'vitest/config'
 
 // Plain Vitest (no Nuxt runtime): the logic lives in framework-free modules and the components
-// take props, so tests stay fast. Nuxt's auto-imported components are registered in tests/setup.ts.
+// import what they use, so tests stay fast.
 export default defineConfig({
   plugins: [vue()],
   resolve: {
@@ -15,7 +15,6 @@ export default defineConfig({
   test: {
     environment: 'happy-dom',
     include: ['tests/**/*.test.ts'],
-    setupFiles: ['tests/setup.ts'],
     restoreMocks: true,
   },
 })

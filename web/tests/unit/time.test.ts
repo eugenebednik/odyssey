@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { datePart, hhmmToMinutes, isLocalTime, isTimeZone, joinLocalTime, minutesOfDay, minutesToHhmm, reclock, timePart, toLocalTime } from '~/utils/time'
+import {
+  addDays, anotherTime, datePart, defaultTimeFormat, formatClock, formatClockRange, formatDate, hasPassed, hhmmToMinutes, isLocalTime, isTimeZone,
+  joinLocalTime, minutesOfDay, minutesToHhmm, monthDay, thisEvening, timePart, toLocalTime, tomorrowMorning, weekdayName, weekdayOf,
+} from '~/utils/time'
+
+const NBSP = '\u00a0'
 
 describe('local time', () => {
   it('formats a Date as wall-clock YYYY-MM-DDTHH:mm with no offset', () => {
@@ -52,19 +57,77 @@ describe('the wall clock somewhere else', () => {
   })
 })
 
-describe('clock times inside a sentence of the API', () => {
-  it('follow the chosen clock, and nothing else in the sentence changes', () => {
-    const sent = 'Opens at 7:00 PM — you will wait about 53 min. Closes at 8:00 PM, so this visit is cut to 60 min.'
-    const in24 = 'Opens at 19:00 — you will wait about 53 min. Closes at 20:00, so this visit is cut to 60 min.'
-    expect(reclock(sent, '24h')).toBe(in24)
-    expect(reclock(in24, '12h')).toBe(sent)
-    expect(reclock(sent, '12h')).toBe(sent)
-    expect(reclock('Likely closed when you get there.', '12h')).toBe('Likely closed when you get there.')
+describe('counting days', () => {
+  it('goes over the end of a month, a year and a February', () => {
+    expect(addDays('2026-12-31', 1)).toBe('2027-01-01')
+    expect(addDays('2027-03-01', -1)).toBe('2027-02-28')
+    expect(addDays('2028-02-28', 1)).toBe('2028-02-29')
+    // Two nights the clocks change in New York: still one day each.
+    expect(addDays('2026-03-07', 2)).toBe('2026-03-09')
+    expect(addDays('2026-10-31', 2)).toBe('2026-11-02')
   })
 
-  it('a midnight close stays the end of the day, as on the place card', () => {
-    expect(reclock('Closes at 12:00 AM, so this visit is cut to 50 min.', '24h')).toBe('Closes at 24:00, so this visit is cut to 50 min.')
-    expect(reclock('Closes at 24:00, so this visit is cut to 50 min.', '12h')).toBe('Closes at 12:00 AM, so this visit is cut to 50 min.')
-    expect(reclock('Opens at 12:30 AM — you will wait about 20 min.', '24h')).toBe('Opens at 00:30 — you will wait about 20 min.')
+  it('names them', () => {
+    expect([weekdayOf('2026-12-21'), weekdayOf('2026-12-23'), weekdayOf('2026-12-27')]).toEqual([1, 3, 7])
+    expect(weekdayOf('1969-12-31')).toBe(3)
+    expect(weekdayName('2026-12-24')).toBe('Thursday')
+    expect(monthDay('2027-01-04')).toBe('Jan 4')
+    expect(formatDate('2026-12-23')).toBe('Wed, Dec 23')
+  })
+})
+
+describe('the choices behind "When"', () => {
+  it('this evening is 6 PM, from 5 PM on 8:30 PM, and from 8 PM on there is none', () => {
+    expect(thisEvening('2026-12-23T12:40')).toBe('2026-12-23T18:00')
+    expect(thisEvening('2026-12-23T16:59')).toBe('2026-12-23T18:00')
+    expect(thisEvening('2026-12-23T17:00')).toBe('2026-12-23T20:30')
+    expect(thisEvening('2026-12-23T20:00')).toBeNull()
+  })
+
+  it('tomorrow, over the end of a year too', () => {
+    expect(tomorrowMorning('2026-12-31T23:59')).toBe('2027-01-01T10:00')
+    expect(anotherTime('2026-12-23T12:40')).toBe('2026-12-24T11:00')
+  })
+
+  it('this very minute has not passed', () => {
+    expect(hasPassed('2026-12-23T12:39', '2026-12-23T12:40')).toBe(true)
+    expect(hasPassed('2026-12-23T12:40', '2026-12-23T12:40')).toBe(false)
+    expect(hasPassed('2026-12-22T23:00', '2026-12-23T00:10')).toBe(true)
+  })
+})
+
+describe('formatClock', () => {
+  it.each([
+    ['00:05', '00:05', '12:05 AM'],
+    ['09:30', '09:30', '9:30 AM'],
+    ['12:00', '12:00', '12 PM'],
+    ['12:30', '12:30', '12:30 PM'],
+    ['18:00', '18:00', '6 PM'],
+    ['23:59', '23:59', '11:59 PM'],
+    ['24:00', '24:00', '12 AM'],
+  ])('%s → %s | %s', (input, h24, h12) => {
+    expect(formatClock(input, '24h')).toBe(h24)
+    // The number and AM / PM never end up on different lines.
+    expect(formatClock(input, '12h')).toBe(h12.replace(' ', NBSP))
+  })
+
+  it('ranges say AM or PM once when it is the same', () => {
+    expect(formatClockRange('12:51', '13:36', '12h')).toBe(`12:51 – 1:36${NBSP}PM`)
+    expect(formatClockRange('11:00', '13:00', '12h')).toBe(`11${NBSP}AM – 1${NBSP}PM`)
+    expect(formatClockRange('12:51', '13:36', '24h')).toBe('12:51 – 13:36')
+  })
+
+  it('leaves alone what is no time', () => {
+    expect(formatClock(null, '12h')).toBe('')
+    expect(formatClock('soon', '12h')).toBe('soon')
+  })
+
+  it('default from the locale hour cycle', () => {
+    expect(defaultTimeFormat('en-US')).toBe('12h')
+    expect(defaultTimeFormat('en-GB')).toBe('24h')
+    expect(defaultTimeFormat('de-DE')).toBe('24h')
+    expect(defaultTimeFormat('ja-JP')).toBe('24h')
+    expect(defaultTimeFormat(undefined)).toBe('24h')
+    expect(defaultTimeFormat('not a locale!!')).toBe('24h')
   })
 })

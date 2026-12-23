@@ -1,101 +1,121 @@
 import { describe, expect, it } from 'vitest'
-import { barSegments, deriveStatus, hoursText, nowMarkerX, toSpans } from '~/utils/hours'
-import { makeHours } from '../fixtures'
+import type { Venue, VenueHours } from '~/types/api'
+import { sortVenues, statusOf, statusText, windowsOn } from '~/utils/hours'
+import { minutesOfDay, datePart, toLocalTime } from '~/utils/time'
+import { DATE, KITCHEN, makeHours, makeVenue, NEW_YORK_ZONE, onDates, onWeekdays, UNKNOWN_HOURS } from '../fixtures'
 
 const at = (h: number, m = 0) => h * 60 + m
+const NBSP = '\u00a0'
+/** What a row says about a place with these hours. 23 December 2026 is a Wednesday, and today. */
+const says = (hours: VenueHours, minutes: number, date = DATE) => statusText(statusOf({ hours }, date, minutes), DATE, '12h').replaceAll(NBSP, ' ')
 
-describe('deriveStatus', () => {
-  const museum = makeHours({ today: [{ open: '10:00', close: '18:00' }] })
+describe('statusOf', () => {
+  const museum = makeHours([{ open: '10:00', close: '18:00' }])
 
-  it('open well before closing', () => {
-    expect(deriveStatus(museum, at(14, 20))).toMatchObject({ status: 'open', statusText: 'Open until 18:00', color: '#b5abfc', dot: '#9184d9', isClosed: false })
+  it('open well before closing, and from the opening minute on', () => {
+    expect(statusOf({ hours: museum }, DATE, at(12, 40))).toEqual({ kind: 'open', date: DATE, opens: null, closes: '18:00' })
+    expect(says(museum, at(12, 40))).toBe('Open until 6 PM')
+    expect(statusOf({ hours: museum }, DATE, at(10)).kind).toBe('open')
   })
 
-  it('closing soon inside the last 90 minutes (inclusive)', () => {
-    expect(deriveStatus(museum, at(16, 30))).toMatchObject({ status: 'closing_soon', statusText: 'Closing soon · 18:00', color: '#e4c78a' })
-    expect(deriveStatus(museum, at(16, 29)).status).toBe('open')
-    expect(deriveStatus(museum, at(17, 59)).status).toBe('closing_soon')
+  it('closes soon in the last 90 minutes, both ends included', () => {
+    expect(statusOf({ hours: museum }, DATE, at(16, 29)).kind).toBe('open')
+    expect(statusOf({ hours: museum }, DATE, at(16, 30)).kind).toBe('soon')
+    expect(says(museum, at(17, 59))).toBe('Closes soon, at 6 PM')
   })
 
-  it('a midnight close reads 24:00, like the API and the design', () => {
-    const dinner = makeHours({ today: [{ open: '17:00', close: '24:00' }] })
-    expect(deriveStatus(dinner, at(20, 0)).statusText).toBe('Open until 24:00')
-    expect(deriveStatus(dinner, at(23, 0)).statusText).toBe('Closing soon · 24:00')
+  it('opens later: says until when, so that a visit can be thought of', () => {
+    expect(says(museum, at(9))).toBe('Opens at 10 AM, closes 6 PM')
+    expect(statusOf({ hours: museum }, DATE, at(9))).toMatchObject({ kind: 'later', opens: '10:00', closes: '18:00' })
   })
 
-  it('before opening → "Opens HH:mm"', () => {
-    expect(deriveStatus(museum, at(9, 0))).toMatchObject({ status: 'closed', statusText: 'Opens 10:00', dot: '#595d6c', isClosed: true })
+  it('closed since, closed today, and closed on another day', () => {
+    expect(says(museum, at(18))).toBe('Closed since 6 PM')
+    expect(says(makeHours([]), at(12))).toBe('Closed today')
+    expect(says(makeHours([]), at(12), '2026-12-24')).toBe('Closed on Thursday')
   })
 
-  it('at and after closing → "Closed for today"', () => {
-    expect(deriveStatus(museum, at(18, 0)).statusText).toBe('Closed for today')
-    expect(deriveStatus(museum, at(22, 0)).statusText).toBe('Closed for today')
+  it('a midnight close is the end of the day', () => {
+    expect(says(KITCHEN.hours, at(12, 40))).toBe('Opens at 5 PM, closes 12 AM')
+    expect(statusText(statusOf(KITCHEN, DATE, at(20)), DATE, '24h')).toBe('Open until 24:00')
+    expect(statusOf(KITCHEN, DATE, at(22, 30)).kind).toBe('soon')
   })
 
-  it('opening minute counts as open', () => {
-    expect(deriveStatus(museum, at(10, 0)).status).toBe('open')
+  it('always open, and open around the clock from one day to the next', () => {
+    expect(says(makeHours([], { alwaysOpen: true }), at(3))).toBe('Open 24 hours')
+    expect(says(makeHours([{ open: '00:00', close: '24:00' }]), at(23, 30))).toBe('Open 24 hours')
   })
 
-  it('always open', () => {
-    expect(deriveStatus(makeHours({ alwaysOpen: true, today: [] }), at(3))).toMatchObject({ status: 'open', statusText: 'Always open' })
+  it('a day in two halves', () => {
+    const bistro = makeHours([{ open: '19:00', close: '23:00' }, { open: '12:00', close: '15:00' }])
+    expect(says(bistro, at(12, 30))).toBe('Open until 3 PM')
+    expect(says(bistro, at(16))).toBe('Opens at 7 PM, closes 11 PM')
+    expect(says(bistro, at(23, 10))).toBe('Closed since 11 PM')
   })
 
-  it('closes after midnight: close ≤ open rolls into tomorrow', () => {
-    const bar = makeHours({ today: [{ open: '18:00', close: '02:00' }] })
-    expect(deriveStatus(bar, at(23, 0))).toMatchObject({ status: 'open', statusText: 'Open until 02:00' })
-    expect(deriveStatus(bar, at(23, 45)).status).toBe('open')
-    expect(deriveStatus(bar, at(17, 0)).statusText).toBe('Opens 18:00')
-    const late = makeHours({ today: [{ open: '18:00', close: '00:30' }] })
-    expect(deriveStatus(late, at(23, 30))).toMatchObject({ status: 'closing_soon', statusText: 'Closing soon · 00:30' })
+  it('no hours at all is not closed', () => {
+    expect(says(UNKNOWN_HOURS, at(12))).toBe('Hours unknown')
+    // Nor is a list without that day.
+    expect(says({ ...museum, usual: null }, at(12), '2027-02-01')).toBe('Hours unknown')
   })
 
-  it('split day: between windows shows the next opening', () => {
-    const bistro = makeHours({ today: [{ open: '19:00', close: '23:00' }, { open: '12:00', close: '15:00' }] })
-    expect(deriveStatus(bistro, at(16, 0)).statusText).toBe('Opens 19:00')
-    expect(deriveStatus(bistro, at(12, 30)).statusText).toBe('Open until 15:00')
-    expect(toSpans(bistro.today).map((s) => s.open)).toEqual([720, 1140])
+  it('goes by the windows, not by what was true when the list was made', () => {
+    expect(statusOf({ hours: { ...museum, status: 'closed', statusText: 'Closed for today' } }, DATE, at(12)).kind).toBe('open')
   })
 
-  it('no windows: closed all day vs unknown', () => {
-    expect(deriveStatus(makeHours({ status: 'closed', today: [] }), at(12))).toMatchObject({ status: 'closed', statusText: 'Closed for today' })
-    expect(deriveStatus(makeHours({ status: 'unknown', today: [] }), at(12))).toMatchObject({ status: 'unknown', statusText: 'Hours unavailable', isClosed: true })
+  it('hoursAfterMidnightBelongToYesterday', () => {
+    // Shut on Wednesdays; on Tuesday it was open until 2 in the morning.
+    const bar = onWeekdays(makeHours([{ open: '18:00', close: '02:00' }]), { 3: [] })
+    const weekly: VenueHours = { ...bar, week: null }
+    expect(statusOf({ hours: weekly }, DATE, at(0, 15))).toMatchObject({ kind: 'open', closes: '02:00' })
+    expect(statusOf({ hours: weekly }, DATE, at(1)).kind).toBe('soon')
+    expect(says(weekly, at(1))).toBe('Closes soon, at 2 AM')
+    // Not "closed since 2 AM": today it does not open.
+    expect(says(weekly, at(2))).toBe('Closed today')
+    expect(says(weekly, at(23, 30))).toBe('Closed today')
+    // The evening before, the same window is one piece.
+    expect(says(weekly, at(23), '2026-12-22')).toBe('Open until 2 AM')
+    expect(says(weekly, at(17), '2026-12-22')).toBe('Opens at 6 PM, closes 2 AM')
+
+    // The dated week knows about last night's holiday; the ordinary week must not contradict it.
+    const holiday = onDates(makeHours([{ open: '18:00', close: '02:00' }]), { '2026-12-24': [] })
+    expect(statusOf({ hours: holiday }, '2026-12-25', at(1)).kind).toBe('later')
+    expect(statusOf({ hours: holiday }, '2026-12-24', at(1)).kind).toBe('soon')
   })
 
-  it('ignores the server status when windows are present (the user moved the time)', () => {
-    expect(deriveStatus(makeHours({ status: 'closed', statusText: 'Closed for today' }), at(12)).status).toBe('open')
+  it('takes the hours of the date itself, then of its weekday', () => {
+    const hours = onDates(onWeekdays(museum, { 1: [] }), { '2026-12-25': [{ open: '12:00', close: '16:00' }] })
+    expect(windowsOn(hours, '2026-12-25')).toEqual([{ open: '12:00', close: '16:00' }])
+    expect(windowsOn(hours, '2027-01-04')).toEqual([])
+    expect(windowsOn(hours, '2027-01-05')).toEqual([{ open: '10:00', close: '18:00' }])
+    expect(windowsOn(UNKNOWN_HOURS, DATE)).toBeNull()
+  })
+
+  it('daylightSavingNight', () => {
+    // New York, Sunday 8 March 2026: after 1:59 comes 3:00. And 1 November: 1 AM comes twice.
+    const bar = makeHours([{ open: '18:00', close: '04:00' }], { week: null })
+    const status = (instant: string) => {
+      const local = toLocalTime(new Date(instant), NEW_YORK_ZONE)
+      return [local, statusOf({ hours: bar }, datePart(local), minutesOfDay(local)).kind]
+    }
+    expect(status('2026-03-08T06:59:00Z')).toEqual(['2026-03-08T01:59', 'open'])
+    expect(status('2026-03-08T07:00:00Z')).toEqual(['2026-03-08T03:00', 'soon'])
+    expect(status('2026-03-08T08:00:00Z')).toEqual(['2026-03-08T04:00', 'later'])
+    expect(status('2026-11-01T05:30:00Z')).toEqual(['2026-11-01T01:30', 'open'])
+    expect(status('2026-11-01T06:30:00Z')).toEqual(['2026-11-01T01:30', 'open'])
+    expect(status('2026-11-01T09:00:00Z')).toEqual(['2026-11-01T04:00', 'later'])
   })
 })
 
-describe('hoursText', () => {
-  it('formats windows', () => {
-    expect(hoursText(makeHours())).toBe('10:00–18:00')
-    expect(hoursText(makeHours({ alwaysOpen: true, today: [] }))).toBe('Open 24h')
-    expect(hoursText(makeHours({ status: 'closed', today: [] }))).toBe('Closed')
-    expect(hoursText(makeHours({ status: 'unknown', today: [] }))).toBe('—')
-    expect(hoursText(makeHours({ today: [{ open: '12:00', close: '15:00' }, { open: '19:00', close: '23:00' }] }))).toBe('12:00–15:00 · 19:00–23:00')
-  })
-})
-
-describe('hours bar geometry (08:00–24:00 track)', () => {
-  it('maps a window to left / width percentages', () => {
-    expect(barSegments(makeHours({ today: [{ open: '10:00', close: '18:00' }] }))).toEqual([{ left: 12.5, width: 50 }])
-  })
-
-  it('clips windows that start before 08:00 or run past midnight', () => {
-    expect(barSegments(makeHours({ today: [{ open: '06:00', close: '12:00' }] }))).toEqual([{ left: 0, width: 25 }])
-    expect(barSegments(makeHours({ today: [{ open: '18:00', close: '02:00' }] }))).toEqual([{ left: 62.5, width: 37.5 }])
-  })
-
-  it('always open fills the track; early-morning-only windows vanish', () => {
-    expect(barSegments(makeHours({ alwaysOpen: true, today: [] }))).toEqual([{ left: 0, width: 100 }])
-    expect(barSegments(makeHours({ today: [{ open: '05:00', close: '07:30' }] }))).toEqual([])
-    expect(barSegments(makeHours({ today: [] }))).toEqual([])
-  })
-
-  it('positions and clamps the now marker', () => {
-    expect(nowMarkerX(16 * 60)).toBe(50)
-    expect(nowMarkerX(8 * 60)).toBe(0)
-    expect(nowMarkerX(5 * 60)).toBe(0)
-    expect(nowMarkerX(24 * 60)).toBe(100)
+describe('sortVenues', () => {
+  it('open first, then later, then unknown, then closed; the server\'s order within each', () => {
+    const venue = (id: string, hours: VenueHours): Venue => makeVenue({ id, hours })
+    const venues = [
+      venue('closed', makeHours([])), venue('unknown', UNKNOWN_HOURS), venue('later', KITCHEN.hours), venue('soon', makeHours([{ open: '09:00', close: '13:00' }])),
+      venue('open', makeHours()), venue('closed too', makeHours([{ open: '08:00', close: '09:00' }])), venue('open too', makeHours()),
+    ]
+    expect(sortVenues(venues, `${DATE}T12:40`).map((v) => v.id)).toEqual(['soon', 'open', 'open too', 'later', 'unknown', 'closed', 'closed too'])
+    // The list it was given stays as it was.
+    expect(venues[0]!.id).toBe('closed')
   })
 })

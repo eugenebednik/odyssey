@@ -1,6 +1,5 @@
 // Hand-written from docs/api-contract.md — change the contract first, then this file.
 
-export type ClientKind = 'web' | 'ios'
 export type DistanceUnit = 'km' | 'mi'
 
 export interface Coordinates {
@@ -13,6 +12,8 @@ export interface NamedLocation extends Coordinates {
   label: string
   /** Town / city part of the label. */
   city?: string | null
+  /** Which one it is ("Illinois, United States"), when a search finds more than one. */
+  detail?: string | null
 }
 
 export interface SessionResponse {
@@ -55,10 +56,8 @@ export interface Radius {
 }
 
 export interface VenueSearchRequest {
-  /** Centre of the search area (the radar). */
+  /** Centre of the search area. `label` is read by the language model: left out for a place without a name. */
   location: Coordinates & { label?: string }
-  /** Where the traveller actually is — only sent while the search area is moved off them. */
-  origin?: Coordinates
   /** Wall-clock time at the searched location, `YYYY-MM-DDTHH:mm`. */
   localTime: string
   radius: Radius
@@ -82,7 +81,25 @@ export interface VenueHours {
   status: HoursStatus
   statusText: string
   alwaysOpen: boolean
+  /** The windows of the date asked about. */
   today: HoursWindow[]
+  /** 7 dates from the asked one on, holidays included. Null = unknown; absent = a server from before there was one. */
+  week?: DatedWindows[] | null
+  /** An ordinary week, 7 entries. Null = unknown. */
+  usual?: WeekdayWindows[] | null
+}
+
+export interface DatedWindows {
+  /** `YYYY-MM-DD` */
+  date: string
+  /** Empty = closed that day. */
+  windows: HoursWindow[]
+}
+
+export interface WeekdayWindows {
+  /** 1 = Monday to 7 = Sunday. */
+  weekday: number
+  windows: HoursWindow[]
 }
 
 /** Something specific worth trying here — verified server-side against this venue's own reviews. */
@@ -152,8 +169,10 @@ export interface PlanStopRequest extends Coordinates {
   id: string
   name: string
   kind: string
-  /** Straight from the search response. */
-  hours: VenueHours
+  /** `today` holds the windows of the date being planned; `week` and `usual` stay out. */
+  hours: Pick<VenueHours, 'status' | 'alwaysOpen' | 'today'>
+  /** The stay the person chose, 15 to 480. Wins over the advice. */
+  dwellMinutes?: number
   /** Passed through as received so the plan and its PDF can show where to go, why, and what to try. */
   address?: string | null
   knownFor?: string | null
@@ -165,7 +184,9 @@ export interface PlanRequest {
   origin: Coordinates & { label?: string }
   localTime: string
   mode: TravelMode
-  /** 2–8, unique ids. */
+  /** The stops stay in the order given, and no model is asked. */
+  keepOrder?: boolean
+  /** 2–8 (1–8 with `keepOrder`), unique ids. */
   stops: PlanStopRequest[]
   /** So the times inside the API's sentences (warnings, notes, headline) read in the user's clock. */
   timeFormat?: '12h' | '24h'
@@ -186,6 +207,9 @@ export interface PlanStop {
   waitMinutes: number
   /** Already shortened when the place closes before the stay is over. */
   dwellMinutes: number
+  /** The stay before it was shortened: the number to send back as `dwellMinutes`. */
+  intendedMinutes: number
+  /** "" for a day changed by hand: the note from before is kept, by `id`. */
   note: string
   warning: string | null
   /** Echoed back from the request (nullable / absent when it was not sent). */
@@ -195,10 +219,11 @@ export interface PlanStop {
 }
 
 export interface PlanResponse {
-  headline: string
+  /** Null for a day changed by hand. */
+  headline: string | null
   mode: TravelMode
   date: string
-  /** The time to leave. Can be later than the `localTime` asked for: never compare the two. */
+  /** The time to leave. Later than the `localTime` asked for when the first place is not open yet. */
   startTime: string
   endTime: string
   endsNextDay: boolean
@@ -211,7 +236,7 @@ export interface PlanResponse {
   returnLeg: { travelMinutes: number; distanceMeters: number; arrive: string }
   /** Google encoded polyline (precision 5) of the whole loop; null → draw straight segments. */
   encodedPolyline: string | null
-  meta: { providers: Record<string, string> }
+  meta: { providers: Record<string, string | null> }
 }
 
 export interface PlanPdfRequest {
@@ -231,7 +256,7 @@ export interface ApiErrorEnvelope {
 }
 
 // ---- Accounts and group trips ---------------------------------------------------
-// Signing in is needed only to host a trip or save a plan; everything else works signed out.
+// Signing in is needed only to start a trip; everything else works signed out.
 
 export interface Account {
   id: string
@@ -272,7 +297,7 @@ export interface SharedPlan {
   title: string
   setBy: string
   setAt: string
-  plan: SavedPlanPayload
+  plan: TripPlan
 }
 
 export interface Trip {
@@ -291,10 +316,23 @@ export interface TripResponse {
   tripToken: string
 }
 
-export interface SavedPlanPayload {
-  /** `arrive`/`depart` are "HH:MM" and let a member see which stop the group is at *now*. */
-  stops: { name: string, lat: number, lng: number, arrive?: string | null, depart?: string | null }[]
-  [key: string]: unknown
+/** `arrive`/`depart` are "HH:MM" and let a member see which stop the group is at *now*. */
+export interface TripStop {
+  name: string
+  kind?: string | null
+  lat: number
+  lng: number
+  arrive?: string | null
+  depart?: string | null
+}
+
+/** What a trip keeps of a day: never where it starts, and no route. */
+export interface TripPlan {
+  date?: string | null
+  mode?: TravelMode | null
+  /** The zone the times are in, from `POST /v1/context`. It decides which stop is next. */
+  timeZone?: string | null
+  stops: TripStop[]
 }
 
 /** A member's own way to where the group is going — their route, not the plan's. */
@@ -321,9 +359,9 @@ export interface PlanLink {
   }
 }
 
-export interface SavedPlan {
+/** A link that was just made. */
+export interface CreatedPlanLink {
   id: string
-  title: string
-  savedAt: string
-  plan: SavedPlanPayload
+  shareUrl: string
+  expiresAt: string
 }

@@ -1,32 +1,39 @@
 import { flushPromises } from '@vue/test-utils'
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, effectScope, type App } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { usePlannerStore } from '~/stores/planner'
 import { useTripStore } from '~/stores/trip'
-import { LISBON, makeContext } from '../fixtures'
+import type { PlanRequest, Trip } from '~/types/api'
+import { answerPlan, ANA, ART, DESIGN, makeContext, makeMember, makeResponse, makeTrip, MARKET, SOHO } from '../fixtures'
 
 // The two stores as the page has them: one browser, one API, and what the wiring alone decides.
 
 const CODE = 'K7M2PQ4T'
+let app: App
 let pinia: Pinia
 let visits = 0
 let calls: { method: string, path: string }[]
-let onMap: boolean
+/** The trip as the server has it. */
+let trip: Trip
+let position: { ok: PositionCallback, id: number }[]
+let permission: EventTarget & { state: PermissionState }
 
-const trip = () => ({
-  code: CODE, name: 'Lisbon weekend', shareUrl: `https://odyssey.eugenebednik.com/t/${CODE}`, expiresAt: '2027-01-22T15:20:00Z', youAreHost: true, sharedPlan: null,
-  members: [{
-    id: 'm1', displayName: 'Roman', isHost: true, isYou: true, sharing: onMap,
-    position: onMap ? { lat: LISBON.lat, lng: LISBON.lng, accuracyM: 12, at: '2026-12-23T15:43:51Z' } : null,
-  }],
-})
-
-function answer(method: string, path: string): unknown {
+function answer(method: string, path: string, body: unknown): unknown {
   if (path === '/v1/session') return { token: 'anonymous', tokenType: 'Bearer', expiresAt: '2099-01-01T00:00:00Z', signInProviders: ['google'] }
-  if (path === '/v1/locations/reverse') return { location: LISBON }
+  if (path === '/v1/me') return { account: ANA }
+  if (path === '/v1/trips') return { trips: [trip] }
+  if (path === '/v1/locations/reverse') return { location: SOHO }
   if (path === '/v1/context') return makeContext()
-  if (path.endsWith('/me/position')) onMap = method === 'PUT'
-  if (path.startsWith(`/v1/trips/${CODE}`)) return { trip: trip() }
+  if (path === '/v1/venues/search') return makeResponse([ART, DESIGN, MARKET])
+  if (path === '/v1/travel-times') return { mode: 'walk', source: 'estimate', results: [] }
+  if (path === '/v1/plans') return answerPlan(body as PlanRequest)
+  if (path.endsWith('/me/position')) {
+    const at = method === 'PUT' ? { lat: SOHO.lat, lng: SOHO.lng, accuracyM: 12, at: new Date().toISOString() } : null
+    trip = { ...trip, members: trip.members.map((m) => (m.isYou ? { ...m, sharing: at !== null, position: at } : m)) }
+  }
+  if (path.startsWith(`/v1/trips/${CODE}`)) return { trip }
   return {}
 }
 
@@ -37,62 +44,174 @@ function show(state: 'visible' | 'hidden') {
   document.dispatchEvent(new Event('visibilitychange'))
 }
 
-beforeEach(() => {
-  calls = []
-  onMap = false
-  localStorage.clear()
-  // A page of its own each time: the client is kept per address for as long as the page lives.
+/** A page of its own each time: the client is kept per address for as long as the page lives. */
+function openPage() {
+  if (app) closePage()
   const apiBase = `http://api-${++visits}.test`
   vi.stubGlobal('useRuntimeConfig', () => ({ public: { apiBase } }))
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const path = String(url).replace(apiBase, '')
     const method = init?.method ?? 'GET'
     calls.push({ method, path })
-    return new Response(JSON.stringify(answer(method, path)), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    return new Response(JSON.stringify(answer(method, path, init?.body ? JSON.parse(String(init.body)) : null)), { status: 200, headers: { 'Content-Type': 'application/json' } })
   }))
+  app = createApp({ render: () => null })
+  pinia = createPinia()
+  app.use(createRouter({ history: createMemoryHistory(), routes: [{ path: '/:all(.*)*', component: { render: () => null } }] }))
+  app.use(pinia)
+  setActivePinia(pinia)
+}
+
+function closePage() {
+  disposePinia(pinia)
+  setActivePinia(undefined)
+}
+
+beforeEach(() => {
+  calls = []
+  position = []
+  trip = makeTrip({ members: [makeMember()] })
+  permission = Object.assign(new EventTarget(), { state: 'granted' as PermissionState })
+  localStorage.clear()
+  show('visible')
+  let id = 0
   vi.stubGlobal('navigator', {
-    language: 'en-GB',
+    language: 'en-US',
+    permissions: { query: async () => permission },
     geolocation: {
-      getCurrentPosition: (ok: PositionCallback) => ok({ coords: { latitude: LISBON.lat, longitude: LISBON.lng } } as GeolocationPosition),
+      getCurrentPosition: vi.fn((ok: PositionCallback) => ok({ coords: { latitude: SOHO.lat, longitude: SOHO.lng } } as GeolocationPosition)),
       watchPosition: vi.fn((ok: PositionCallback) => {
-        queueMicrotask(() => ok({ coords: { latitude: LISBON.lat, longitude: LISBON.lng, accuracy: 12 } } as GeolocationPosition))
-        return 1
+        position.push({ ok, id: ++id })
+        queueMicrotask(() => ok({ coords: { latitude: SOHO.lat, longitude: SOHO.lng, accuracy: 12 } } as GeolocationPosition))
+        return id
       }),
-      clearWatch: vi.fn(),
+      clearWatch: vi.fn((gone: number) => void (position = position.filter((w) => w.id !== gone))),
     },
   })
-  pinia = createPinia()
-  setActivePinia(pinia)
+  openPage()
 })
 
 afterEach(() => {
-  useTripStore().close()
-  usePlannerStore().stopFollowing()
-  disposePinia(pinia)
+  closePage()
   vi.unstubAllGlobals()
   localStorage.clear()
 })
 
+/** A planned day, the way a person gets to one. */
+async function planDay() {
+  const planner = usePlannerStore()
+  planner.start()
+  planner.enter()
+  planner.setPlace(SOHO)
+  planner.say('museums')
+  await flushPromises()
+  planner.togglePick(ART)
+  planner.togglePick(MARKET)
+  planner.openDay()
+  await flushPromises()
+  expect(planner.day).not.toBeNull()
+  return planner
+}
+
 describe('opening the page', () => {
-  it('asks for one session, whatever wants something first', async () => {
+  // On a server one process answers many people: nothing may happen until a page is mounted.
+  it('does nothing before it is started', async () => {
+    const planner = usePlannerStore()
+    useTripStore()
+    await flushPromises()
+    expect(planner.ready).toBe(false)
+    expect(calls).toEqual([])
+    expect(position).toEqual([])
+  })
+
+  it('asks for one session, whatever wants something first, and not for the location', async () => {
     const planner = usePlannerStore()
     const trips = useTripStore()
-
-    await Promise.all([planner.init(), trips.restore()])
+    planner.start()
+    planner.start()
+    await trips.start()
     await flushPromises()
-
-    expect(planner.placeName).toBe('Lisbon')
+    expect(planner.ready).toBe(true)
     expect(trips.providers).toEqual(['google'])
     expect(asked('POST', '/v1/session')).toBe(1)
+    expect(navigator.geolocation.getCurrentPosition).not.toHaveBeenCalled()
+    expect(position).toEqual([])
+  })
+
+  it('shows the day this browser kept, without asking for one', async () => {
+    const before = await planDay()
+    const { day } = before
+    openPage()
+    calls = []
+    const planner = usePlannerStore()
+    planner.start()
+    planner.enter()
+    await flushPromises()
+    expect(planner.screen).toBe('day')
+    expect(planner.day).toEqual(day)
+    expect(calls.map((c) => c.path).filter((path) => path !== '/v1/session' && path !== '/v1/context')).toEqual([])
+  })
+})
+
+describe('the pin and the screen', () => {
+  it('follows the person while the page is seen, and not a moment longer', async () => {
+    const planner = usePlannerStore()
+    planner.start()
+    planner.enter()
+    planner.useDevice()
+    await flushPromises()
+    expect(position).toHaveLength(1)
+    show('hidden')
+    expect(position).toHaveLength(0)
+    show('visible')
+    expect(position).toHaveLength(1)
+  })
+
+  it('goes on after the page that started it has gone', async () => {
+    const page = effectScope()
+    const planner = usePlannerStore()
+    page.run(() => planner.start())
+    planner.useDevice()
+    await flushPromises()
+    page.stop()
+    expect(position).toHaveLength(1)
+    show('hidden')
+    show('visible')
+    expect(position).toHaveLength(1)
+    planner.setPlace(SOHO)
+    planner.togglePick(ART)
+    await flushPromises()
+    expect(localStorage.getItem('odyssey.day')).toContain(ART.id)
+  })
+
+  it('in a trip too, but only where the location is allowed already', async () => {
+    localStorage.setItem(`odyssey.trip.${CODE}`, 'pass-1')
+    permission.state = 'prompt'
+    const planner = usePlannerStore()
+    const trips = useTripStore()
+    planner.start()
+    void trips.start()
+    await trips.open(CODE)
+    await flushPromises()
+    expect(position).toHaveLength(0)
+
+    permission.state = 'granted'
+    permission.dispatchEvent(new Event('change'))
+    await flushPromises()
+    expect(position).toHaveLength(1)
+    // Seeing where you are is not showing it.
+    expect(asked('PUT', '/me/position')).toBe(0)
   })
 })
 
 describe('sharing and the screen', () => {
   async function inTrip() {
     localStorage.setItem(`odyssey.trip.${CODE}`, 'pass-1')
-    await usePlannerStore().init()
+    usePlannerStore().start()
     const trips = useTripStore()
+    void trips.start()
     await trips.open(CODE)
+    await flushPromises()
     return trips
   }
 
@@ -100,7 +219,7 @@ describe('sharing and the screen', () => {
     const trips = await inTrip()
     await trips.startSharing()
     await flushPromises()
-    expect(trips.sharing && !trips.awaitingFix).toBe(true)
+    expect(trips.switchState).toBe('on')
     expect(asked('PUT', '/me/position')).toBe(1)
 
     show('hidden')
@@ -108,39 +227,70 @@ describe('sharing and the screen', () => {
 
     show('visible')
     await flushPromises()
-    expect(trips.sharing && !trips.awaitingFix).toBe(true)
+    expect(trips.switchState).toBe('on')
     expect(asked('PUT', '/me/position')).toBe(2)
   })
 
-  it('never starts by itself, and looks at what the others see', async () => {
-    onMap = true // from before the reload
+  it('never starts by itself, and looks at once at what the others see', async () => {
+    answer('PUT', '/me/position', null) // from before the reload
     const trips = await inTrip()
-    expect(trips.sharing).toBe(false)
-    expect(trips.stillOnMap).toBe(true)
+    expect(trips.switchState).toBe('on')
 
     show('hidden')
-    onMap = false // too old to be shown by now
+    answer('DELETE', '/me/position', null) // too old to be shown by now
     show('visible')
     await flushPromises()
-
     expect(asked('PUT', '/me/position')).toBe(0)
-    expect(trips.stillOnMap).toBe(false)
+    expect(trips.switchState).toBe('off')
+  })
+
+  it('the host is asked to send a day the group does not have yet, a guest is not', async () => {
+    const trips = await inTrip()
+    const planner = usePlannerStore()
+    expect(planner.groupPlan).toEqual({ plan: null })
+    trip = { ...trip, youAreHost: false }
+    await trips.refresh()
+    await flushPromises()
+    expect(planner.groupPlan).toBeNull()
   })
 })
 
-describe('the name of the place', () => {
-  it('does not have a member\'s route worked out a second time', async () => {
+describe('signing out', () => {
+  const nothingLeft = (planner: ReturnType<typeof usePlannerStore>) => {
+    expect(localStorage.getItem('odyssey.day')).toBeNull()
+    expect([planner.day, planner.place, planner.picks.length, planner.screen]).toEqual([null, null, 0, 'say'])
+  }
+
+  it('clears the day in this browser', async () => {
+    localStorage.setItem('odyssey.auth', 'account-token')
+    openPage()
+    const planner = await planDay()
     const trips = useTripStore()
-    const planner = usePlannerStore()
-    await planner.init()
+    await trips.start()
+    expect(trips.isSignedIn).toBe(true)
+    expect(localStorage.getItem('odyssey.day')).not.toBeNull()
+    trips.signOut()
     await flushPromises()
-    const route = vi.fn()
-    trips.$patch({ trip: { ...trip(), youAreHost: false } as never })
-    trips.routeToStop = route
+    nothingLeft(planner)
+    expect(localStorage.getItem('odyssey.auth')).toBeNull()
+  })
 
-    planner.loc!.label = 'Alfama · Lisbon'
+  it('in another tab clears it in this one', async () => {
+    const planner = await planDay()
+    const trips = useTripStore()
+    await trips.start()
+    trips.account = ANA
+    localStorage.removeItem('odyssey.day')
+    window.dispatchEvent(new StorageEvent('storage', { key: 'odyssey.day', newValue: 'forget' }))
     await flushPromises()
+    nothingLeft(planner)
+    expect(trips.isSignedIn).toBe(false)
+  })
 
-    expect(route).not.toHaveBeenCalled()
+  it('but another tab clearing its own day does not take this one\'s', async () => {
+    const planner = await planDay()
+    window.dispatchEvent(new StorageEvent('storage', { key: 'odyssey.day', newValue: null }))
+    await flushPromises()
+    expect(planner.day).not.toBeNull()
   })
 })

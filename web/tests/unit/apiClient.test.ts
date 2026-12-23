@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiClient, ApiError, canRetry, describeError, filenameFromDisposition } from '~/lib/apiClient'
-import { makePlan } from '../fixtures'
+import { stopRequest } from '~/lib/dayPlan'
+import { answerPlan, ART, DATE, MARKET, SOHO } from '../fixtures'
 
 type Call = { url: string; init: RequestInit }
 
@@ -228,19 +229,23 @@ describe('which sign-in providers the deployment has', () => {
 })
 
 describe('plans', () => {
+  const request = {
+    origin: { lat: SOHO.lat, lng: SOHO.lng, label: SOHO.label }, localTime: `${DATE}T12:40`, mode: 'walk' as const, timeFormat: '12h' as const,
+    stops: [ART, MARKET].map((venue) => stopRequest(venue, `${DATE}T12:40`)),
+  }
+  const plan = answerPlan(request)
   const pdf = (headers: Record<string, string> = {}) => new Response(new Blob(['%PDF-1.7 fake'], { type: 'application/pdf' }), { status: 200, headers: { 'Content-Type': 'application/pdf', ...headers } })
 
   it('POST /v1/plans through the normal JSON path', async () => {
-    const { client, calls } = setup([session(), json(200, makePlan())])
-    const request = { origin: { lat: 1, lng: 2, label: 'Lisbon' }, localTime: '2026-09-20T10:00', mode: 'walk' as const, timeFormat: '12h' as const, stops: [] }
-    expect((await client.planDay(request)).headline).toContain('Museums first')
+    const { client, calls } = setup([session(), json(200, plan)])
+    expect(await client.planDay(request)).toEqual(plan)
     expect(calls[1]!.url).toBe('http://api.test/v1/plans')
     expect(JSON.parse(calls[1]!.init.body as string)).toEqual(request)
   })
 
   it('PDF export: a blob, named from Content-Disposition, sent with the bearer token', async () => {
     const { client, calls } = setup([session(), pdf({ 'Content-Disposition': 'attachment; filename="odyssey-day-plan-2026-09-20.pdf"' })])
-    const body = { units: 'imperial' as const, timeFormat: '12h' as const, locationLabel: 'Lisbon', plan: makePlan() }
+    const body = { units: 'imperial' as const, timeFormat: '12h' as const, locationLabel: 'Lisbon', plan }
     const file = await client.planPdf(body)
 
     expect(file.filename).toBe('odyssey-day-plan-2026-09-20.pdf')
@@ -254,12 +259,12 @@ describe('plans', () => {
 
   it('PDF export: no usable header → the caller falls back to its own name', async () => {
     const { client } = setup([session(), pdf()])
-    expect((await client.planPdf({ units: 'metric', locationLabel: 'x', plan: makePlan() })).filename).toBeNull()
+    expect((await client.planPdf({ units: 'metric', locationLabel: 'x', plan })).filename).toBeNull()
   })
 
   it('PDF export: a 401 gets a fresh session and one retry, like every other call', async () => {
     const { client, calls } = setup([session('old'), json(401, { error: { code: 'token_expired', message: 'x' } }), session('new'), pdf()])
-    const file = await client.planPdf({ units: 'metric', locationLabel: 'x', plan: makePlan() })
+    const file = await client.planPdf({ units: 'metric', locationLabel: 'x', plan })
     expect(file.blob.size).toBeGreaterThan(0)
     expect(calls.map((c) => c.url.replace('http://api.test', ''))).toEqual(['/v1/session', '/v1/plans/pdf', '/v1/session', '/v1/plans/pdf'])
     expect(auth(calls[3]!)).toBe('Bearer new')
@@ -267,7 +272,17 @@ describe('plans', () => {
 
   it('PDF export: errors arrive as JSON and become ApiErrors', async () => {
     const { client } = setup([session(), json(422, { error: { code: 'validation_failed', message: 'Bad plan.', details: { 'plan.stops': ['Too many.'] } } })])
-    await expect(client.planPdf({ units: 'metric', locationLabel: 'x', plan: makePlan() })).rejects.toMatchObject({ code: 'validation_failed', status: 422 })
+    await expect(client.planPdf({ units: 'metric', locationLabel: 'x', plan })).rejects.toMatchObject({ code: 'validation_failed', status: 422 })
+  })
+
+  it('a link: the title and the stops, and the address it got', async () => {
+    const made = { id: 'K7M2PQ4TXH', shareUrl: 'https://odyssey.example/p/K7M2PQ4TXH', expiresAt: '2027-01-22T17:40:00Z' }
+    const { client, calls } = setup([session(), json(201, { sharedPlan: made })])
+    const day = { date: DATE, mode: 'walk' as const, timeZone: 'America/New_York', stops: [{ name: 'Market Hall', kind: 'Food hall', lat: 40.7, lng: -74, arrive: '12:45', depart: '13:45' }] }
+    expect(await client.sharePlanLink('SoHo, Dec 23', day)).toEqual({ sharedPlan: made })
+    expect(calls[1]!.url).toBe('http://api.test/v1/plans/shared')
+    expect(calls[1]!.init.method).toBe('POST')
+    expect(JSON.parse(calls[1]!.init.body as string)).toEqual({ title: 'SoHo, Dec 23', plan: day })
   })
 
   it('parses Content-Disposition safely', () => {
@@ -280,6 +295,78 @@ describe('plans', () => {
     expect(filenameFromDisposition("attachment; filename*=UTF-8''%E0%A4%A")).toBeNull()
     expect(filenameFromDisposition('attachment')).toBeNull()
     expect(filenameFromDisposition(null)).toBeNull()
+  })
+})
+
+describe('an answer nobody waits for any more', () => {
+  afterEach(() => vi.useRealTimers())
+
+  /** Like the browser's: it ends when its signal says so, also in the middle of the answer. */
+  function hanging(where: 'answer' | 'body') {
+    const fetchMock = vi.fn((url: string, init: RequestInit) => {
+      if (url.endsWith('/v1/session')) return Promise.resolve(session())
+      const cut = new Promise<never>((_, reject) => {
+        const end = () => reject(new DOMException('Aborted', 'AbortError'))
+        if (init.signal!.aborted) end()
+        init.signal!.addEventListener('abort', end)
+      })
+      return where === 'answer' ? cut : Promise.resolve({ ok: true, headers: new Headers(), json: () => cut } as unknown as Response)
+    })
+    const client = new ApiClient({ baseUrl: 'http://api.test', fetch: fetchMock as unknown as typeof fetch, now: () => Date.parse('2026-09-20T14:20:00Z') })
+    return { client, fetchMock }
+  }
+  const search = { location: { lat: 1, lng: 2 }, localTime: `${DATE}T12:40`, radius: { value: 1.85, unit: 'km' as const }, query: 'museums' }
+
+  it.each(['answer', 'body'] as const)('is stopped by whoever asked, while waiting for the %s', async (where) => {
+    const { client, fetchMock } = hanging(where)
+    const controller = new AbortController()
+    const outcome = expect(client.searchVenues(search, controller.signal)).rejects.toMatchObject({ code: 'aborted', status: 0 })
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    controller.abort()
+    await outcome
+    // Stopped before it began: the answer is the same.
+    await expect(client.searchVenues(search, controller.signal)).rejects.toMatchObject({ code: 'aborted' })
+  })
+
+  it.each(['answer', 'body'] as const)('ends by itself when the %s takes too long, and says so', async (where) => {
+    vi.useFakeTimers()
+    const outcome = expect(hanging(where).client.context({ lat: 1, lng: 2 }, `${DATE}T12:40`)).rejects.toMatchObject({ code: 'timeout', status: 0 })
+    await vi.advanceTimersByTimeAsync(15_000)
+    await outcome
+  })
+
+  it('a search may take longer: it asks a language model first', async () => {
+    vi.useFakeTimers()
+    const failed = vi.fn()
+    void hanging('answer').client.searchVenues(search).catch(failed)
+    await vi.advanceTimersByTimeAsync(34_000)
+    expect(failed).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(failed).toHaveBeenCalledWith(expect.objectContaining({ code: 'timeout' }))
+  })
+
+  it('waking the API early costs nothing when it does not answer', async () => {
+    const { client } = setup([new TypeError('Failed to fetch')])
+    await expect(client.warmUp()).resolves.toBeUndefined()
+  })
+})
+
+describe('whether an invite still leads anywhere', () => {
+  const path = 'http://api.test/v1/trips/K7M2PQ4T/open'
+
+  it('asks with a GET and says yes', async () => {
+    const { client, calls } = setup([session(), json(200, { open: true })])
+    expect(await client.tripIsOpen('K7M2PQ4T')).toBe(true)
+    expect([calls[1]!.url, calls[1]!.init.method]).toEqual([path, 'GET'])
+  })
+
+  it('no is not an error; not knowing is', async () => {
+    for (const [status, code] of [[404, 'trip_not_found'], [410, 'trip_ended']] as const) {
+      const { client } = setup([session(), json(status, { error: { code, message: 'x' } })])
+      expect(await client.tripIsOpen('K7M2PQ4T')).toBe(false)
+    }
+    const { client } = setup([session(), new TypeError('Failed to fetch')])
+    await expect(client.tripIsOpen('K7M2PQ4T')).rejects.toMatchObject({ code: 'network_error' })
   })
 })
 
@@ -298,10 +385,11 @@ describe('canRetry', () => {
 
 describe('describeError', () => {
   it('turns errors into quiet, non-technical copy', () => {
-    expect(describeError(new ApiError({ code: 'rate_limited', status: 429, message: 'x', retryAfter: 9 })).message).toContain('9s')
+    expect(describeError(new ApiError({ code: 'rate_limited', status: 429, message: 'x', retryAfter: 9 })).message).toBe('That was a lot at once. Try again in 9 seconds.')
     expect(describeError(new ApiError({ code: 'location_not_found', status: 404, message: 'x' })).label).toBe('Not found')
     expect(describeError(new ApiError({ code: 'validation_failed', status: 422, message: 'Invalid.', details: { query: ['Too long.'] } })).message).toBe('Too long.')
-    expect(describeError(new ApiError({ code: 'network_error', status: 0, message: 'x' })).label).toBe('Offline')
+    expect(describeError(new ApiError({ code: 'network_error', status: 0, message: 'x' })).message).toBe('You seem to be offline.')
+    expect(describeError(new ApiError({ code: 'timeout', status: 0, message: 'x' })).message).toBe('It took too long.')
     expect(describeError(new ApiError({ code: 'upstream_failed', status: 502, message: 'x' })).label).toBe('Service unavailable')
   })
 
@@ -319,16 +407,17 @@ describe('what an error actually tells the person', () => {
   // Every group-trip code used to land in the default branch, so an expired link and a full
   // trip both read "Please try again." — which says nothing and suggests a retry that cannot work.
   it('names the group-trip failures', () => {
-    expect(describe_('trip_not_found', 'x').message).toContain('not valid any more')
+    expect(describe_('trip_not_found', 'x').message).toBe("This invite doesn't work any more.")
+    expect(describe_('trip_ended', 'x').message).toBe('The host ended this trip.')
     expect(describe_('not_a_member', 'x').message).toContain('invite link')
     expect(describe_('not_the_host', 'x').message).toContain('started this trip')
-    expect(describe_('trip_full', 'x').message).toContain('as many people')
+    expect(describe_('trip_full', 'x').message).toBe('This trip is full. Ask your friend to make room.')
   })
 
   // An unrecognised code still beats a shrug: the API writes its messages for people.
   it('passes through the API\'s own message rather than shrugging', () => {
-    expect(describe_('some_new_code', 'You have saved as many plans as an account can hold.').message)
-      .toBe('You have saved as many plans as an account can hold.')
+    expect(describe_('some_new_code', 'You host as many trips as an account can hold.').message)
+      .toBe('You host as many trips as an account can hold.')
   })
 
   it('falls back only when there is genuinely nothing to say', () => {
@@ -341,7 +430,7 @@ describe('what an error actually tells the person', () => {
     const out = describeError(new ApiError({ code: 'unknown_5xx', status: 503, message: 'SQLSTATE[HY000] connection refused' }))
 
     expect(out.message).not.toContain('SQLSTATE')
-    expect(out.message).toContain('at our end')
+    expect(out.message).toContain('on our side')
   })
 
   // A fault in our own code is not something a retry fixes, and telling someone to try again

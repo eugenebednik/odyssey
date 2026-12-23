@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DEVICE_FIX_DEADLINE_MS, browserApi, browserDeps, getDevicePosition, plannerPrefs, tripPasses, watchDevicePosition } from '~/lib/browserDeps'
+import {
+  browserApi, browserDayStore, browserDeps, DEVICE_FIX_TIMEOUT_MS, getDevicePosition, leftTrips, onForgottenElsewhere, plannerPrefs, tripPasses,
+  watchDevicePosition, watchLocationPermission,
+} from '~/lib/browserDeps'
+import type { StoredDay } from '~/lib/dayStore'
+import { memoryTrail } from '~/lib/trail'
+import { ART, NEW_YORK_ZONE, SOHO } from '../fixtures'
 
 function stubGeolocation(impl: Geolocation['getCurrentPosition'] | null) {
   vi.stubGlobal('navigator', impl ? { geolocation: { getCurrentPosition: impl } } : {})
@@ -62,13 +68,50 @@ describe('getDevicePosition', () => {
     await expect(getDevicePosition()).rejects.toThrow('unavailable')
   })
 
-  it('gives up when the permission prompt is ignored, so the gate can appear', async () => {
+  // While its question is on screen nothing may run out: the browser counts from the moment it may look.
+  it('leaves the deadline to the browser', async () => {
     vi.useFakeTimers()
-    stubGeolocation(() => {}) // never answers
-    const pending = getDevicePosition()
-    const outcome = expect(pending).rejects.toThrow('timed out')
-    await vi.advanceTimersByTimeAsync(DEVICE_FIX_DEADLINE_MS)
-    await outcome
+    const getCurrentPosition = vi.fn() // the question is on screen, and nobody answers it
+    stubGeolocation(getCurrentPosition)
+    const done = vi.fn()
+    getDevicePosition().then(done, done)
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(done).not.toHaveBeenCalled()
+    expect(getCurrentPosition.mock.calls[0]![2]).toMatchObject({ timeout: DEVICE_FIX_TIMEOUT_MS })
+  })
+})
+
+describe('watchLocationPermission', () => {
+  function stubPermission(state: PermissionState | Error) {
+    const status = Object.assign(new EventTarget(), { state })
+    vi.stubGlobal('navigator', { permissions: { query: vi.fn(() => (state instanceof Error ? Promise.reject(state) : Promise.resolve(status))) } })
+    return (next: PermissionState) => {
+      status.state = next
+      status.dispatchEvent(new Event('change'))
+    }
+  }
+
+  it('says how it is, and again when somebody allows it in the browser\'s settings', async () => {
+    const change = stubPermission('denied')
+    const heard = vi.fn()
+    const stop = watchLocationPermission(heard)
+    await Promise.resolve()
+    expect(heard.mock.calls).toEqual([['denied']])
+    change('granted')
+    expect(heard).toHaveBeenLastCalledWith('granted')
+    stop()
+    change('denied')
+    expect(heard).toHaveBeenCalledTimes(2)
+  })
+
+  it('says nothing in a browser that cannot tell', async () => {
+    const heard = vi.fn()
+    stubPermission(new TypeError('not a permission'))
+    watchLocationPermission(heard)
+    await Promise.resolve()
+    vi.stubGlobal('navigator', {})
+    expect(() => watchLocationPermission(heard)()).not.toThrow()
+    expect(heard).not.toHaveBeenCalled()
   })
 })
 
@@ -219,11 +262,38 @@ describe('getDevicePosition, while a watch is running', () => {
   })
 })
 
+// Chrome hands a position to a page once. Taken by the question "where am I", it is not told again to a
+// watch that starts in the same moment, until the device moves.
+describe('watchDevicePosition, right after getDevicePosition', () => {
+  const ask = async () => {
+    const browser = stubWatching()
+    browser.getCurrentPosition.mockImplementation((ok: PositionCallback) => ok({ coords: { latitude: 41.1, longitude: -8.6, accuracy: 12.4 } } as GeolocationPosition))
+    await getDevicePosition()
+    return browser
+  }
+
+  it('starts with what was just found', async () => {
+    await ask()
+    const trip = listen()
+    await Promise.resolve()
+    expect(trip.onFix).toHaveBeenCalledExactlyOnceWith({ lat: 41.1, lng: -8.6, accuracyM: 12 })
+  })
+
+  it('waits for the browser when that was a while ago: somebody may have moved on', async () => {
+    vi.useFakeTimers()
+    await ask()
+    vi.advanceTimersByTime(6_000)
+    const trip = listen()
+    await Promise.resolve()
+    expect(trip.onFix).not.toHaveBeenCalled()
+  })
+})
+
 describe('browserApi', () => {
   // Each client asks for a session of its own, and one of them signing out would be news to nobody.
   it('is one client for the whole page', () => {
     expect(browserApi('http://api.test')).toBe(browserApi('http://api.test'))
-    expect(browserDeps('http://api.test').api).toBe(browserApi('http://api.test'))
+    expect(browserDeps('http://api.test', memoryTrail()).api).toBe(browserApi('http://api.test'))
     expect(browserApi('http://other.test')).not.toBe(browserApi('http://api.test'))
   })
 })
@@ -250,28 +320,107 @@ describe('tripPasses', () => {
   })
 })
 
+describe('leftTrips', () => {
+  it('remembers a code and a name, and forgets them', () => {
+    leftTrips.write({ code: 'K7M2PQ4T', name: 'SoHo, Dec 23' })
+    expect(leftTrips.read()).toEqual({ code: 'K7M2PQ4T', name: 'SoHo, Dec 23' })
+    leftTrips.write(null)
+    expect(leftTrips.read()).toBeNull()
+    expect(localStorage.length).toBe(0)
+  })
+})
+
 describe('plannerPrefs', () => {
-  it('round-trips the radius (with its unit system) and the travel mode — nothing else', () => {
-    const prefs = { radius: { value: 5, unit: 'mi' as const }, travelMode: 'drive' as const, timeFormat: '12h' as const, temperatureUnit: 'c' as const }
+  const prefs = { units: 'imperial' as const, timeFormat: '12h' as const, temperatureUnit: 'c' as const, reach: { mode: 'drive' as const, minutes: 20 } }
+
+  it('round-trips how things are shown and how far to look, and nothing else', () => {
     plannerPrefs.save(prefs)
     expect(plannerPrefs.load()).toEqual(prefs)
     expect(Object.keys(localStorage)).toEqual(['odyssey.prefs'])
-    expect(JSON.parse(localStorage.getItem('odyssey.prefs')!)).toEqual({ value: 5, unit: 'mi', travelMode: 'drive', timeFormat: '12h', temperatureUnit: 'c' })
+    expect(JSON.parse(localStorage.getItem('odyssey.prefs')!)).toEqual(prefs)
   })
 
-  it('migration: preferences stored before the clock / temperature keys existed load without them', () => {
+  it('reads what an earlier version kept: the radius becomes the nearest of the eight', () => {
     localStorage.setItem('odyssey.prefs', '{"value":3,"unit":"mi","travelMode":"walk"}')
-    expect(plannerPrefs.load()).toEqual({ radius: { value: 3, unit: 'mi' }, travelMode: 'walk' })
+    expect(plannerPrefs.load()).toEqual({ units: 'imperial', reach: { mode: 'walk', minutes: 60 } })
+    localStorage.setItem('odyssey.prefs', '{"value":2,"unit":"km","travelMode":"walk","timeFormat":"24h","temperatureUnit":"c"}')
+    expect(plannerPrefs.load()).toEqual({ units: 'metric', reach: { mode: 'walk', minutes: 30 }, timeFormat: '24h', temperatureUnit: 'c' })
+    localStorage.setItem('odyssey.prefs', '{"value":2,"unit":"km","travelMode":"drive"}')
+    expect(plannerPrefs.load()).toEqual({ units: 'metric', reach: { mode: 'drive', minutes: 10 } })
   })
 
   it('ignores junk and survives blocked storage', () => {
-    localStorage.setItem('odyssey.prefs', '{"value":"big","unit":"parsecs","travelMode":"teleport","timeFormat":"13h","temperatureUnit":"k"}')
+    localStorage.setItem('odyssey.prefs', '{"value":"big","unit":"parsecs","travelMode":"teleport","timeFormat":"13h","temperatureUnit":"k","reach":{"mode":"walk","minutes":31}}')
     expect(plannerPrefs.load()).toEqual({})
     localStorage.setItem('odyssey.prefs', 'not json')
     expect(plannerPrefs.load()).toBeNull()
 
     vi.stubGlobal('localStorage', { getItem: () => { throw new Error('blocked') }, setItem: () => { throw new Error('blocked') }, clear: () => {} })
     expect(plannerPrefs.load()).toBeNull()
-    expect(() => plannerPrefs.save({ radius: { value: 2, unit: 'km' }, travelMode: 'walk', timeFormat: '24h', temperatureUnit: 'c' })).not.toThrow()
+    expect(() => plannerPrefs.save(prefs)).not.toThrow()
+  })
+})
+
+describe('browserDayStore', () => {
+  const day: StoredDay = {
+    version: 1, changedAt: '2026-12-23T17:40:00.000Z', picks: [ART], day: null, place: SOHO, placeSource: 'typed', zone: NEW_YORK_ZONE,
+    when: { kind: 'now' }, reach: { mode: 'walk', minutes: 30 }, dayMode: null,
+  }
+
+  it('keeps one day under one key', () => {
+    expect(browserDayStore.load()).toBeNull()
+    expect(browserDayStore.save(day)).toBe(true)
+    expect(browserDayStore.load()).toEqual(day)
+    expect(Object.keys(localStorage)).toEqual(['odyssey.day'])
+    browserDayStore.clear()
+    expect(localStorage.length).toBe(0)
+  })
+
+  it('removes what it cannot read', () => {
+    localStorage.setItem('odyssey.day', '{"version":0}')
+    expect(browserDayStore.load()).toBeNull()
+    expect(localStorage.getItem('odyssey.day')).toBeNull()
+  })
+
+  it('says when it could not be kept, and leaves no older day behind', () => {
+    browserDayStore.save(day)
+    const storage = localStorage
+    vi.stubGlobal('localStorage', {
+      removeItem: (key: string) => storage.removeItem(key),
+      setItem: () => { throw new DOMException('full', 'QuotaExceededError') },
+    })
+    expect(browserDayStore.save(day)).toBe(false)
+    vi.unstubAllGlobals()
+    expect(localStorage.getItem('odyssey.day')).toBeNull()
+  })
+
+  it('works, without keeping anything, where storage is blocked', () => {
+    vi.stubGlobal('localStorage', new Proxy({}, { get() { throw new Error('blocked') } }))
+    expect(browserDayStore.load()).toBeNull()
+    expect(browserDayStore.save(day)).toBe(false)
+    expect(() => browserDayStore.clearEverywhere()).not.toThrow()
+    vi.unstubAllGlobals()
+  })
+
+  it('tells the other tabs when somebody signs out, and only then', () => {
+    const heard = vi.fn()
+    const stop = onForgottenElsewhere(heard)
+    /** What another tab hears of a change made in this one. */
+    const pass = (newValue: string | null) => window.dispatchEvent(new StorageEvent('storage', { key: 'odyssey.day', newValue }))
+    const written: (string | null)[] = []
+    vi.stubGlobal('localStorage', { setItem: (_: string, value: string) => written.push(value), removeItem: () => written.push(null) })
+
+    browserDayStore.save(day)
+    browserDayStore.clear()
+    written.splice(0).forEach(pass)
+    expect(heard).not.toHaveBeenCalled()
+
+    browserDayStore.clearEverywhere()
+    expect(written.at(-1)).toBeNull()
+    written.splice(0).forEach(pass)
+    expect(heard).toHaveBeenCalledTimes(1)
+    stop()
+    pass('forget')
+    expect(heard).toHaveBeenCalledTimes(1)
   })
 })

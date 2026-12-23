@@ -1,22 +1,13 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
-import { usePlannerStore } from '~/stores/planner'
-
-// A real address for the legal section, so it can be linked to, shared and indexed — and
-// given to Google, which requires a privacy policy URL before an OAuth app may leave testing
-// mode. The panel opens over the app rather than replacing it, so the link lands somewhere
-// alive rather than on a bare page of text.
-const planner = usePlannerStore()
-
-onMounted(() => planner.openAbout('legal'))
-
+// A page of its own: it can be linked to and indexed, and Google asks for the address of a privacy
+// policy before an OAuth app may leave testing mode.
 const url = 'https://odyssey.eugenebednik.com/legal'
 
 useHead({
-  title: 'Odyssey | Legal',
+  title: 'Odyssey | Terms',
   meta: [
     { name: 'description', content: 'Terms, disclaimers and attributions for Odyssey.' },
-    { property: 'og:title', content: 'Odyssey | Legal' },
+    { property: 'og:title', content: 'Odyssey | Terms' },
     { property: 'og:description', content: 'Terms, disclaimers and attributions for Odyssey.' },
     { property: 'og:url', content: url },
   ],
@@ -25,5 +16,5 @@ useHead({
 </script>
 
 <template>
-  <PlannerScreen />
+  <InfoPage page="terms" />
 </template>

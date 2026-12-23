@@ -1,138 +1,92 @@
+<script lang="ts">
+import { lazy } from '~/lib/lazy'
+
+// Once for the whole site: coming back from another page, the step is there at once.
+const WhereScreen = lazy(() => import('~/components/WhereScreen.vue'))
+const PickScreen = lazy(() => import('~/components/PickScreen.vue'))
+const PickBar = lazy(() => import('~/components/PickBar.vue'))
+const DayScreen = lazy(() => import('~/components/DayScreen.vue'))
+const DayBar = lazy(() => import('~/components/DayBar.vue'))
+const TripRunning = lazy(() => import('~/components/TripRunning.vue'), { quiet: true })
+</script>
+
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useIsMobile } from '~/composables/useIsMobile'
-import { panelPadding } from '~/lib/mapCamera'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import AppFrame from '~/components/AppFrame.vue'
+import SayScreen from '~/components/SayScreen.vue'
+import StepBar from '~/components/StepBar.vue'
+import { useFrame } from '~/composables/useFrame'
+import { fetchAhead } from '~/lib/lazy'
+import { plannerScene } from '~/lib/mapScene'
 import { usePlannerStore } from '~/stores/planner'
-import { useTripStore } from '~/stores/trip'
 
-// One screen, one state machine (lib/planner.ts). 2a and 2b differ only in chrome.
+// The three steps. Which one is on screen, how its panel stands and what is on the map: everything
+// else is in the frame or in the step itself.
 const planner = usePlannerStore()
-const isMobile = useIsMobile()
-// Group-trip pins ride on the same map as everything else.
-const trips = useTripStore()
+const { wide, touch } = useFrame()
 
-/**
- * The desktop trip dock, folded or open. It shares the right-hand column with the venue card,
- * so it folds while a card is open. Otherwise a trip remembers its own "Hide", and with no trip
- * it starts folded for somebody who is not signed in: a first visit gets one place to start.
- * `null` means nobody has chosen yet.
- */
-const dockHiddenByHand = ref<boolean | null>(null)
-const dockQuiet = computed(() => !trips.account && !trips.trip && !trips.joining && !trips.left && !trips.notice && !trips.error)
-const dockCollapsed = computed(() => {
-  if (planner.hasSel) return true
-  if (trips.trip) return trips.panelHidden
-  return dockHiddenByHand.value ?? dockQuiet.value
+/** The first question is on screen and can be answered: from now on code may be fetched that it does not need. */
+const later = ref(false)
+let idle: ReturnType<typeof setTimeout> | undefined
+onMounted(() => {
+  planner.start()
+  planner.enter()
+  later.value = true
+  idle = setTimeout(fetchAhead, 2000)
 })
-// Something the dock has to say (an invite opened, a problem, a trip ending) opens it again.
-watch(() => [trips.joining, trips.error, trips.notice], (next) => {
-  if (next.some(Boolean)) {
-    dockHiddenByHand.value = false
-    trips.showPanel()
+onBeforeUnmount(() => {
+  clearTimeout(idle)
+  planner.leave()
+})
+
+const frame = ref<InstanceType<typeof AppFrame> | null>(null)
+/** Pointed at, in the list or on the map. */
+const hot = ref<string | null>(null)
+
+const shape = computed(() => {
+  switch (planner.screen) {
+    case 'say': return planner.place ? 'card' : 'middle'
+    case 'where': return 'middle'
+    // Only words and one button: no need to cover the map with an empty sheet.
+    case 'pick': return !planner.searching && (planner.current?.state === 'empty' || planner.problem?.boxed === false) ? 'content' : 'sheet'
+    case 'day': return 'sheet'
   }
 })
-
-function expandDock(): void {
-  if (planner.hasSel) planner.clearSelection()
-  if (trips.trip) trips.showPanel()
-  dockHiddenByHand.value = false
-}
-
-function collapseDock(): void {
-  if (trips.trip) trips.hidePanel()
-  else dockHiddenByHand.value = true
-}
-
-const padding = computed(() =>
-  panelPadding({
-    mobile: isMobile.value, sheetHeight: planner.sheetHeight, hasDetail: planner.hasSel, hasLocation: planner.hasLoc,
-    hasDock: !isMobile.value && !dockCollapsed.value,
-  }),
-)
-
-// On small screens the radar has no handles and always sits on the user: the slider resizes it.
-// Shrinking the window while the search area is moved snaps it back.
-watch(isMobile, (mobile) => {
-  if (mobile) planner.recenterSearchArea()
+/** Each search is a step of its own. */
+const step = computed(() => (planner.screen === 'pick' ? `pick ${planner.current?.id ?? 0}` : planner.screen))
+const scrollKey = computed(() => (planner.screen === 'pick' ? `${step.value} ${planner.searching}` : step.value))
+const share = computed<[number, number]>(() => (planner.screen === 'day' ? [0.67, 0.72] : [0.67, 0.69]))
+const focus = computed(() => {
+  if (planner.screen === 'say' && !touch.value) return ['[name=q]']
+  if (planner.screen === 'where' && (planner.locationBlocked || planner.placeError)) return ['#ody-place']
+  return []
 })
+const scene = computed(() => plannerScene(planner, { hot: hot.value, phone: !wide.value }))
 
-/** Focus goes back to whichever "About" / "Legal" button opened the panel. */
-function closeAbout() {
-  const section = planner.aboutSection
-  planner.closeAbout()
-  void nextTick(() => document.querySelector<HTMLElement>(`[data-test=open-${section}]`)?.focus())
+function press(id: string) {
+  if (planner.screen === 'day') planner.openStop(id)
+  // A list that is about to be replaced cannot be opened, on the map as little as in the panel.
+  else if (planner.screen === 'pick' && !planner.searching && planner.current?.state !== 'empty') planner.openRow(id)
+  else return
+  frame.value?.show()
 }
-
-/** Cancel / Esc / scrim: nothing changed, and focus goes back to the pill that opened the dialog. */
-function cancelLocationDialog() {
-  planner.cancelLocationDialog()
-  void nextTick(() => document.querySelector<HTMLElement>('[data-test=location-pill]')?.focus())
-}
-
-let clock: ReturnType<typeof setInterval> | undefined
-onMounted(() => {
-  void planner.init()
-  clock = setInterval(() => void planner.tick(), 15_000)
-})
-onBeforeUnmount(() => clearInterval(clock))
 </script>
 
 <template>
-  <main class="ody-app" :class="{ 'is-mobile': isMobile }">
-    <!-- Every page gets a heading; the wordmark is drawn, not marked up as one. -->
-    <h1 class="ody-sr">Odyssey: what is open around you, planned into a day</h1>
-    <MapCanvas
-      :user="planner.loc" :center="planner.center" :venues="planner.venues" :radius="planner.radius" :radius-meters="planner.radiusMeters"
-      :area-moved="planner.areaMoved" :plan-path="trips.isMember ? trips.routePath : planner.planPath"
-      :stops="trips.isMember ? trips.sharedStops : undefined" :heading-for="trips.route?.stop.index ?? null"
-      :padding="padding" :dimmed="!planner.hasLoc" :mobile="isMobile"
-      :members="trips.pins" @select="planner.select"
-      @preview-radius="planner.previewRadius" @preview-center="planner.previewSearchCenter" @commit-area="planner.commitSearchArea()"
-      @recenter-area="planner.recenterSearchArea()"
-    />
-
-    <!-- First run: no location, not dismissible. From the pill: over the live screen, dismissible, changes nothing until a new place resolves. -->
-    <LocationGate
-      v-if="planner.needsLoc || (planner.locDialog && !planner.locating)" v-model="planner.locText" :busy="planner.locBusy" :mobile="isMobile"
-      :current="planner.loc ? { name: planner.locNamed ? planner.loc.label : planner.placeName, source: planner.locSource } : null"
-      :copyright="planner.legal.copyright" :covered="!!planner.aboutSection"
-      @submit="planner.submitLocation" @use-device="planner.useDevice()" @cancel="cancelLocationDialog"
-      @about="planner.openAbout"
-    />
-
-    <!-- The wait can be twelve seconds, and the browser may be showing its own permission
-         prompt, so there is always a way to stop waiting and type the place instead. -->
-    <div
-      v-if="planner.locating" class="ody-glass ody-fx ody-locating" role="status" data-test="locating"
-    >
-      <span class="ody-locating-line"><span class="ody-dot" /><span class="ody-dot" /><span class="ody-dot" />Finding where you are…</span>
-      <button type="button" class="btn btn-ghost" data-test="type-instead" @click="planner.stopLocating()">Type a place instead</button>
-    </div>
-
-    <template v-if="planner.hasLoc && planner.loc">
-      <MobileChrome v-if="isMobile" />
-      <template v-else>
-        <DesktopConsole />
-        <GroupTripDock :collapsed="dockCollapsed" @expand="expandDock" @collapse="collapseDock" />
-        <!-- Centred on the map between the console (430px) and the right-hand column (380px),
-             not on the window, which put it over the console's own controls below 1100px. -->
-        <LocationPill
-          :label="planner.naming ? planner.placeName : planner.loc.label" :coords="planner.locNamed || planner.naming ? null : planner.loc" :source="planner.locSource" class="ody-fx ody-desk-pill"
-          @change="planner.changeLocation()"
-        />
-        <DetailCard
-          v-if="planner.selected" :key="planner.selected.venue.id" :view="planner.selected" :mode="planner.travelMode" class="ody-detail-under-dock"
-          @change-mode="planner.setTravelMode" @pick="planner.togglePick" @notify="planner.notify" @close="planner.clearSelection()"
-        />
-      </template>
+  <!-- As the server sends it, this is the first question. A day this browser keeps comes in its place once it
+       is mounted, and until then the question is covered (lib/early.ts). -->
+  <AppFrame
+    ref="frame" :shape="shape" :scene="scene" :step="step" :scroll-key="scrollKey" :share="share" :focus="focus" @press="press" @hot="hot = $event"
+  >
+    <template #top><StepBar /></template>
+    <TripRunning v-if="later" />
+    <SayScreen v-if="planner.screen === 'say'" />
+    <WhereScreen v-else-if="planner.screen === 'where'" />
+    <PickScreen v-else-if="planner.screen === 'pick'" :hot="hot" @hot="hot = $event" />
+    <DayScreen v-else :hot="hot" @hot="hot = $event" />
+    <template v-if="planner.screen === 'pick' || planner.screen === 'day'" #bar>
+      <PickBar v-if="planner.screen === 'pick'" />
+      <DayBar v-else />
     </template>
-
-    <AboutPanel
-      v-if="planner.aboutSection" :content="planner.legal" :section="planner.aboutSection" @close="closeAbout"
-    />
-
-    <!-- Popovers that must escape a clipping panel (mobile sheet) teleport here. -->
-    <div id="ody-overlays" style="position: absolute; inset: 0; pointer-events: none; z-index: 30" />
-    <NoticeToast :notice="planner.notice" @dismiss="planner.dismissNotice()" />
-  </main>
+  </AppFrame>
 </template>

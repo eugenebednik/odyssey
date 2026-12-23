@@ -1,0 +1,12 @@
+<!-- What a page that is made in the browser (/p/…, /auth/…) shows until its code is there. -->
+<style>
+  .ody-wait { position: fixed; inset: 0; display: grid; place-content: center; gap: 12px; background: #0d0f19; color: #e9e9ed; font: 500 18px/1.4 Inter, system-ui, sans-serif; }
+  .ody-wait i { display: block; width: 240px; height: 2px; background: linear-gradient(90deg, transparent, #9184d9, transparent) 0 0 / 200% 100%; animation: ody-wait 1.3s linear infinite; }
+  .ody-wait a { color: #b5abfc; font-size: 15px; }
+  .ody-wait span, .ody-wait a { display: none; }
+  .ody-dead .ody-wait span, .ody-dead .ody-wait a { display: block; }
+  .ody-dead .ody-wait i { display: none; }
+  @keyframes ody-wait { from { background-position: 200% 0; } to { background-position: 0 0; } }
+  @media (prefers-reduced-motion: reduce) { .ody-wait i { animation: none; } }
+</style>
+<div class="ody-wait">Odyssey<i></i><span>didn't load. Check your connection.</span><a href="">Load it again</a></div>

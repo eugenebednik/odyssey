@@ -14,7 +14,14 @@ export interface Size {
   height: number
 }
 
-/** Screen area covered by the glass panels, in px from each edge. */
+export interface Rect {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
+/** Screen area covered by the panels, in px from each edge. */
 export interface Padding {
   top: number
   right: number
@@ -22,55 +29,38 @@ export interface Padding {
   left: number
 }
 
-const CONSOLE_WIDTH = 410 + 20
-const DETAIL_WIDTH = 320 + 20
-const DOCK_WIDTH = 340 + 20
+const NOTHING: Padding = { top: 0, right: 0, bottom: 0, left: 0 }
 
 /**
- * Keeps pins out from under the panels: left console (+ detail card or group-trip dock) on
- * desktop, pills + sheet on mobile. The card and the dock share the right-hand column (the dock
- * folds away while a card is open), so the one showing is what counts.
+ * What is left of the map beside the things that lie over it (the column or the sheet, the step
+ * bar), from their real rectangles: they are as high and as wide as their content and the text size
+ * make them. Every one of them stands at an edge, so each is cut off on the side that leaves the most.
  */
-export function panelPadding(options: { mobile: boolean; sheetHeight: number; hasDetail: boolean; hasLocation: boolean; hasDock?: boolean }): Padding {
-  if (options.mobile) {
-    return { top: 190, right: 28, bottom: (options.hasLocation ? options.sheetHeight : 0) + 28, left: 28 }
+export function freeArea(map: Rect, covers: readonly Rect[], margin = 28): Padding {
+  let free: Rect = { ...map }
+  const area = (r: Rect) => Math.max(0, r.right - r.left) * Math.max(0, r.bottom - r.top)
+  for (const cover of [...covers].sort((a, b) => area(b) - area(a))) {
+    if (cover.left >= free.right || cover.right <= free.left || cover.top >= free.bottom || cover.bottom <= free.top) continue
+    const cuts: Rect[] = [
+      { ...free, left: cover.right }, { ...free, right: cover.left }, { ...free, top: cover.bottom }, { ...free, bottom: cover.top },
+    ]
+    free = cuts.reduce((best, cut) => (area(cut) > area(best) ? cut : best))
   }
+  // All of it is covered: then the middle of the map is as good as any other place.
+  if (area(free) === 0) return { ...NOTHING }
   return {
-    top: 84,
-    right: (options.hasDetail ? DETAIL_WIDTH : options.hasDock ? DOCK_WIDTH : 0) + 48,
-    bottom: 56,
-    left: (options.hasLocation ? CONSOLE_WIDTH : 0) + 48,
+    top: free.top - map.top + margin, right: map.right - free.right + margin, bottom: map.bottom - free.bottom + margin, left: free.left - map.left + margin,
   }
+}
+
+/** The same area as a rectangle in px of the map, for the names on the pins. */
+export function freeRect(size: Size, padding: Padding): Rect {
+  return { left: padding.left, top: padding.top, right: size.width - padding.right, bottom: size.height - padding.bottom }
 }
 
 /** Offset of the unobstructed area's centre from the container's centre. */
 export function safeCenterShift(padding: Padding): Point {
   return { x: (padding.left - padding.right) / 2, y: (padding.top - padding.bottom) / 2 }
-}
-
-export function isInSafeArea(point: Point, size: Size, padding: Padding): boolean {
-  return (
-    point.x >= padding.left &&
-    point.x <= size.width - padding.right &&
-    point.y >= padding.top &&
-    point.y <= size.height - padding.bottom
-  )
-}
-
-/**
- * How far the map content has to slide (px) so that `point` lands in the middle of the
- * unobstructed area. `null` when it is already visible there — selecting an on-screen venue
- * must not move the camera. `force` is the re-centre button.
- */
-export function revealDelta(point: Point, size: Size, padding: Padding, force = false): Point | null {
-  if (!force && isInSafeArea(point, size, padding)) return null
-  const shift = safeCenterShift(padding)
-  return { x: size.width / 2 + shift.x - point.x, y: size.height / 2 + shift.y - point.y }
-}
-
-/** The same move expressed for a camera API: the container pixel that must become the new centre. */
-export function centerAfterReveal(delta: Point, size: Size): Point {
-  return { x: size.width / 2 - delta.x, y: size.height / 2 - delta.y }
 }
 
 /** Has `point` (the user's position on screen) drifted from the middle of the unobstructed area? */
@@ -96,8 +86,12 @@ export function createCameraTracker() {
     beginProgrammatic() {
       programmatic = true
     },
-    /** Map `dragstart` / `zoom_changed`. */
-    onCameraChange() {
+    /**
+     * Map `dragstart` / `zoom_changed`. `byHand` = it can only have been the person: after a fit
+     * that changed nothing there is no `idle`, and what they do next would pass for the app's own.
+     */
+    onCameraChange(byHand = false) {
+      if (byHand) programmatic = false
       if (!programmatic) userMoved = true
     },
     /** Map `idle`. `away` = the user's dot is off its framed spot (see `isAway`). */
@@ -113,7 +107,7 @@ export function createCameraTracker() {
   }
 }
 
-/** Fitting (a day's loop, a 160 km radar) may zoom far further out than the wheel lets the user go. */
+/** Fitting (a day's loop, everyone in a trip) may zoom far further out than the wheel lets the user go. */
 export const MIN_FIT_ZOOM = 0.002
 export const MIN_ZOOM = 0.5
 export const MAX_ZOOM = 6
@@ -174,7 +168,7 @@ export function createPanZoom() {
     panTo(next: Point) {
       offset.value = { ...next }
     },
-    /** Programmatic framing (fitPoints). */
+    /** Programmatic framing (`fit`). */
     setView(view: { zoom: number; offset: Point }) {
       zoom.value = view.zoom
       offset.value = { ...view.offset }
@@ -188,21 +182,22 @@ export function createPanZoom() {
 }
 
 /**
- * View for the placeholder map that fits `points` (px offsets from the user anchor at zoom 1) into
- * the area the panels leave free. A point lands on screen at `anchor + point × zoom + offset`.
+ * The view that has all `points` in the free area. They are px offsets from `anchor` at zoom 1, and
+ * one lands on screen at `anchor + point × zoom + offset`.
  */
-export function fitPoints(points: Point[], size: Size, padding: Padding, anchor: Point): { zoom: number; offset: Point } | null {
+export function fit(points: readonly Point[], size: Size, free: Padding, anchor: Point): { zoom: number; offset: Point } | null {
   if (points.length === 0) return null
   const xs = points.map((p) => p.x)
   const ys = points.map((p) => p.y)
   const box = { left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) }
-  const free = { width: Math.max(40, size.width - padding.left - padding.right), height: Math.max(40, size.height - padding.top - padding.bottom) }
-  const zoom = Math.min(MAX_ZOOM, Math.max(MIN_FIT_ZOOM, Math.min(free.width / Math.max(1, box.right - box.left), free.height / Math.max(1, box.bottom - box.top))))
-  const middle = { x: padding.left + free.width / 2, y: padding.top + free.height / 2 }
+  const width = Math.max(40, size.width - free.left - free.right)
+  const height = Math.max(40, size.height - free.top - free.bottom)
+  const zoom = Math.min(MAX_ZOOM, Math.max(MIN_FIT_ZOOM, Math.min(width / Math.max(1, box.right - box.left), height / Math.max(1, box.bottom - box.top))))
   return {
     zoom,
-    offset: { x: middle.x - anchor.x - ((box.left + box.right) / 2) * zoom, y: middle.y - anchor.y - ((box.top + box.bottom) / 2) * zoom },
+    offset: {
+      x: free.left + width / 2 - anchor.x - ((box.left + box.right) / 2) * zoom,
+      y: free.top + height / 2 - anchor.y - ((box.top + box.bottom) / 2) * zoom,
+    },
   }
 }
-
-export type PanZoom = ReturnType<typeof createPanZoom>

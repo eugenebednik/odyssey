@@ -134,5 +134,3 @@ export function createLegalLoader(options: LegalLoaderOptions) {
 
   return { cached, refresh }
 }
-
-export type LegalLoader = ReturnType<typeof createLegalLoader>

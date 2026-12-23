@@ -3,6 +3,7 @@ import type {
   ApiErrorEnvelope,
   ContextResponse,
   Coordinates,
+  CreatedPlanLink,
   LocationSearchResponse,
   MemberRoute,
   PlanLink,
@@ -10,11 +11,10 @@ import type {
   PlanRequest,
   PlanResponse,
   ReverseLocationResponse,
-  SavedPlan,
-  SavedPlanPayload,
   SessionResponse,
   SignInResponse,
   Trip,
+  TripPlan,
   TripResponse,
   TravelTimesRequest,
   TravelTimesResponse,
@@ -55,11 +55,13 @@ export function describeError(err: unknown): { label: string; message: string } 
   }
   switch (err.code) {
     case 'network_error':
-      return { label: 'Offline', message: "Can't reach Odyssey. Check your connection and try again." }
+      return { label: 'Offline', message: 'You seem to be offline.' }
+    case 'timeout':
+      return { label: 'Too slow', message: 'It took too long.' }
     case 'rate_limited':
       return {
         label: 'Slow down',
-        message: err.retryAfter ? `Too many requests — try again in ${err.retryAfter}s.` : 'Too many requests — try again in a moment.',
+        message: err.retryAfter ? `That was a lot at once. Try again in ${err.retryAfter} seconds.` : 'That was a lot at once. Try again in a moment.',
       }
     case 'location_not_found':
       return { label: 'Not found', message: "I couldn't find that place. Try a city or neighbourhood." }
@@ -73,15 +75,15 @@ export function describeError(err: unknown): { label: string; message: string } 
     // Group trips and accounts. The API writes these for people to read and they never leak
     // internals, so the useful ones are worth saying rather than flattening.
     case 'trip_ended':
-      return { label: 'Trip ended', message: 'This trip has ended. The host closed it.' }
+      return { label: 'Trip ended', message: 'The host ended this trip.' }
     case 'trip_not_found':
-      return { label: 'Trip not found', message: 'That trip link is not valid any more. It may have expired or been ended.' }
+      return { label: 'Trip not found', message: "This invite doesn't work any more." }
     case 'not_a_member':
       return { label: 'Not in this trip', message: 'Open the invite link again to rejoin this trip.' }
     case 'not_the_host':
       return { label: 'Host only', message: 'Only the person who started this trip can end it.' }
     case 'trip_full':
-      return { label: 'Trip is full', message: 'This trip already has as many people as it can hold.' }
+      return { label: 'Trip is full', message: 'This trip is full. Ask your friend to make room.' }
     case 'sign_in_required':
       return { label: 'Sign in', message: 'Sign in to start a group trip.' }
     case 'sign_in_unavailable':
@@ -102,7 +104,7 @@ export function describeError(err: unknown): { label: string; message: string } 
       // A 5xx is ours, not theirs, and saying so is more use than "try again" — which for a
       // long time was all anyone was told, whatever had actually happened.
       return err.status >= 500
-        ? { label: 'Odyssey is having trouble', message: 'Something went wrong at our end. Try again in a moment.' }
+        ? { label: 'Odyssey is having trouble', message: 'Something went wrong on our side. Try again in a moment.' }
         : { label: 'Something went wrong', message: 'Please try again.' }
     }
   }
@@ -171,6 +173,20 @@ export function browserTokenStore(key = 'odyssey.auth'): TokenStore {
       }
     },
   }
+}
+
+/** How long an answer may take. A search and a plan ask a language model and Google first. */
+const TIMEOUT_MS = 15_000
+const SLOW_TIMEOUT_MS = 35_000
+/** The first request of a visit can find the API asleep. */
+const SESSION_TIMEOUT_MS = 30_000
+
+interface RequestOptions {
+  method?: string
+  accept?: string
+  headers?: Record<string, string>
+  signal?: AbortSignal
+  timeoutMs?: number
 }
 
 export interface ApiClientOptions {
@@ -255,12 +271,12 @@ export class ApiClient {
   }
 
   me(): Promise<{ account: Account }> {
-    return this.call('/v1/me', undefined, 'GET')
+    return this.call('/v1/me', undefined, { method: 'GET' })
   }
 
-  /** Erasure: the account, its trips, everyone's positions in them, and its saved plans. */
+  /** Erasure: the account, its trips, and everyone's positions in them. */
   async deleteAccount(): Promise<void> {
-    await this.call('/v1/me', undefined, 'DELETE')
+    await this.call('/v1/me', undefined, { method: 'DELETE' })
     this.signOut()
   }
 
@@ -271,11 +287,25 @@ export class ApiClient {
   }
 
   myTrips(): Promise<{ trips: Trip[] }> {
-    return this.call('/v1/trips', undefined, 'GET')
+    return this.call('/v1/trips', undefined, { method: 'GET' })
   }
 
   joinTrip(code: string, displayName: string): Promise<TripResponse> {
     return this.call(`/v1/trips/${encodeURIComponent(code)}/join`, { displayName })
+  }
+
+  /**
+   * Whether an invite still leads anywhere, asked before anybody types a name for it. The answer
+   * is yes or no: not what the trip is called, whose it is, or how many are in it.
+   */
+  async tripIsOpen(code: string): Promise<boolean> {
+    try {
+      await this.call(`/v1/trips/${encodeURIComponent(code)}/open`, undefined, { method: 'GET' })
+      return true
+    } catch (err) {
+      if (err instanceof ApiError && (err.code === 'trip_not_found' || err.code === 'trip_ended')) return false
+      throw err
+    }
   }
 
   trip(code: string, pass: string): Promise<{ trip: Trip }> {
@@ -299,7 +329,7 @@ export class ApiClient {
   }
 
   /** Puts the day plan on the trip, where everyone in it sees the same one. */
-  sharePlan(code: string, pass: string, title: string, plan: SavedPlanPayload): Promise<{ trip: Trip }> {
+  sharePlan(code: string, pass: string, title: string, plan: TripPlan): Promise<{ trip: Trip }> {
     return this.withPass(`/v1/trips/${encodeURIComponent(code)}/plan`, { title, plan }, pass, 'PUT')
   }
 
@@ -324,57 +354,53 @@ export class ApiClient {
 
   /** Opens /p/{id}. An expired link and a wrong one both come back as `shared_plan_not_found`. */
   planLink(id: string): Promise<{ sharedPlan: PlanLink }> {
-    return this.call(`/v1/plans/shared/${encodeURIComponent(id)}`, undefined, 'GET')
+    return this.call(`/v1/plans/shared/${encodeURIComponent(id)}`, undefined, { method: 'GET' })
   }
 
-  // ---- saved plans -------------------------------------------------------------
-
-  savePlan(title: string, plan: SavedPlanPayload): Promise<{ plan: SavedPlan }> {
-    return this.call('/v1/plans/saved', { title, plan })
+  /** Makes /p/{id}: the stops and their times, for 30 days, for anyone who has the link. */
+  sharePlanLink(title: string, plan: TripPlan): Promise<{ sharedPlan: CreatedPlanLink }> {
+    return this.call('/v1/plans/shared', { title, plan })
   }
 
-  savedPlans(): Promise<{ plans: SavedPlan[] }> {
-    return this.call('/v1/plans/saved', undefined, 'GET')
+  // ---- planning ----------------------------------------------------------------
+  // What a person can stop, or can make out of date by asking for something else, takes a signal.
+
+  /**
+   * Gets the session before anybody needs it. It is also what wakes the API, which can take
+   * seconds, while the person is still typing.
+   */
+  async warmUp(): Promise<void> {
+    await this.ensureToken().catch(() => {})
   }
 
-  deleteSavedPlan(id: string): Promise<{ deleted: boolean }> {
-    return this.call(`/v1/plans/saved/${encodeURIComponent(id)}`, undefined, 'DELETE')
+  searchLocations(query: string, signal?: AbortSignal): Promise<LocationSearchResponse> {
+    return this.call('/v1/locations/search', { query }, { signal })
   }
 
-  searchLocations(query: string): Promise<LocationSearchResponse> {
-    return this.post('/v1/locations/search', { query })
+  reverseLocation(coords: Coordinates, signal?: AbortSignal): Promise<ReverseLocationResponse> {
+    return this.call('/v1/locations/reverse', { lat: coords.lat, lng: coords.lng }, { signal })
   }
 
-  reverseLocation(coords: Coordinates): Promise<ReverseLocationResponse> {
-    return this.post('/v1/locations/reverse', { lat: coords.lat, lng: coords.lng })
+  context(location: Coordinates, localTime: string, signal?: AbortSignal): Promise<ContextResponse> {
+    return this.call('/v1/context', { location: { lat: location.lat, lng: location.lng }, localTime }, { signal })
   }
 
-  context(location: Coordinates, localTime: string): Promise<ContextResponse> {
-    return this.post('/v1/context', { location: { lat: location.lat, lng: location.lng }, localTime })
+  searchVenues(request: VenueSearchRequest, signal?: AbortSignal): Promise<VenueSearchResponse> {
+    return this.call('/v1/venues/search', request, { signal, timeoutMs: SLOW_TIMEOUT_MS })
   }
 
-  searchVenues(request: VenueSearchRequest): Promise<VenueSearchResponse> {
-    return this.post('/v1/venues/search', request)
+  travelTimes(request: TravelTimesRequest, signal?: AbortSignal): Promise<TravelTimesResponse> {
+    return this.call('/v1/travel-times', request, { signal })
   }
 
-  travelTimes(request: TravelTimesRequest): Promise<TravelTimesResponse> {
-    return this.post('/v1/travel-times', request)
-  }
-
-  planDay(request: PlanRequest): Promise<PlanResponse> {
-    return this.post('/v1/plans', request)
+  planDay(request: PlanRequest, signal?: AbortSignal): Promise<PlanResponse> {
+    return this.call('/v1/plans', request, { signal, timeoutMs: SLOW_TIMEOUT_MS })
   }
 
   /** The PDF export: a binary body, through the same session / 401-retry path as everything else. */
   planPdf(request: PlanPdfRequest): Promise<DownloadedFile> {
-    return this.withSession(async (token) => {
-      const response = await this.request('/v1/plans/pdf', request, token, 'application/pdf')
-      return { blob: await response.blob(), filename: filenameFromDisposition(response.headers.get('Content-Disposition')) }
-    })
-  }
-
-  private post<T>(path: string, body: unknown): Promise<T> {
-    return this.withSession((token) => this.send<T>(path, body, token))
+    return this.withSession((token) => this.request('/v1/plans/pdf', request, token, { accept: 'application/pdf', timeoutMs: SLOW_TIMEOUT_MS },
+      async (response) => ({ blob: await response.blob(), filename: filenameFromDisposition(response.headers.get('Content-Disposition')) })))
   }
 
   private async withSession<T>(call: (token: string) => Promise<T>): Promise<T> {
@@ -410,7 +436,7 @@ export class ApiClient {
 
   /** Asks for an anonymous session and keeps it. Single-flight: concurrent calls share one request. */
   private requestSession(): Promise<string> {
-    this.pendingSession ??= this.send<SessionResponse>('/v1/session', { client: 'web' }, null)
+    this.pendingSession ??= this.send<SessionResponse>('/v1/session', { client: 'web' }, null, { timeoutMs: SESSION_TIMEOUT_MS })
       .then((session) => {
         this.token = session.token
         this.providers = Array.isArray(session.signInProviders) ? session.signInProviders : []
@@ -425,65 +451,74 @@ export class ApiClient {
     return this.pendingSession
   }
 
-  private async send<T>(
-    path: string,
-    body: unknown,
-    token: string | null,
-    method = 'POST',
-    extraHeaders: Record<string, string> = {},
-  ): Promise<T> {
-    const response = await this.request(path, body, token, 'application/json', method, extraHeaders)
-    return (await response.json().catch(() => null)) as T
+  private send<T>(path: string, body: unknown, token: string | null, options: RequestOptions = {}): Promise<T> {
+    return this.request(path, body, token, options, (response) => response.json().catch(() => null) as Promise<T>)
   }
 
-  private call<T>(path: string, body: unknown, method = 'POST', extraHeaders: Record<string, string> = {}): Promise<T> {
-    return this.withSession((token) => this.send<T>(path, body, token, method, extraHeaders))
+  private call<T>(path: string, body: unknown, options: RequestOptions = {}): Promise<T> {
+    return this.withSession((token) => this.send<T>(path, body, token, options))
   }
 
   /** Requests inside a group trip carry the trip pass alongside the session token. */
   private withPass<T>(path: string, body: unknown, pass: string, method = 'POST'): Promise<T> {
-    return this.call<T>(path, body, method, { 'X-Trip-Token': pass })
+    return this.call<T>(path, body, { method, headers: { 'X-Trip-Token': pass } })
   }
 
-  /** Resolves with an OK response; every failure becomes an ApiError (errors are always JSON). */
-  private async request(
-    path: string,
-    body: unknown,
-    token: string | null,
-    accept: string,
-    method = 'POST',
-    extraHeaders: Record<string, string> = {},
-  ): Promise<Response> {
-    let response: Response
+  /** Hands an OK response to `read`; every failure becomes an ApiError (errors are always JSON). */
+  private async request<T>(path: string, body: unknown, token: string | null, options: RequestOptions, read: (response: Response) => Promise<T>): Promise<T> {
+    const { method = 'POST', accept = 'application/json', headers = {}, signal, timeoutMs = TIMEOUT_MS } = options
+    // Two things can end it early: whoever asked no longer wants to know, or it takes too long.
+    const controller = new AbortController()
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, timeoutMs)
+    const stop = () => controller.abort()
+    if (signal?.aborted) stop()
+    signal?.addEventListener('abort', stop)
+
     try {
-      response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+      const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
         method,
         headers: {
           'Content-Type': 'application/json',
           Accept: accept === 'application/json' ? accept : `${accept}, application/json`,
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          ...extraHeaders,
+          ...headers,
         },
         // GET must not carry one; anything with coordinates is a POST or PUT by contract.
         ...(method === 'GET' || body === undefined ? {} : { body: JSON.stringify(body) }),
         credentials: 'omit',
         cache: 'no-store',
+        signal: controller.signal,
       })
-    } catch {
+      if (!response.ok) throw await readError(response)
+      const value = await read(response)
+      // Cut off in the middle of the answer: a half-read one looks like an empty one.
+      controller.signal.throwIfAborted()
+      return value
+    } catch (err) {
+      if (err instanceof ApiError) throw err
+      if (signal?.aborted) throw new ApiError({ code: 'aborted', status: 0, message: 'No longer needed.' })
+      if (timedOut) throw new ApiError({ code: 'timeout', status: 0, message: 'The request took too long.' })
       throw new ApiError({ code: 'network_error', status: 0, message: 'Network request failed.' })
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', stop)
     }
-
-    if (response.ok) return response
-    const payload: unknown = await response.json().catch(() => null)
-
-    const envelope = (payload as Partial<ApiErrorEnvelope> | null)?.error
-    const retryAfter = Number(response.headers.get('Retry-After'))
-    throw new ApiError({
-      code: typeof envelope?.code === 'string' ? envelope.code : 'server_error',
-      status: response.status,
-      message: typeof envelope?.message === 'string' ? envelope.message : 'Request failed.',
-      details: envelope?.details,
-      retryAfter: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined,
-    })
   }
+}
+
+async function readError(response: Response): Promise<ApiError> {
+  const payload: unknown = await response.json().catch(() => null)
+  const envelope = (payload as Partial<ApiErrorEnvelope> | null)?.error
+  const retryAfter = Number(response.headers.get('Retry-After'))
+  return new ApiError({
+    code: typeof envelope?.code === 'string' ? envelope.code : 'server_error',
+    status: response.status,
+    message: typeof envelope?.message === 'string' ? envelope.message : 'Request failed.',
+    details: envelope?.details,
+    retryAfter: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined,
+  })
 }

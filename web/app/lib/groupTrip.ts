@@ -1,8 +1,13 @@
 import { computed, ref, shallowRef } from 'vue'
-import type { Account, MemberRoute, PlanResponse, SavedPlanPayload, Trip, TripMember } from '~/types/api'
+import type { Account, MemberRoute, TravelMode, Trip, TripMember, TripPlan, TripStop } from '~/types/api'
+import { directionsUrl, travelText } from '~/utils/format'
+import { formatClock, formatClockRange, isTimeZone, toLocalTime, type TimeFormat } from '~/utils/time'
 import type { ApiClient } from './apiClient'
 import { ApiError, canRetry as canHelpToRepeat, describeError } from './apiClient'
+import { nextStopIndex } from './dayPlan'
+import type { Message, PermissionState } from './planner'
 import { decodePolyline } from './polyline'
+import { distanceMeters } from './radar'
 
 /**
  * Group trips: signing in, hosting, joining by link, and putting yourself on the map.
@@ -21,13 +26,17 @@ import { decodePolyline } from './polyline'
  *  - Switching sharing off erases the position server-side rather than just stopping the sends.
  */
 
+type Fix = { lat: number, lng: number, accuracyM?: number }
+
 export interface TripDeps {
   api: Pick<ApiClient,
     'signIn' | 'signOut' | 'me' | 'deleteAccount' | 'isSignedIn' | 'signInProviders' | 'loadSignInProviders' |
-    'createTrip' | 'myTrips' | 'joinTrip' | 'trip' | 'putPosition' | 'stopSharing' | 'leaveTrip' | 'endTrip' |
+    'createTrip' | 'myTrips' | 'joinTrip' | 'tripIsOpen' | 'trip' | 'putPosition' | 'stopSharing' | 'leaveTrip' | 'endTrip' |
     'sharePlan' | 'unsharePlan' | 'memberRoute'>
   /** Starts a continuous fix; returns a function that stops it. */
-  watchPosition: (onFix: (fix: { lat: number, lng: number, accuracyM?: number }) => void, onError: (err: unknown) => void) => () => void
+  watchPosition: (onFix: (fix: Fix) => void, onError: (err: unknown) => void) => () => void
+  /** Whether the location may be used, as far as the browser says. Null = it does not say. */
+  permission: () => PermissionState | null
   /** Remembers one trip pass per trip code, so a reload does not add a second pin. */
   passes: {
     read: (code: string) => string | null
@@ -36,16 +45,22 @@ export interface TripDeps {
     clear: () => void
   }
   /**
-   * The last trip this browser left, so "you can rejoin later" is a button rather than a hope
+   * The last trip this browser left, so "you can join again" is a button rather than a hope
    * that somebody still has the link.
    */
   leftTrips: { read: () => { code: string, name: string } | null, write: (trip: { code: string, name: string } | null) => void }
-  /** Where this device is, for routing a member to the group. Null until there is a fix. */
+  /** Where this device is, for the way to the group. Null until there is a fix. */
   here: () => { lat: number, lng: number } | null
-  /** Walk or drive, as the planner has it. */
-  travelMode: () => 'walk' | 'drive'
-  /** The member's own clock, "YYYY-MM-DDTHH:MM". */
-  localTime: () => string
+  /** Walk or drive, as the planner has it: what a member starts with. */
+  travelMode: () => TravelMode
+  timeFormat: () => TimeFormat
+  now: () => Date
+  /** The one message strip of the page. */
+  tell: (message: Message) => void
+  /** Signing out hands the browser to whoever is next: the day in it goes too, in every tab. */
+  forgetDay: () => void
+  /** Shows a trip's page. */
+  visit?: (code: string) => void
   setInterval: (fn: () => void, ms: number) => number
   clearInterval: (handle: number) => void
   setTimeout: (fn: () => void, ms: number) => number
@@ -56,11 +71,16 @@ export interface TripDeps {
 export const PING_INTERVAL_MS = 5_000
 export const REFRESH_INTERVAL_MS = 5_000
 /**
- * How long to wait for a first fix before giving up. Granting permission is not the same as
- * having a position: a desktop with no location provider leaves watchPosition pending forever,
- * neither succeeding nor erroring, and the switch would sit there claiming to share.
+ * How long to wait for a first fix before giving up, once it is allowed. Granting permission is not
+ * the same as having a position: a desktop with no location provider leaves watchPosition pending
+ * forever, neither succeeding nor erroring, and the switch would sit there claiming to share.
  */
 export const FIRST_FIX_DEADLINE_MS = 20_000
+/** The server shows a position for this long after it was sent. */
+export const LOST_AFTER_MS = 5 * 60_000
+/** The way to the group is measured again once the person is this far from where it was measured. */
+const NEW_ROUTE_METERS = 100
+const MESSAGE_SECONDS = 6
 
 /**
  * What a browser says when it has no position to give, by the number it gives each answer
@@ -78,32 +98,8 @@ function positionErrorCode(err: unknown): number | null {
 }
 
 // Each says what happened and what to do about it. None of them is a fault in Odyssey.
-const LOCATION_NOT_ALLOWED = 'Odyssey is not allowed to use this device’s location, so nothing was shared. Allow location for this site in the browser’s settings, then try again.'
-const LOCATION_NOT_SUPPORTED = 'This browser cannot give Odyssey a position, so nothing was shared.'
-const NO_POSITION_IN_TIME = 'Could not get a position from this device, so nothing was shared. Check that location is switched on for this browser in the device’s settings, then try again.'
-
-/**
- * The stops as a trip stores them: order, names and where they are, which is all a group needs
- * from someone else's plan.
- *
- * Spelled out rather than handing over the plan as it arrives. The planner's stops carry their
- * coordinates under `location`, and the shape a trip keeps has them at the top level — a cast
- * between the two typechecks and then fails at the API with "the plan.stops.0.lat field is
- * required", which is exactly what it did.
- */
-export function sharedStopsFrom(plan: PlanResponse): SavedPlanPayload {
-  return {
-    stops: plan.stops.map((stop) => ({
-      name: stop.name,
-      lat: stop.location.lat,
-      lng: stop.location.lng,
-      // Carried so a member arriving late can be sent to the stop the group is at now rather
-      // than to the start of a day that is half over.
-      arrive: stop.arrive,
-      depart: stop.depart,
-    })),
-  }
-}
+const LOCATION_NOT_SUPPORTED = 'This browser cannot give Odyssey a position, so nobody sees you.'
+const NO_POSITION_IN_TIME = "I couldn't find where you are, so nobody sees you. Check that location is switched on for this device, then try again."
 
 /** What went wrong, and what it was about: only the same thing working again makes it old news. */
 interface Trouble {
@@ -114,6 +110,23 @@ interface Trouble {
   again?: () => Promise<void>
 }
 
+/**
+ * The switch "Show me on the map". Off, waiting for the first position, on, on without a signal,
+ * not allowed by the browser, and "I couldn't take you off".
+ */
+export type SwitchState = 'off' | 'waiting' | 'on' | 'paused' | 'blocked' | 'stuck'
+
+export interface TripStopRow {
+  stop: TripStop
+  index: number
+  number: number
+  /** "2:21 PM", or null when the plan has no times. */
+  time: string | null
+  state: 'done' | 'next' | 'later'
+  /** It is the one in the card. */
+  shown: boolean
+}
+
 const isEnded = (err: unknown) => err instanceof ApiError && err.code === 'trip_ended'
 /** The pass opens nothing any more: the trip is gone, or this person is no longer in it. */
 const isOut = (err: unknown) => err instanceof ApiError && (err.code === 'trip_not_found' || err.code === 'not_a_member')
@@ -122,59 +135,52 @@ export function createGroupTrip(deps: TripDeps) {
   const account = ref<Account | null>(null)
   const trip = ref<Trip | null>(null)
   const myTrips = ref<Trip[]>([])
-  /**
-   * This page is sending where you are, or about to. Never copied from the server's flag, which
-   * stays on after a reload or an app switch, while nothing is being sent.
-   */
+  /** This page is sending where you are, or about to. */
   const sharing = ref(false)
   /** True between asking to share and a position actually reaching the server. */
   const awaitingFix = ref(false)
-  /** A position is being taken off the map right now. */
-  const erasing = ref(false)
   /** The person turned sharing on since this page was loaded, and has not turned it off. */
-  let wanted = false
+  const wanted = ref(false)
+  /** The browser does not let Odyssey use the location. */
+  const blocked = ref(false)
+  /** Turned off, but the server has not taken the position away yet. Tried again until it has. */
+  const stuck = ref(false)
+  /** A position is being taken off the map right now. */
+  const switching = ref(false)
+  /** When a position of this page last reached the server, and when the server last told us anything. */
+  const reachedAt = ref<number | null>(null)
+  const heardAt = ref(0)
+  const clock = shallowRef(new Date(0))
   const busy = ref(false)
   const trouble = shallowRef<Trouble | null>(null)
   const error = computed(() => trouble.value?.message ?? null)
+  /** What `error` is about, for a page that has to say so. */
+  const errorAbout = computed(() => trouble.value?.about ?? null)
   /** `retry()` can help with what `error` says. */
   const canRetry = computed(() => trouble.value?.again !== undefined)
-  /** Set when a link was opened but no name has been given yet. */
+  /** A live invite was opened, and no name has been given yet. */
   const joining = ref<string | null>(null)
+  /** The link that was opened leads nowhere (any more). */
+  const dead = ref(false)
   /** A link is being looked into: who this is, and whether they are in the trip already. */
   const opening = ref(false)
-  /**
-   * The panel is collapsed, but the trip is still open and still refreshing.
-   *
-   * These used to be the same thing: "Hide" called close(), which cleared the trip — so everyone
-   * else's pins vanished off the map and the refresh stopped, which is the opposite of what the
-   * button says it does.
-   */
-  const panelHidden = ref(false)
-  /**
-   * What became of a trip that is no longer here, for the people who were in it.
-   *
-   * Separate from `error` because this is not a failure and must not read like one: the request
-   * worked, and the answer was that the trip is over. It also has to outlive `close()`, since
-   * the whole point is that it is still on screen after the panel has let go of the trip.
-   */
-  const notice = ref<string | null>(null)
-  /**
-   * This member's own way to where the group is going.
-   *
-   * Null for the host, who has their own plan on screen, and null before anyone has shared one.
-   * The trip's plan is a loop from whoever made it — handing its geometry to someone standing
-   * across town would draw them a path they are not on, from a place they are not at.
-   */
-  const left = ref<{ code: string, name: string } | null>(deps.leftTrips.read())
+  /** The trip's own page is on screen. Leaving it leaves the trip running. */
+  const viewing = ref(false)
+  /** This member's own way to the stop in the card. */
   const route = ref<MemberRoute | null>(null)
   const routing = ref(false)
+  /** The stop somebody tapped. Null = the one that is next, whichever that is by now. */
+  const picked = ref<number | null>(null)
+  /** How this person gets there, once they have said so. */
+  const ownMode = ref<TravelMode | null>(null)
+  const left = ref<{ code: string, name: string } | null>(null)
 
   let pass: string | null = null
   let stopFix: (() => void) | null = null
   let refreshTimer: number | null = null
   let pingTimer: number | null = null
   let fixDeadline: number | null = null
-  let latest: { lat: number, lng: number, accuracyM?: number } | null = null
+  const latest = shallowRef<Fix | null>(null)
   /** The position on its way to the server. One at a time. */
   let sending: Promise<void> | null = null
   /** Counts what this page changed in the trip: a picture asked for before that is out of date. */
@@ -183,22 +189,73 @@ export function createGroupTrip(deps: TripDeps) {
   let person = 0
   /** Only the last route asked for counts. */
   let routeSeq = 0
+  /** What the route on screen was measured for. */
+  let routedFrom: { lat: number, lng: number } | null = null
+  let routedTo: number | null = null
 
   const isSignedIn = computed(() => account.value !== null)
-  /** Which sign-in buttons are worth showing; learned from the API at session time. */
+  /** Which sign-in providers this deployment can use; learned from the API at session time. */
   const providers = ref<('apple' | 'google')[]>([])
   const members = computed<TripMember[]>(() => trip.value?.members ?? [])
   /** Everyone with something worth drawing — the map shows nothing for the rest. */
   const pins = computed(() => members.value.filter((m) => m.position !== null))
   const you = computed(() => members.value.find((m) => m.isYou) ?? null)
+  /** What the name field of an invite starts with. */
+  const inviteName = computed(() => account.value?.displayName ?? '')
+  /** Every trip there is something to open of: the ones this account started, and the one that is open. */
+  const trips = computed(() => (trip.value && !myTrips.value.some((t) => t.code === trip.value!.code) ? [trip.value, ...myTrips.value] : myTrips.value))
 
   /**
-   * The others can see where you are, or were a moment ago, and this page is not what keeps it
-   * current: after a reload, or while the device is still looking for a position. The server
-   * stops showing a position a few minutes after the last word from this device.
+   * What the switch shows is what the server says, not what this page would like: "You're on the
+   * map" only while its last answer has the position in it, and is not so old that it no longer has.
    */
-  const stillOnMap = computed(() => you.value !== null && you.value.position !== null
-    && !erasing.value && (!sharing.value || awaitingFix.value))
+  const switchState = computed<SwitchState>(() => {
+    if (stuck.value) return 'stuck'
+    const onMap = you.value !== null && you.value.position !== null && clock.value.getTime() - heardAt.value < LOST_AFTER_MS
+    if (onMap) return 'on'
+    if (wanted.value) return reachedAt.value === null ? 'waiting' : 'paused'
+    return blocked.value ? 'blocked' : 'off'
+  })
+
+  // ---- the plan, by the clock at its place ---------------------------------------
+
+  const plan = computed<TripPlan | null>(() => trip.value?.sharedPlan?.plan ?? null)
+  const zoneOf = (of: TripPlan) => (isTimeZone(of.timeZone) ? of.timeZone : null)
+  /** The stop the group is at, or due at next. Null = no plan, or all of it is over. */
+  const nextIndex = computed(() => (plan.value ? nextStopIndex(plan.value, toLocalTime(clock.value, zoneOf(plan.value))) : null))
+  const cardIndex = computed(() => (picked.value !== null && plan.value?.stops[picked.value] ? picked.value : nextIndex.value))
+  const dayDone = computed(() => plan.value !== null && cardIndex.value === null)
+  const mode = computed<TravelMode>(() => ownMode.value ?? deps.travelMode())
+  const isNextShown = computed(() => cardIndex.value !== null && cardIndex.value === nextIndex.value)
+
+  const stopRows = computed<TripStopRow[]>(() => (plan.value?.stops ?? []).map((stop, index) => ({
+    stop, index, number: index + 1,
+    time: stop.arrive ? formatClock(stop.arrive, deps.timeFormat()) : null,
+    state: nextIndex.value === null || index < nextIndex.value ? 'done' : index === nextIndex.value ? 'next' : 'later',
+    shown: index === cardIndex.value,
+  })))
+
+  /** "Next stop for everyone": where, when, and how far that is for this person. */
+  const card = computed(() => {
+    const index = cardIndex.value
+    const stop = index === null ? undefined : plan.value?.stops[index]
+    if (index === null || !stop) return null
+    const way = route.value?.stop.index === index && routedTo === index ? route.value : null
+    return {
+      stop, index, number: index + 1, isNext: isNextShown.value,
+      time: stop.arrive && stop.depart ? `The group is there ${formatClockRange(stop.arrive, stop.depart, deps.timeFormat())}.` : null,
+      way: way ? `${travelText(way.minutes, mode.value)} for you.` : null,
+      directions: directionsUrl(stop, mode.value),
+    }
+  })
+
+  /** The host, and whoever put it there. Anybody else would be taking something from the group. */
+  const canTakeOff = computed(() => {
+    const shared = trip.value?.sharedPlan
+    return !!trip.value && !!shared && (trip.value.youAreHost || shared.setBy === you.value?.displayName)
+  })
+
+  const hereNow = () => latest.value ?? deps.here()
 
   /** What failed by itself, in the background, does not talk over a message about something else. */
   function fail(err: unknown, about: Trouble['about'], again?: () => Promise<void>): void {
@@ -221,6 +278,9 @@ export function createGroupTrip(deps: TripDeps) {
   function dismissError(): void {
     trouble.value = null
   }
+
+  /** News, on the page's one message strip. */
+  const tell = (text: string, more: Partial<Message> = {}) => deps.tell({ text, seconds: MESSAGE_SECONDS, ...more })
 
   /**
    * Everything the person asks for goes through here. `again` is the whole of it, with what they
@@ -254,21 +314,38 @@ export function createGroupTrip(deps: TripDeps) {
   /**
    * Every answer that carries the trip comes through here, whatever was asked, so a plan that was
    * changed or taken off is noticed no matter which request heard of it first. `asOf` is what
-   * `changes` was when it was asked.
+   * `changes` was when it was asked. `mine` = it is what this person just did, so it is no news.
    */
-  function show(next: Trip, held: string, asOf = changes): void {
+  function show(next: Trip, held: string, asOf = changes, mine = false): void {
     // Closed or signed out meanwhile, or asked before something we have changed since.
     if (pass !== held || asOf !== changes) return
-    const before = trip.value?.sharedPlan?.setAt ?? null
+    const before = trip.value
     trip.value = next
+    heard()
 
     // Sharing is on and the others have lost you all the same: say that it is looking again.
     if (sharing.value && you.value?.position == null) awaitingFix.value = true
+    // It has gone by itself, or on another device: there is nothing left to take off.
+    if (you.value?.position == null) stuck.value = false
+
+    if (before !== null && !mine) {
+      for (const member of next.members) {
+        if (!member.isYou && !before.members.some((m) => m.id === member.id)) tell(`${member.displayName} joined the trip.`)
+      }
+    }
 
     // The plan changed under us: the old route goes to the wrong place, or to no place at all.
-    if ((next.sharedPlan?.setAt ?? null) === before) return
-    dropRoute()
-    void routeToStop()
+    if ((next.sharedPlan?.setAt ?? null) !== (before?.sharedPlan?.setAt ?? null)) {
+      picked.value = null
+      dropRoute()
+      if (!mine && before !== null) tell(next.sharedPlan ? `${next.sharedPlan.setBy} changed the day.` : 'The day was taken off the trip.')
+    }
+    keepRoute()
+  }
+
+  function heard(): void {
+    clock.value = deps.now()
+    heardAt.value = clock.value.getTime()
   }
 
   // ---- account ------------------------------------------------------------------
@@ -289,6 +366,7 @@ export function createGroupTrip(deps: TripDeps) {
    * Several parts of the page call this as they appear; what is known is not asked for again.
    */
   function restore(): Promise<void> {
+    left.value ??= deps.leftTrips.read()
     restoring ??= Promise.all([loadProviders(), loadAccount()]).then(() => {}).finally(() => {
       restoring = null
     })
@@ -345,17 +423,18 @@ export function createGroupTrip(deps: TripDeps) {
 
   /**
    * Signing out hands this browser to whoever is next, so nothing that opens a trip stays on it:
-   * not the open trip, and not a pass that would let them see everyone in it, or end it.
+   * not the open trip, and not a pass that would let them see everyone in it, or end it. Nor does
+   * the day that was being put together.
    */
   function signOut(): void {
     const code = trip.value?.code
     const held = pass
-    const shown = sharing.value || sending !== null || (you.value !== null && you.value.position !== null)
-    deps.api.signOut()
+    const seen = sharing.value || sending !== null || (you.value !== null && you.value.position !== null)
     forgetPerson()
+    deps.forgetDay()
     // Off the map while the pass is still in hand. If it does not get through, the position goes
     // by itself in a few minutes, as it does for a page that was closed.
-    if (code && held && shown) void takeOffMap(code, held).catch(() => {})
+    if (code && held && seen) void takeOffMap(code, held).catch(() => {})
     // The buttons are about to be shown again: take what the client knows by now.
     providers.value = deps.api.signInProviders
   }
@@ -365,29 +444,35 @@ export function createGroupTrip(deps: TripDeps) {
       await deps.api.deleteAccount()
       return true
     }, deleteAccount)
-    if (deleted !== null) forgetPerson()
+    if (deleted === null) return
+    forgetPerson()
+    deps.forgetDay()
   }
 
+  /** Whoever was here is gone: also when they signed out in another tab of this browser. */
   function forgetPerson(): void {
     person++
+    deps.api.signOut()
     account.value = null
     myTrips.value = []
     close()
     deps.passes.clear()
     remember(null)
     trouble.value = null
-    notice.value = null
+    joining.value = null
+    dead.value = false
+    ownMode.value = null
   }
 
   async function loadMyTrips(): Promise<void> {
     const asker = person
-    let trips: Trip[] = []
+    let mine: Trip[] = []
     try {
-      trips = (await deps.api.myTrips()).trips
+      mine = (await deps.api.myTrips()).trips
     } catch {
       // Signed out, or not reachable: nothing to list.
     }
-    if (asker === person) myTrips.value = trips
+    if (asker === person) myTrips.value = mine
   }
 
   // ---- hosting and joining ------------------------------------------------------
@@ -400,18 +485,18 @@ export function createGroupTrip(deps: TripDeps) {
   }
 
   /**
-   * Opening a share link, or reopening one of your own trips.
+   * Opening a share link, or one of the trips in the menu.
    *
-   * A pass held on this device rejoins silently. Without one, someone signed in is rejoined
-   * under their account name rather than being asked for one — the API hands a signed-in
-   * person their existing membership back, so a host does not get asked to join their own
-   * trip, and returning on a second device does not add a second pin. Only a guest with no
-   * account and no pass has to say what to call them.
-   *
-   * The invitation is therefore the last resort: not while we are still finding out who this is,
-   * not because a request failed, and not for a trip that is known to be over.
+   * Whoever is in it already goes straight in: with the pass this browser holds, or because they
+   * started it. Everybody else sees the invitation, but only once it is known to lead somewhere:
+   * nobody types a name for a trip that is over, and none is asked for because a request failed.
    */
   async function open(code: string): Promise<void> {
+    viewing.value = true
+    if (trip.value?.code === code) {
+      await refresh()
+      return
+    }
     opening.value = true
     try {
       await enter(code)
@@ -421,8 +506,8 @@ export function createGroupTrip(deps: TripDeps) {
   }
 
   async function enter(code: string): Promise<void> {
-    notice.value = null
     joining.value = null
+    dead.value = false
     const again = () => open(code)
     const existing = deps.passes.read(code)
 
@@ -430,11 +515,9 @@ export function createGroupTrip(deps: TripDeps) {
       const opened = await guard(() => deps.api.trip(code, existing).catch((err: unknown) => {
         if (!isOut(err)) throw err
         deps.passes.write(code, null)
-        // A dead link stays dead whatever name is given. A dead pass is only a reason to join again.
-        if ((err as ApiError).code === 'trip_not_found') throw err
         return null
       }).then((answer) => ({ answer })), again, code)
-      // Ended, not valid any more, or not reachable: said, and nothing to be invited to.
+      // Over, or not reachable: said, and nothing to be invited to.
       if (opened === null) return
       if (opened.answer !== null) {
         adopt(opened.answer.trip, existing)
@@ -442,46 +525,64 @@ export function createGroupTrip(deps: TripDeps) {
       }
     }
 
-    if (deps.api.isSignedIn && account.value === null) {
-      const known = await guard(() => knowAccount().then(() => true), again, code)
-      if (known === null) return
-    }
-
-    if (account.value !== null) {
-      await join(code, account.value.displayName)
-      return
-    }
-
-    joining.value = code
+    // Who this is comes first: the host does not get invited to their own trip, and a name that
+    // is known is filled in.
+    const looked = await guard(async () => {
+      await knowAccount()
+      if (account.value !== null && myTrips.value.length === 0) await loadMyTrips()
+      if (account.value !== null && myTrips.value.some((t) => t.code === code)) return 'mine' as const
+      return (await deps.api.tripIsOpen(code)) ? 'open' as const : 'dead' as const
+    }, again, code)
+    if (looked === 'mine') await join(code, account.value!.displayName)
+    else if (looked === 'open') joining.value = code
+    else if (looked === 'dead') noteGone(code)
   }
 
-  /** "Not now" on an invite: nothing was joined, so nothing is sent and nothing is left half-done. */
-  function cancelJoining(): void {
-    joining.value = null
-  }
+  /** Whether an invite still leads anywhere. */
+  const isOpen = (code: string) => deps.api.tripIsOpen(code)
 
-  async function join(code: string, displayName: string): Promise<void> {
-    const joined = await guard(() => deps.api.joinTrip(code, displayName), () => join(code, displayName), code)
-    if (joined === null) return
-    adopt(joined.trip, joined.tripToken)
+  /** False = no name was given. */
+  async function join(code: string, displayName: string): Promise<boolean> {
+    const name = displayName.trim()
+    if (!name) {
+      trouble.value = { message: 'Type a name first. A nickname is fine.', about: 'action' }
+      return false
+    }
+    const joined = await guard(() => deps.api.joinTrip(code, name).catch((err: unknown) => {
+      if (!isOut(err)) throw err
+      // It ended while they were typing.
+      return null
+    }).then((answer) => ({ answer })), () => join(code, name).then(() => {}), code)
+    if (joined === null) return true
     joining.value = null
+    if (joined.answer === null) {
+      noteGone(code)
+      return true
+    }
+    adopt(joined.answer.trip, joined.answer.tripToken)
+    return true
   }
 
   function adopt(next: Trip, tripToken: string): void {
     // Sharing was turned on for the people in the other trip, not for these.
     if (next.code !== trip.value?.code) {
-      wanted = false
+      wanted.value = false
       stopWatching()
+      reachedAt.value = null
+      stuck.value = false
+      picked.value = null
     }
+    dead.value = false
     dropRoute()
     trip.value = next
+    heard()
     pass = tripToken
     deps.passes.write(next.code, tripToken)
     if (next.code === left.value?.code) remember(null)
     startRefreshing()
     // Opening somebody else's trip, the first question is "where am I supposed to be?" — so it
     // is answered without waiting for a refresh tick or a tap.
-    void routeToStop()
+    void askRoute()
   }
 
   /** Already out of it: what was asked for is so, whoever did it. */
@@ -494,6 +595,7 @@ export function createGroupTrip(deps: TripDeps) {
     const held = pass
     if (!code || !held) return
     const name = trip.value?.name ?? code
+    const me = you.value?.displayName ?? inviteName.value
     // Still in it as long as the server has not heard: closing the trip here and dropping the
     // pass would leave them on everyone's map with nothing to leave by.
     if (await guard(() => deps.api.leaveTrip(code, held).catch(orAlreadyOut).then(() => true), leave, code) === null) return
@@ -502,6 +604,7 @@ export function createGroupTrip(deps: TripDeps) {
     // the link. The row and the position are gone from the server either way.
     remember({ code, name })
     close()
+    tell('You left the trip. The same link lets you back in.', { seconds: null, action: { label: 'Join again', run: () => void rejoin(me) } })
   }
 
   /**
@@ -512,11 +615,13 @@ export function createGroupTrip(deps: TripDeps) {
     const code = left.value?.code
     if (!code) return
     await join(code, displayName)
-    if (trip.value !== null) remember(null)
-  }
-
-  function forgetLeftTrip(): void {
+    if (trip.value?.code !== code) {
+      // "Try again" is all of it: joined once more, and then the trip itself.
+      if (trouble.value?.again) trouble.value = { ...trouble.value, again: () => rejoin(displayName) }
+      return
+    }
     remember(null)
+    deps.visit?.(code)
   }
 
   function remember(next: { code: string, name: string } | null): void {
@@ -529,8 +634,8 @@ export function createGroupTrip(deps: TripDeps) {
     const held = pass
     if (!code || !held) return
     if (await guard(() => deps.api.endTrip(code, held).catch(orAlreadyOut).then(() => true), end, code) === null) return
-    deps.passes.write(code, null)
-    close()
+    forgetTrip(code)
+    tell('The trip has ended for everyone.')
     await loadMyTrips()
   }
 
@@ -538,85 +643,110 @@ export function createGroupTrip(deps: TripDeps) {
    * Starts a trip around a day plan: the thing most people want after planning one.
    *
    * Created and filled in one step rather than making someone start a trip, find it, and come
-   * back for the plan. The trip takes the plan's name, because that is what the group is being
-   * invited to.
+   * back for the plan. True = the trip is there; its page is the next thing to show.
    */
-  async function createAround(title: string, plan: SavedPlanPayload): Promise<void> {
-    const created = await guard(() => deps.api.createTrip(title), () => createAround(title, plan))
-    if (created === null) return
+  async function createAround(name: string, title: string, day: TripPlan): Promise<boolean> {
+    const created = await guard(() => deps.api.createTrip(name), () => createAround(name, title, day).then(() => {}))
+    if (created === null) return false
     adopt(created.trip, created.tripToken)
     await loadMyTrips()
-    await sharePlan(title, plan)
+    await sharePlan(title, day)
+    return true
   }
 
   /**
    * Puts the day plan on the trip. One plan per trip: adding another replaces it, which is the
    * same thing the API does, so the panel never has to reconcile two.
    */
-  async function sharePlan(title: string, plan: SavedPlanPayload): Promise<void> {
-    await change((code, held) => deps.api.sharePlan(code, held, title, plan), () => sharePlan(title, plan))
+  async function sharePlan(title: string, day: TripPlan): Promise<void> {
+    const first = trip.value?.sharedPlan == null
+    if (await change((code, held) => deps.api.sharePlan(code, held, title, day), () => sharePlan(title, day)) && !first) {
+      tell('The group sees this day now.')
+    }
   }
 
   async function unsharePlan(): Promise<void> {
-    await change((code, held) => deps.api.unsharePlan(code, held), unsharePlan)
+    if (await change((code, held) => deps.api.unsharePlan(code, held), unsharePlan)) tell('The day was taken off the trip.')
   }
 
   /** Something the person changes in the open trip. The answer is the trip as it is now. */
-  async function change(ask: (code: string, held: string) => Promise<{ trip: Trip }>, again: () => Promise<void>): Promise<void> {
+  async function change(ask: (code: string, held: string) => Promise<{ trip: Trip }>, again: () => Promise<void>): Promise<boolean> {
     const code = trip.value?.code
     const held = pass
-    if (!code || !held) return
+    if (!code || !held) return false
     const changed = await guard(() => ask(code, held), again, code)
-    if (changed === null) return
+    if (changed === null) return false
     changes++
-    show(changed.trip, held)
+    show(changed.trip, held, changes, true)
+    return true
   }
 
-  /**
-   * You are on somebody else's trip: the planner is not yours to use, and the map should show
-   * your way to the group rather than the host's loop.
-   */
-  const isMember = computed(() => trip.value !== null && !trip.value.youAreHost)
+  // ---- the way to the group -------------------------------------------------------
 
   /**
-   * The line to draw for a member: their own way there. When the router returned no geometry,
-   * a straight line from them to the stop is the honest fallback — it is what the plan view
-   * does for the host in the same situation.
+   * The line to draw: this member's own way there. The trip's plan is a loop from whoever made it,
+   * and its roads would be a path they are not on. When the router returned no geometry, a straight
+   * line from them to the stop is the honest fallback.
    */
   const routePath = computed(() => {
-    const here = deps.here()
+    const here = hereNow()
     const current = route.value
-    if (!current || !here) return null
+    if (!current || !here || current.stop.index !== cardIndex.value) return null
 
     const road = decodePolyline(current.encodedPolyline)
     return road.length > 1 ? road : [here, { lat: current.stop.lat, lng: current.stop.lng }]
   })
-  const sharedStops = computed(() => trip.value?.sharedPlan?.plan.stops ?? [])
+
+  /** Tapping a stop makes it the one in the card; tapping the next one follows the clock again. */
+  async function showStop(index: number): Promise<void> {
+    if (!plan.value?.stops[index]) return
+    picked.value = index === nextIndex.value ? null : index
+    await askRoute()
+  }
+
+  /** "Go by car" / "Go on foot": this person's way only. */
+  async function setMode(next: TravelMode): Promise<void> {
+    if (next === mode.value) return
+    ownMode.value = next
+    dropRoute()
+    await askRoute()
+  }
 
   /**
-   * Asks for your route to where the group is going. `stopIndex` is what tapping a stop in the
-   * itinerary sends; without it the server reads the plan's timetable.
+   * Asks again when the answer on screen is about another stop than the card (the group has moved
+   * on), or about somewhere this person no longer is. Called often, asks seldom: each is paid for.
    */
-  async function routeToStop(stopIndex?: number): Promise<void> {
-    const code = trip.value?.code
-    if (!code || !pass || !isMember.value) return
+  function keepRoute(): void {
+    const from = hereNow()
+    if (from === null || cardIndex.value === null || routing.value) return
+    if (routedFrom !== null && routedTo === cardIndex.value && distanceMeters(routedFrom, from) < NEW_ROUTE_METERS) return
+    void askRoute()
+  }
 
-    const from = deps.here()
-    if (from === null || trip.value?.sharedPlan == null) {
+  async function askRoute(): Promise<void> {
+    const code = trip.value?.code
+    if (!code || !pass) return
+
+    const from = hereNow()
+    const to = cardIndex.value
+    if (from === null || to === null || plan.value === null) {
       // Nowhere to route from, or to. Not an error: the device simply has not said where it is
-      // yet, or the group has no plan.
+      // yet, or the group has no plan, or has done it.
       dropRoute()
       return
     }
 
     const seq = ++routeSeq
+    routedFrom = { lat: from.lat, lng: from.lng }
+    routedTo = to
     routing.value = true
     try {
       const next = await deps.api.memberRoute(code, pass, {
-        origin: from,
-        mode: deps.travelMode(),
-        localTime: deps.localTime(),
-        ...(stopIndex === undefined ? {} : { stopIndex }),
+        origin: routedFrom,
+        mode: mode.value,
+        localTime: toLocalTime(deps.now(), zoneOf(plan.value)),
+        // Always named: the way has to be the way to the stop in the card.
+        stopIndex: to,
       })
       if (seq !== routeSeq) return
       route.value = next
@@ -635,7 +765,7 @@ export function createGroupTrip(deps: TripDeps) {
       }
       // A route that failed is not worth throwing someone out of a trip for; the stops are
       // still on the map and the next attempt is a tap away.
-      fail(err, 'route', () => routeToStop(stopIndex))
+      fail(err, 'route', askRoute)
     } finally {
       if (seq === routeSeq) routing.value = false
     }
@@ -645,57 +775,59 @@ export function createGroupTrip(deps: TripDeps) {
   function dropRoute(): void {
     routeSeq++
     route.value = null
+    routedFrom = null
+    routedTo = null
     routing.value = false
     works('route')
   }
 
-  /** Collapses the panel. The trip stays open and the pins keep moving. */
-  function hidePanel(): void {
-    panelHidden.value = true
+  // ---- the trip's page, and the end of a trip ---------------------------------------
+
+  /** Leaves the trip's page only: the trip goes on, everyone stays on the map, and so do you. */
+  function leaveView(): void {
+    viewing.value = false
+    joining.value = null
+    dead.value = false
+    trouble.value = null
   }
 
-  function showPanel(): void {
-    panelHidden.value = false
-    // Worth a request here: the tab may have been in the background, where browsers throttle
-    // timers to about once a minute, so the picture on screen could be a minute old.
-    void refresh()
-  }
-
-  /**
-   * Leaves the trip *view*: used when the trip is gone, or after leaving or ending it. This does
-   * stop the pins, because there is no longer a trip to draw.
-   */
+  /** There is no trip here any more: after leaving or ending it, or because it is gone. */
   function close(): void {
-    wanted = false
+    wanted.value = false
     stopWatching()
     stopRefreshing()
     dropRoute()
     trip.value = null
     pass = null
-    panelHidden.value = false
-    // `notice` is deliberately left alone: ending a trip is the one case where something has to
-    // survive the close and tell the person what happened to the map they were just watching.
+    picked.value = null
+    reachedAt.value = null
+    stuck.value = false
+    blocked.value = false
   }
 
-  function dismissNotice(): void {
-    notice.value = null
+  /** A trip that is over is forgotten: no pass, no line in the menu, no "join again". */
+  function forgetTrip(code: string): void {
+    deps.passes.write(code, null)
+    if (left.value?.code === code) remember(null)
+    myTrips.value = myTrips.value.filter((t) => t.code !== code)
+    if (trip.value?.code === code) close()
   }
 
-  /**
-   * The trip was ended while we were in it. Says so by name, because "this trip has ended" on
-   * its own is thin when someone is holding a phone that was showing a map a second ago.
-   */
+  /** The trip was ended while we were in it, or since we last looked. */
   function noteEnded(code: string | null): void {
-    const open = trip.value !== null && trip.value.code === code
-    const name = open ? trip.value?.name : myTrips.value.find((t) => t.code === code)?.name
-    notice.value = name
-      ? `“${name}” has ended. The host closed it, and everyone’s pins are gone.`
-      : 'That trip has ended. The host closed it, and everyone’s pins are gone.'
+    const wasOpen = trip.value !== null && trip.value.code === code
+    if (code !== null) forgetTrip(code)
     trouble.value = null
-    // The pass is kept. It opens nothing any more, but it is how the API knows to say "ended"
-    // rather than "no such trip", so the same address does not turn into an invitation later.
-    if (open) close()
-    void loadMyTrips()
+    // Its page has nothing else to show; anywhere else the message is enough.
+    dead.value = viewing.value
+    if (wasOpen || !viewing.value) tell('The host ended this trip.', { seconds: null })
+  }
+
+  /** The link leads nowhere any more, and nobody can say why. */
+  function noteGone(code: string): void {
+    forgetTrip(code)
+    dead.value = viewing.value
+    if (!viewing.value) tell('Your group trip is over.')
   }
 
   // ---- sharing where you are ----------------------------------------------------
@@ -703,7 +835,10 @@ export function createGroupTrip(deps: TripDeps) {
   async function startSharing(): Promise<void> {
     if (!trip.value || !pass || stopFix) return
     trouble.value = null
-    wanted = true
+    wanted.value = true
+    blocked.value = false
+    stuck.value = false
+    reachedAt.value = null
     startWatching()
   }
 
@@ -713,7 +848,7 @@ export function createGroupTrip(deps: TripDeps) {
    * start again.
    */
   function resumeSharing(): void {
-    if (!wanted || !trip.value || !pass || stopFix) return
+    if (!wanted.value || !trip.value || !pass || stopFix) return
     startWatching()
   }
 
@@ -724,10 +859,11 @@ export function createGroupTrip(deps: TripDeps) {
 
     const stop = deps.watchPosition(
       (fix) => {
-        latest = fix
+        latest.value = fix
         // Send the first one at once rather than waiting out the interval: the point of
         // turning this on is appearing on the map, and five seconds of nothing reads as broken.
         if (awaitingFix.value) void flush()
+        keepRoute()
       },
       (err) => {
         const code = positionErrorCode(err)
@@ -736,12 +872,17 @@ export function createGroupTrip(deps: TripDeps) {
         // it running and reports as soon as the device has something. Giving up on a first
         // fix is the deadline's job below, in words that say what happened. Once there is a
         // fix, a device with nothing new to say has not moved.
-        if (code === POSITION_TIMED_OUT) return
+        if (code === POSITION_TIMED_OUT) {
+          // The browser only counts once it is allowed to look. One that does not say whether it
+          // is has said so with this.
+          if (deps.permission() === null) startDeadline()
+          return
+        }
 
         // "Cannot tell right now": a tunnel, a lift, a phone between masts. The watch carries
         // on, but the last fix is no longer one to keep sending as though it were current.
         if (code === POSITION_UNAVAILABLE) {
-          latest = null
+          latest.value = null
           return
         }
 
@@ -749,7 +890,8 @@ export function createGroupTrip(deps: TripDeps) {
         // Neither is a fault in Odyssey, and "something went wrong, reload" would send the
         // person round the same loop.
         refused = true
-        trouble.value = { message: code === POSITION_DENIED ? LOCATION_NOT_ALLOWED : LOCATION_NOT_SUPPORTED, about: 'position' }
+        if (code === POSITION_DENIED) blocked.value = true
+        else trouble.value = { message: LOCATION_NOT_SUPPORTED, about: 'position' }
         void withdraw()
       },
     )
@@ -765,33 +907,50 @@ export function createGroupTrip(deps: TripDeps) {
     // the map does not move meaningfully between them.
     pingTimer = deps.setInterval(() => void flush(), PING_INTERVAL_MS)
 
-    // Permission granted with no position forthcoming is silent by design in the browser, so
-    // it needs its own deadline — otherwise the switch lies.
+    // While the browser is still asking, nothing runs out: `permissionChanged` starts it.
+    if (deps.permission() === 'granted') startDeadline()
+  }
+
+  /**
+   * Permission granted with no position forthcoming is silent by design in the browser, so it
+   * needs its own deadline — otherwise the switch lies.
+   */
+  function startDeadline(): void {
+    if (fixDeadline !== null) return
     fixDeadline = deps.setTimeout(() => {
+      fixDeadline = null
       // With a position in hand it is the connection that is in the way, and `flush` says so.
-      if (!awaitingFix.value || latest !== null) return
+      if (!awaitingFix.value || latest.value !== null) return
+      // It was on before: that is "no signal", which the switch says, and it keeps looking.
+      if (reachedAt.value !== null) return
       trouble.value = { message: NO_POSITION_IN_TIME, about: 'position', again: startSharing }
-      // "Nothing was shared" has to be so: an older position may still be on everyone's map.
+      // "Nobody sees you" has to be so: an older position may still be on everyone's map.
       if (you.value !== null && you.value.position !== null) {
         void withdraw()
         return
       }
-      wanted = false
+      wanted.value = false
       stopWatching()
     }, FIRST_FIX_DEADLINE_MS)
   }
 
+  /** The browser was asked, or somebody changed it in its settings. */
+  function permissionChanged(state: PermissionState | null): void {
+    if (state !== 'denied') blocked.value = false
+    if (state === 'granted' && sharing.value && awaitingFix.value && latest.value === null) startDeadline()
+  }
+
   async function flush(): Promise<void> {
     const code = trip.value?.code
-    if (!code || !pass || !latest || sending) return
-    const request = send(code, pass, latest).finally(() => {
+    if (!code || !pass || !latest.value || sending) return
+    const request = send(code, pass, latest.value).finally(() => {
       if (sending === request) sending = null
     })
     sending = request
     await request
   }
 
-  async function send(code: string, held: string, position: { lat: number, lng: number, accuracyM?: number }): Promise<void> {
+  async function send(code: string, held: string, position: Fix): Promise<void> {
     const asOf = changes
     try {
       const answer = await deps.api.putPosition(code, held, position)
@@ -801,6 +960,7 @@ export function createGroupTrip(deps: TripDeps) {
       // Turned off, refused or hidden while this was on its way: what is said now is about that.
       if (!sharing.value) return
       works('position')
+      reachedAt.value = deps.now().getTime()
       awaitingFix.value = false
       clearDeadline()
     } catch (err) {
@@ -829,21 +989,25 @@ export function createGroupTrip(deps: TripDeps) {
   async function withdraw(): Promise<void> {
     const code = trip.value?.code
     const held = pass
-    wanted = false
+    wanted.value = false
+    reachedAt.value = null
     stopWatching()
-    if (!code || !held) return
-    erasing.value = true
+    if (!code || !held || switching.value) return
+    switching.value = true
     try {
       const answer = await takeOffMap(code, held)
       if (pass !== held) return
       changes++
+      stuck.value = false
       show(answer.trip, held)
     } catch (err) {
       if (pass !== held) return
       if (isEnded(err)) noteEnded(code)
-      else fail(err, 'action', stopSharing)
+      // Said by the switch itself, and tried again with the next look at the trip. Unless they
+      // have turned it on again meanwhile.
+      else stuck.value = !wanted.value
     } finally {
-      erasing.value = false
+      switching.value = false
     }
   }
 
@@ -861,7 +1025,7 @@ export function createGroupTrip(deps: TripDeps) {
   function stopWatching(): void {
     stopFix?.()
     stopFix = null
-    latest = null
+    latest.value = null
     sharing.value = false
     awaitingFix.value = false
     clearDeadline()
@@ -891,6 +1055,11 @@ export function createGroupTrip(deps: TripDeps) {
     const code = trip.value?.code
     const held = pass
     if (!code || !held) return
+    clock.value = deps.now()
+    if (stuck.value) {
+      await withdraw()
+      return
+    }
     const asOf = changes
     try {
       show((await deps.api.trip(code, held)).trip, held, asOf)
@@ -908,21 +1077,18 @@ export function createGroupTrip(deps: TripDeps) {
       }
       if (!isOut(err)) return
 
-      deps.passes.write(code, null)
-      close()
-      fail(err, 'action')
+      noteGone(code)
     }
   }
 
   return {
-    account, trip, myTrips, sharing, awaitingFix, stillOnMap, busy, error, canRetry, notice, joining, opening, providers, panelHidden,
-    route, routing, isMember, sharedStops, routePath, left,
-    isSignedIn, members, pins, you,
-    signIn, restore, signOut, deleteAccount,
-    create, open, join, cancelJoining, leave, end, close, hidePanel, showPanel, dismissNotice, retry, dismissError,
-    sharePlan, unsharePlan, createAround, routeToStop, rejoin, forgetLeftTrip,
-    startSharing, stopSharing, stopWatching, resumeSharing, refresh,
+    // state
+    account, trip, myTrips, trips, sharing, wanted, switching, switchState, busy, error, errorAbout, canRetry, joining, inviteName, dead, opening, viewing, providers,
+    route, routing, mode, left,
+    // derived
+    isSignedIn, members, pins, you, plan, nextIndex, cardIndex, dayDone, card, stopRows, canTakeOff, routePath,
+    // events
+    signIn, restore, signOut, forgetPerson, deleteAccount, create, createAround, open, isOpen, join, leave, rejoin, end, leaveView, sharePlan, unsharePlan,
+    showStop, setMode, keepRoute, startSharing, stopSharing, stopWatching, resumeSharing, permissionChanged, refresh, retry, dismissError,
   }
 }
-
-export type GroupTrip = ReturnType<typeof createGroupTrip>

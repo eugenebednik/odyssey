@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
-  TRAVEL_LABEL, defaultTemperatureUnit, formatDuration, formatPlanDate, radiusHint, clampRadius, directionsUrl, formatDaylightLeft, formatDistance, formatPriceLevel, formatRadius, formatRating, formatTemperature,
-  formatTravel, formatWalk, padIndex, radiusToMeters, walkMinutesFor,
+  defaultTemperatureUnit, defaultUnits, directionsUrl, formatDistance, formatMinutes, plural, priceText, ratingText, travelText, tryText, unitFor,
+  weatherText, whenInSentence, whenText,
 } from '~/utils/format'
+import { ART, makeContext, PARK } from '../fixtures'
+
+const plain = (text: string | null) => text?.replaceAll('\u00a0', ' ')
 
 describe('distance', () => {
   it('metric', () => {
@@ -20,138 +23,110 @@ describe('distance', () => {
     expect(formatDistance(100, 'mi')).toBe('330 ft') // under 0.1 mi → feet, to the nearest 10
     expect(formatDistance(1, 'mi')).toBe('10 ft')
   })
-})
 
-describe('radius', () => {
-  it('converts to metres', () => {
-    expect(radiusToMeters({ value: 2, unit: 'km' })).toBe(2000)
-    expect(radiusToMeters({ value: 1, unit: 'mi' })).toBe(1609)
-  })
-
-  it('formats without trailing zeros', () => {
-    expect(formatRadius({ value: 2, unit: 'km' })).toBe('2 km')
-    expect(formatRadius({ value: 0.5, unit: 'km' })).toBe('0.5 km')
-    expect(formatRadius({ value: 1.2, unit: 'mi' })).toBe('1.2 mi')
-  })
-
-  it('clamps to the contract limits per unit', () => {
-    expect(clampRadius(0.1, 'km')).toBe(0.5)
-    expect(clampRadius(80, 'km')).toBe(80)
-    expect(clampRadius(999, 'km')).toBe(160)
-    expect(clampRadius(0.1, 'mi')).toBe(0.3)
-    expect(clampRadius(999, 'mi')).toBe(100)
-  })
-
-})
-
-describe('travel', () => {
-  it('formats routed, estimated and pending times', () => {
-    expect(formatTravel(7, false)).toBe('7 min')
-    expect(formatTravel(7, true)).toBe('≈ 7 min')
-    expect(formatTravel(75, false)).toBe('1 h 15 min')
-    expect(formatTravel(null, true)).toBe('…')
-    expect(TRAVEL_LABEL).toEqual({ walk: 'On foot', drive: 'By car' })
-  })
-
-  it('builds directions from the user, in the chosen mode, pinned to the place id', () => {
-    const venue = { id: 'ChIJabc', location: { lat: 38.7139, lng: -9.1334 }, googleMapsUrl: 'https://maps.google.com/?cid=1' }
-    const url = new URL(directionsUrl({ lat: 38.7118, lng: -9.13 }, venue, 'drive'))
-    expect(url.origin + url.pathname).toBe('https://www.google.com/maps/dir/')
-    expect(Object.fromEntries(url.searchParams)).toEqual({
-      api: '1', origin: '38.7118,-9.13', destination: '38.7139,-9.1334', destination_place_id: 'ChIJabc', travelmode: 'driving',
-    })
-    expect(directionsUrl({ lat: 1, lng: 2 }, venue, 'walk')).toContain('travelmode=walking')
-  })
-
-  it('leaves out mock place ids, and falls back to the venue link without a user position', () => {
-    const venue = { id: 'mock-museum-1', location: { lat: 1, lng: 2 }, googleMapsUrl: 'https://maps.google.com/?cid=9' }
-    expect(directionsUrl({ lat: 0, lng: 0 }, venue, 'walk')).not.toContain('destination_place_id')
-    expect(directionsUrl(null, venue, 'walk')).toBe('https://maps.google.com/?cid=9')
+  it('US, GB, LR, MM default to miles', () => {
+    expect([unitFor('metric'), unitFor('imperial')]).toEqual(['km', 'mi'])
+    for (const locale of ['en-US', 'en-GB', 'en_LR', 'my-MM', 'es-us']) expect(defaultUnits(locale)).toBe('imperial')
+    for (const locale of ['pt-PT', 'en-CA', 'fr', '', undefined, null, 'en-AU']) expect(defaultUnits(locale)).toBe('metric')
   })
 })
 
-describe('radius hint', () => {
-  it('a walking estimate only for a walkable radius (≤ 5 km / 3 mi)', () => {
-    expect(radiusHint({ value: 2, unit: 'km' }, 'walk')).toBe('≈ 25 min on foot')
-    expect(radiusHint({ value: 5, unit: 'km' }, 'walk')).toBe('≈ 1 h 3 min on foot')
-    expect(radiusHint({ value: 3, unit: 'mi' }, 'walk')).toContain('on foot')
-    expect(radiusHint({ value: 5.5, unit: 'km' }, 'walk')).toBeNull()
-    expect(radiusHint({ value: 3.1, unit: 'mi' }, 'walk')).toBeNull()
+describe('minutes', () => {
+  it('and hours', () => {
+    expect([0, 45, 60, 75, 335].map(formatMinutes)).toEqual(['0 min', '45 min', '1 h', '1 h 15 min', '5 h 35 min'])
+    expect(travelText(30, 'walk')).toBe('30 min walk')
+    expect(travelText(75, 'drive')).toBe('1 h 15 min drive')
   })
 
-  it('driving: by car at 50 km/h, at any radius', () => {
-    expect(radiusHint({ value: 2, unit: 'km' }, 'drive')).toBe('≈ 3 min by car')
-    expect(radiusHint({ value: 100, unit: 'km' }, 'drive')).toBe('≈ 2 h by car')
-    expect(radiusHint({ value: 100, unit: 'mi' }, 'drive')).toBe('≈ 3 h 14 min by car')
+  it('one place, two places', () => {
+    expect([plural(1, 'place'), plural(2, 'place'), plural(0, 'stop')]).toEqual(['1 place', '2 places', '0 stops'])
   })
 })
 
-describe('plan formatting', () => {
-  it('durations', () => {
-    expect(formatDuration(45)).toBe('45m')
-    expect(formatDuration(60)).toBe('1h')
-    expect(formatDuration(335)).toBe('5h 35m')
-    expect(formatDuration(0)).toBe('0m')
+describe('when', () => {
+  // A Wednesday.
+  const now = '2026-12-23T12:40'
+
+  it.each([
+    [null, 'Now, 12:40 PM'],
+    ['2026-12-23T18:00', 'Today, 6 PM'],
+    ['2026-12-24T10:00', 'Tomorrow, 10 AM'],
+    ['2026-12-25T11:00', 'Fri, 11 AM'],
+    ['2026-12-29T11:00', 'Tue, 11 AM'],
+    // The next Wednesday is not "Wed", which could be today.
+    ['2026-12-30T11:00', 'Dec 30, 11 AM'],
+    ['2027-01-04T11:00', 'Jan 4, 11 AM'],
+  ])('%s → %s', (chosen, text) => {
+    expect(plain(whenText(chosen, now, '12h'))).toBe(text)
   })
 
-  it('dates, without a timezone detour', () => {
-    expect(formatPlanDate('2026-09-20')).toBe('Sun 20 Sep')
-    expect(formatPlanDate('2026-01-01')).toBe('Thu 1 Jan')
-    expect(formatPlanDate('garbage')).toBe('garbage')
-  })
-})
-
-describe('walking', () => {
-  it('estimates at 80 m/min, never below a minute', () => {
-    expect(walkMinutesFor(2000)).toBe(25)
-    expect(walkMinutesFor(450)).toBe(6)
-    expect(walkMinutesFor(10)).toBe(1)
-  })
-
-  it('formats minutes and hours', () => {
-    expect(formatWalk(6)).toBe('6 min')
-    expect(formatWalk(60)).toBe('1 h')
-    expect(formatWalk(65)).toBe('1 h 5 min')
+  it('inside a sentence', () => {
+    expect(plain(whenInSentence('2026-12-23T18:00', now, '12h'))).toBe('today, 6 PM')
+    expect(plain(whenInSentence('2026-12-24T10:00', now, '12h'))).toBe('tomorrow, 10 AM')
+    expect(plain(whenInSentence('2026-12-25T11:00', now, '24h'))).toBe('Fri, Dec 25, 11:00')
   })
 })
 
-describe('tiles and detail lines', () => {
-  it('rating', () => {
-    expect(formatRating(4.6, 1832)).toBe('★ 4.6 · 1,832 reviews')
-    expect(formatRating(4.6, 1)).toBe('★ 4.6 · 1 review')
-    expect(formatRating(5, null)).toBe('★ 5.0')
-    expect(formatRating(null, 10)).toBeNull()
+describe('what is known about a place', () => {
+  it('rating and price in one line, as much of it as there is', () => {
+    expect(ratingText(ART)).toBe('★ 4.8 from 5,210 reviews · medium prices')
+    expect(ratingText({ rating: 5, ratingCount: 1, priceLevel: null })).toBe('★ 5.0 from 1 review')
+    expect(ratingText({ rating: 4.6, ratingCount: null, priceLevel: 1 })).toBe('★ 4.6 · low prices')
+    expect(ratingText({ rating: null, ratingCount: null, priceLevel: 4 })).toBe('very high prices')
+    expect(ratingText(PARK)).toBeNull()
   })
 
   // The API gives a level and no currency, so no currency sign can be right everywhere.
-  it('price level, in words that hold in Lisbon and in New York', () => {
-    expect(formatPriceLevel(null)).toBeNull()
-    expect([0, 1, 2, 3, 4].map(formatPriceLevel)).toEqual(['Free', 'Inexpensive', 'Moderate prices', 'Expensive', 'Very expensive'])
-    expect(formatPriceLevel(9)).toBeNull()
+  it('a price level is words', () => {
+    expect([null, 0, 1, 2, 3, 4, 9].map(priceText)).toEqual([null, null, 'low prices', 'medium prices', 'high prices', 'very high prices', null])
   })
 
-  it('temperature has its own unit', () => {
-    const weather = { temperatureC: 22.4, temperatureF: 72.3, condition: 'Clear' }
-    expect(formatTemperature(weather, 'c')).toBe('22°')
-    expect(formatTemperature(weather, 'f')).toBe('72°')
-    expect(formatTemperature(null, 'c')).toBe('—')
+  it('says where a tip comes from', () => {
+    expect(tryText({ name: 'Water Lilies room', source: 'reviews' })).toBe('Try: Water Lilies room (praised in reviews)')
+    expect(tryText({ name: 'Pastel de nata', source: 'well_known' })).toBe('Try: Pastel de nata (widely known)')
+  })
+})
+
+describe('the weather', () => {
+  it('in a sentence, and short at the end of the day\'s own line', () => {
+    expect(plain(weatherText(makeContext(), 'f', '12h'))).toBe('46°F and clear. Dark from 4:32 PM.')
+    expect(weatherText(makeContext(), 'c', '24h', true)).toBe('8°C, dark from 16:32.')
+  })
+
+  it('without the parts nobody knows', () => {
+    expect(weatherText(makeContext({ weather: null }), 'c', '24h')).toBe('Dark from 16:32.')
+    expect(weatherText(makeContext({ weather: null }), 'c', '24h', true)).toBe('Dark from 16:32.')
+    expect(weatherText(makeContext({ daylight: null }), 'c', '24h')).toBe('8°C and clear.')
+    expect(weatherText(makeContext({ daylight: null }), 'c', '24h', true)).toBe('8°C.')
+    for (const short of [true, false]) {
+      expect(weatherText(makeContext({ weather: null, daylight: null }), 'c', '24h', short)).toBeNull()
+      expect(weatherText(null, 'c', '24h', short)).toBeNull()
+    }
   })
 
   it('Fahrenheit by default only where people use it', () => {
     for (const locale of ['en-US', 'en-BS', 'es-BZ', 'en-KY', 'en-PW', 'en-LR', 'en-FM', 'en-MH']) expect(defaultTemperatureUnit(locale)).toBe('f')
     for (const locale of ['en-GB', 'de-DE', 'ja-JP', 'my-MM', 'en', '', undefined]) expect(defaultTemperatureUnit(locale)).toBe('c')
   })
+})
 
-  it('daylight left follows the planned time', () => {
-    expect(formatDaylightLeft('19:48', 14 * 60 + 20)).toBe('5h 28m')
-    expect(formatDaylightLeft('19:48', 19 * 60 + 40)).toBe('0h 08m')
-    expect(formatDaylightLeft('19:48', 21 * 60)).toBe('Dark')
-    expect(formatDaylightLeft('19:48', 5 * 60, '07:21')).toBe('Dark')
-    expect(formatDaylightLeft(null, 600)).toBe('—')
+describe('directions', () => {
+  const to = { id: 'ChIJabc', lat: 38.7139, lng: -9.1334 }
+
+  it('start where the phone is unless told otherwise, so that no position is in the link', () => {
+    const url = new URL(directionsUrl(to, 'walk'))
+    expect(url.origin + url.pathname).toBe('https://www.google.com/maps/dir/')
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      api: '1', destination: '38.7139,-9.1334', destination_place_id: 'ChIJabc', travelmode: 'walking',
+    })
   })
 
-  it('pads indexes', () => {
-    expect(padIndex(1)).toBe('01')
-    expect(padIndex(12)).toBe('12')
+  it('from one stop to the next, by car', () => {
+    const url = new URL(directionsUrl(to, 'drive', { id: 'ChIJdef', lat: 38.7118, lng: -9.13 }))
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({ origin: '38.7118,-9.13', origin_place_id: 'ChIJdef', travelmode: 'driving' })
+  })
+
+  it('leaves out made-up place ids', () => {
+    expect(directionsUrl({ ...to, id: 'mock-museum-1' }, 'walk', { id: 'mock-2', lat: 1, lng: 2 })).not.toContain('place_id')
   })
 })

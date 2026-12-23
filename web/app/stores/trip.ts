@@ -1,8 +1,13 @@
 import { defineStore } from 'pinia'
-import { onScopeDispose, watch } from 'vue'
-import { browserApi, leftTrips, tripPasses, watchDevicePosition } from '~/lib/browserDeps'
+import { getCurrentScope, onScopeDispose, shallowRef, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { browserApi, browserDayStore, leftTrips, onForgottenElsewhere, tripPasses, watchDevicePosition } from '~/lib/browserDeps'
 import { createGroupTrip } from '~/lib/groupTrip'
 import { usePlannerStore } from '~/stores/planner'
+import type { TripPlan } from '~/types/api'
+
+/** What a trip is started with: what to call it at first, and the day everybody sees. */
+export interface TripStart { name: string, title: string, plan: TripPlan }
 
 /**
  * Wires the group-trip state machine (lib/groupTrip.ts, testable without a browser) to the
@@ -16,18 +21,27 @@ import { usePlannerStore } from '~/stores/planner'
  */
 export const useTripStore = defineStore('trip', () => {
   const config = useRuntimeConfig()
-  // Where the person is, what they travel by, and what time it is where they are standing:
-  // the planner already knows all three, and a member's route is asked in exactly those terms.
+  const router = useRouter()
+  // Where the person is, what they travel by, how they read a clock, and the page's one message
+  // strip: the planner has all four.
   const planner = usePlannerStore()
 
   const trip = createGroupTrip({
     api: browserApi(config.public.apiBase),
     watchPosition: watchDevicePosition,
+    permission: () => planner.permission,
     passes: tripPasses,
     leftTrips,
-    here: () => (planner.loc ? { lat: planner.loc.lat, lng: planner.loc.lng } : null),
-    travelMode: () => planner.travelMode,
-    localTime: () => planner.localTime,
+    here: () => planner.here,
+    travelMode: () => planner.mode,
+    timeFormat: () => planner.timeFormat,
+    now: () => new Date(),
+    tell: planner.tell,
+    forgetDay: () => {
+      planner.forgetDay()
+      browserDayStore.clearEverywhere()
+    },
+    visit: (code) => void router.push(`/t/${encodeURIComponent(code)}`),
     setInterval: (fn, ms) => window.setInterval(fn, ms),
     clearInterval: (handle) => window.clearInterval(handle),
     setTimeout: (fn, ms) => window.setTimeout(fn, ms),
@@ -35,38 +49,65 @@ export const useTripStore = defineStore('trip', () => {
   })
 
   /**
-   * A member's route is measured from where they are, so it cannot be asked for until they are
-   * somewhere. Opening an invite link before the location is known is the ordinary case — the
-   * gate is still up — and without this the card sat on "Odyssey needs to know where you are"
-   * long after it did.
+   * The day a trip would be started with, on a page that shows somebody else's (/p/{id}): it is set
+   * while that page is on screen. Null = the planner's own day. Read by SignInSheet and TripNameSheet.
    */
-  watch(
-    () => [planner.loc?.lat, planner.loc?.lng, planner.travelMode] as const,
-    ([lat, lng]) => {
-      if (lat === undefined || lng === undefined || !trip.isMember.value) return
-      void trip.routeToStop(trip.route.value?.stop.index)
-    },
-  )
+  const startWith = shallowRef<TripStart | null>(null)
 
-  if (typeof document !== 'undefined') {
-    const onVisibility = () => {
-      if (document.visibilityState === 'hidden') {
-        trip.stopWatching()
-        return
-      }
+  // What `start()` sets going belongs to the store, not to the page that happened to call it.
+  const scope = getCurrentScope()!
+  let started = false
+
+  /** Once, when a page is mounted. Asks who is signed in; it opens no trip and shares nothing. */
+  function start(): Promise<void> {
+    if (!started) {
+      started = true
+      scope.run(listen)
+    }
+    return trip.restore()
+  }
+
+  function listen() {
+    watch(() => planner.permission, trip.permissionChanged)
+    // The way to the group is measured from where they are, so it cannot be asked for until they
+    // are somewhere; and again once they are somewhere else.
+    watch(() => planner.here, trip.keepRoute)
+    // Seeing a trip is reason enough to know the way to it, but not to ask for the location: only
+    // where that is allowed already.
+    watch([trip.trip, trip.viewing, () => planner.permission], ([open, viewing, permission]) => {
+      if (open && viewing && permission === 'granted') planner.follow()
+    }, { immediate: true })
+    // What the group sees, for "Send the new day to the group". Only the host is asked to.
+    watch(trip.trip, (open) => {
+      planner.groupPlan = open?.youAreHost ? { plan: open.sharedPlan?.plan ?? null } : null
+    }, { immediate: true })
+
+    // What went wrong is said on the trip's page, or in the sheet it was asked in. Anywhere else (a day
+    // sent to the group, "Join again") it goes on the message strip. Only what somebody asked for, which
+    // is still being worked on (`busy`) at that moment: a position that is not sent right now would talk
+    // over other messages every few seconds.
+    watch(trip.error, (error) => {
+      if (error === null || !trip.busy.value || trip.viewing.value || planner.sheet !== null) return
+      planner.tell({ text: error, seconds: null, retry: trip.canRetry.value ? () => { planner.dismissMessage(); void trip.retry() } : undefined })
+    }, { flush: 'sync' })
+
+    const visible = () => {
       trip.resumeSharing()
       void trip.refresh()
     }
+    const onVisibility = () => (document.visibilityState === 'hidden' ? trip.stopWatching() : visible())
     document.addEventListener('visibilitychange', onVisibility)
     // Backgrounding an iPhone fires pagehide rather than visibilitychange in some cases.
     window.addEventListener('pagehide', trip.stopWatching)
     window.addEventListener('pageshow', trip.resumeSharing)
+    const stopListening = onForgottenElsewhere(trip.forgetPerson)
     onScopeDispose(() => {
       document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('pagehide', trip.stopWatching)
       window.removeEventListener('pageshow', trip.resumeSharing)
+      stopListening()
     })
   }
 
-  return trip
+  return { ...trip, startWith, start }
 })

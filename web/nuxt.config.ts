@@ -1,6 +1,9 @@
-// SPA: location, time and the map are all device-side, so there is nothing to render on the
-// server. The Nitro node server still serves the shell, which keeps NUXT_PUBLIC_* overridable
-// at container runtime (they are injected into the page on each request, not baked at build).
+import { EARLY_SCRIPT } from './app/lib/early'
+
+// The first screen is in the HTML the server sends, so that it can be read before any code has
+// arrived. That page is the same for everybody: location, time, the map and what this browser keeps
+// are all on the device, and the server asks nobody anything. NUXT_PUBLIC_* are put into the page on
+// each request, not baked in at build, so they can be set where the container runs.
 const TITLE = 'Odyssey | Route efficiency planner for travellers'
 
 const KEYWORDS = [
@@ -17,7 +20,23 @@ const DESCRIPTION =
 
 export default defineNuxtConfig({
   compatibilityDate: '2026-01-01',
-  ssr: false,
+  ssr: true,
+  routeRules: {
+    // Nothing of these can be known on a server: a shared day is fetched by whoever opens it, and
+    // Google's sign-in comes back with its answer behind the '#', which is never sent.
+    '/p/**': { ssr: false },
+    '/auth/**': { ssr: false },
+  },
+  // All the styles of a page are in the page: it is drawn with the first answer of the server.
+  features: { inlineStyles: true },
+  experimental: {
+    // Would ask every hour whether there is a newer version. A file that is gone says so itself (lib/lazy.ts).
+    appManifest: false,
+  },
+  nitro: {
+    // Compressed once, at build, and much better than on the way out.
+    compressPublicAssets: { gzip: true, brotli: true },
+  },
   devtools: { enabled: false },
   modules: ['@pinia/nuxt'],
   css: ['~/assets/css/odyssey.css'],
@@ -41,11 +60,11 @@ export default defineNuxtConfig({
       // NUXT_PUBLIC_GOOGLE_MAPS_MAP_ID — optional cloud-styled map id.
       googleMapsMapId: '',
       // NUXT_PUBLIC_GOOGLE_CLIENT_ID — the Web OAuth client. Public by design: it names the
-      // app requesting a sign-in, and the API checks it again as the token's audience. Empty
-      // means the Google button is not shown at all.
+      // app requesting a sign-in, and the API checks it again as the token's audience. The
+      // button is there without it as well, and says that signing in is not set up here.
       googleClientId: '',
       // NUXT_PUBLIC_APPLE_SERVICES_ID — the Sign in with Apple Services ID for the web (see
-      // docs/sign-in-setup.md). Public for the same reason. Empty hides the Apple button.
+      // docs/sign-in-setup.md). Public for the same reason, and the same without it.
       appleServicesId: '',
     },
   },
@@ -95,12 +114,10 @@ export default defineNuxtConfig({
         { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' },
         { rel: 'manifest', href: '/site.webmanifest' },
         { rel: 'canonical', href: SITE_URL },
-        { rel: 'preconnect', href: 'https://fonts.googleapis.com' },
-        { rel: 'preconnect', href: 'https://fonts.gstatic.com', crossorigin: '' },
-        { rel: 'preconnect', href: 'https://maps.googleapis.com' },
-        { rel: 'stylesheet', href: 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500&display=swap' },
       ],
       script: [
+        // Before everything else: it decides what may be seen, and hears what is pressed.
+        { innerHTML: EARLY_SCRIPT, tagPriority: 'critical' },
         {
           type: 'application/ld+json',
           innerHTML: JSON.stringify({
