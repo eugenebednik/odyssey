@@ -149,6 +149,7 @@ class AppServiceProvider extends ServiceProvider
                 $app->make(RoutePlanner::class),
                 new HeuristicLlm,
                 new EstimatedTravel,
+                $app->make(ResponseCache::class),
             );
         });
 
@@ -184,7 +185,11 @@ class AppServiceProvider extends ServiceProvider
         )->by($name.'|'.$request->ip());
 
         RateLimiter::for('global', $byIp('global'));
-        RateLimiter::for('search', $byIp('search'));
+        // Changing a day by hand asks no model, and somebody tapping "stay longer" must not use up
+        // their searches with it. Only on the one path: the flag says nothing anywhere else.
+        RateLimiter::for('search', fn (Request $request) => $byIp(
+            $request->is('v1/plans') && $request->boolean('keepOrder') ? 'plan_edit' : 'search',
+        )($request));
         RateLimiter::for('session', $byIp('session'));
 
         // Trip traffic is counted per member, with a wide per-IP ceiling behind it, because a

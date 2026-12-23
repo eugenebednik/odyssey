@@ -16,7 +16,9 @@ use Carbon\CarbonImmutable;
  * stop should I be at, and how do I get there from where I am standing?
  *
  * Deciding *which* stop lives here rather than in each client, because three clients each
- * reading a timetable is three chances to disagree about where the group is.
+ * reading a timetable is three chances to disagree about where the group is. For the same reason
+ * "now" is read off the clock at the place of the plan, not off the phone of whoever asks: one
+ * that is still on the time at home would send its owner to another stop than everybody else.
  */
 class TripRouteService
 {
@@ -33,7 +35,7 @@ class TripRouteService
     {
         $stops = $this->stops($trip);
 
-        $index = $stopIndex ?? self::nextByClock($stops, $localTime);
+        $index = $stopIndex ?? self::nextByClock($stops, self::minuteOfPlan($trip->shared_plan, $localTime), isset($trip->shared_plan['date']));
         $stop = $stops[$index] ?? null;
 
         if ($stop === null) {
@@ -59,6 +61,22 @@ class TripRouteService
     }
 
     /**
+     * Minutes since midnight of the day the plan is for: below 0 before that day, above 1440
+     * after it. A plan without a date is taken to be for today.
+     *
+     * @param  array<string, mixed>  $plan
+     */
+    private static function minuteOfPlan(array $plan, CarbonImmutable $localTime): int
+    {
+        $now = isset($plan['timeZone']) ? CarbonImmutable::now((string) $plan['timeZone']) : $localTime;
+        $days = isset($plan['date'])
+            ? (int) round((strtotime($now->format('Y-m-d').' UTC') - strtotime($plan['date'].' UTC')) / 86_400)
+            : 0;
+
+        return $days * self::DAY + $now->hour * 60 + $now->minute;
+    }
+
+    /**
      * The stop the group is due at now, or the next one they are due at.
      *
      * Past the last departure everyone is still sent to the final stop: the group has not
@@ -68,8 +86,9 @@ class TripRouteService
      * halfway. Read as minutes that keep climbing, 00:23 comes after 23:41 and not before it.
      *
      * @param  list<array<string, mixed>>  $stops
+     * @param  int  $now  see minuteOfPlan()
      */
-    private static function nextByClock(array $stops, CarbonImmutable $localTime): int
+    private static function nextByClock(array $stops, int $now, bool $dated): int
     {
         $departs = [];
         $previous = 0;
@@ -82,12 +101,11 @@ class TripRouteService
             $previous = $depart ?? $previous;
         }
 
-        $now = $localTime->hour * 60 + $localTime->minute;
         $start = self::minuteOf($stops[0]['arrive'] ?? null) ?? $departs[0] ?? 0;
 
-        // Half past midnight is the end of last night rather than the wait for tonight, as long
-        // as that end is the nearer of the two.
-        if ($previous >= self::DAY && $now + self::DAY - $previous < $start - $now) {
+        // Without a date, half past midnight is the end of last night rather than the wait for
+        // tonight, as long as that end is the nearer of the two.
+        if (! $dated && $previous >= self::DAY && $now + self::DAY - $previous < $start - $now) {
             $now += self::DAY;
         }
 

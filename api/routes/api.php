@@ -54,6 +54,12 @@ Route::prefix('v1')->middleware('throttle:global')->group(function (): void {
         // membership on the routes below.
         Route::post('/trips/{code}/join', [TripMemberController::class, 'join']);
 
+        // Asked by whoever opens an invite, before they join. The trip limiter counts a caller
+        // without a pass by address, so codes cannot be tried faster here than anywhere else.
+        Route::get('/trips/{code}/open', [TripController::class, 'open'])
+            ->middleware('throttle:trip')
+            ->withoutMiddleware('throttle:global');
+
         // Reading the map and sending a position are limited per member, not per IP, so that a
         // group on one hotel wifi is not throttled for travelling together. Joining stays under
         // the IP limit: minting passes is the part worth rationing by address.

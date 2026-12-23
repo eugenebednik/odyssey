@@ -166,20 +166,64 @@ describe('GoogleGeocoder', function () {
         ]]])]);
 
         expect($geocoder()->search('alfama'))->toBe([
-            ['label' => 'Alfama · Lisbon', 'lat' => 38.7118, 'lng' => -9.13],
-            ['label' => 'Somewhere without components', 'lat' => 1.5, 'lng' => 2.5],
+            ['label' => 'Alfama · Lisbon', 'detail' => null, 'lat' => 38.7118, 'lng' => -9.13],
+            ['label' => 'Somewhere without components', 'detail' => null, 'lat' => 1.5, 'lng' => 2.5],
         ]);
 
         Http::assertSent(fn (Request $r) => $r['address'] === 'alfama' && $r['key'] === MAPS_KEY && $r['language'] === 'en');
     });
 
     it('returns at most five results and an empty list for no match', function () use ($geocoder) {
-        $result = ['formatted_address' => 'X', 'geometry' => ['location' => ['lat' => 1, 'lng' => 1]]];
+        $result = fn (int $i) => ['formatted_address' => "X $i", 'geometry' => ['location' => ['lat' => 1, 'lng' => $i]]];
         Http::fake(['*' => Http::sequence()
-            ->push(['status' => 'OK', 'results' => array_fill(0, 9, $result)])
+            ->push(['status' => 'OK', 'results' => array_map($result, range(1, 9))])
             ->push(['status' => 'ZERO_RESULTS', 'results' => []])]);
 
         expect($geocoder()->search('x'))->toHaveCount(5)->and($geocoder()->search('atlantis'))->toBe([]);
+    });
+
+    // The shape of a real answer to "Springfield": the state and the country are components of each.
+    $town = fn (string $name, string $county, string $state, float $lat, string $country = 'United States') => [
+        'formatted_address' => "$name, $state, $country ($lat)",
+        'geometry' => ['location' => ['lat' => $lat, 'lng' => -89.65]],
+        'address_components' => array_values(array_filter([
+            $component($name, 'locality', 'political'), $county === '' ? null : $component($county, 'administrative_area_level_2', 'political'),
+            $component($state, 'administrative_area_level_1', 'political'), $component($country, 'country', 'political'),
+        ])),
+    ];
+
+    it('says which of several places with one name it is', function () use ($geocoder, $town) {
+        Http::fake(['*' => Http::response(['status' => 'OK', 'results' => [
+            $town('Springfield', 'Sangamon County', 'Illinois', 39.78), $town('Springfield', 'Greene County', 'Missouri', 37.2),
+        ]])]);
+
+        expect($geocoder()->search('springfield'))->toBe([
+            ['label' => 'Springfield', 'detail' => 'Illinois, United States', 'lat' => 39.78, 'lng' => -89.65],
+            ['label' => 'Springfield', 'detail' => 'Missouri, United States', 'lat' => 37.2, 'lng' => -89.65],
+        ]);
+    });
+
+    it('goes on to the county, then to the whole address, until no two read the same', function () use ($geocoder, $town) {
+        Http::fake(['*' => Http::response(['status' => 'OK', 'results' => [
+            $town('Georgetown', 'Kent County', 'Delaware', 1.0), $town('Georgetown', 'Sussex County', 'Delaware', 2.0), // told apart by the county
+            $town('Georgetown', '', 'Ohio', 3.0), $town('Georgetown', '', 'Ohio', 4.0),                                 // only by the address
+            $town('Georgetown', '', 'Ohio', 4.0),                                                                       // not at all: once is enough
+            $town('Georgetown', 'Scott County', 'Kentucky', 5.0),
+        ]])]);
+
+        expect(array_column($geocoder()->search('georgetown'), 'detail'))->toBe([
+            'Kent County, Delaware, United States', 'Sussex County, Delaware, United States',
+            'Georgetown, Ohio, United States (3)', 'Georgetown, Ohio, United States (4)', 'Kentucky, United States',
+        ]);
+    });
+
+    it('does not say the label again', function () use ($geocoder, $town) {
+        Http::fake(['*' => Http::sequence()
+            ->push(['status' => 'OK', 'results' => [$town('New York', 'New York County', 'New York', 40.7)]])
+            ->push(['status' => 'OK', 'results' => [$town('Singapore', '', 'Singapore', 1.35, 'Singapore')]])]);
+
+        expect($geocoder()->search('new york')[0]['detail'])->toBe('United States')
+            ->and($geocoder()->search('singapore')[0]['detail'])->toBeNull();
     });
 
     it('reverse geocodes by merging components across results', function () use ($geocoder, $component) {

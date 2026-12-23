@@ -13,8 +13,8 @@ class MemberRouteRequest extends ApiRequest
             'origin.lat' => ['required', 'numeric', 'between:-90,90'],
             'origin.lng' => ['required', 'numeric', 'between:-180,180'],
             'mode' => ['required', 'string', 'in:walk,drive'],
-            // The member's own clock, as everywhere else: the server has no idea what time it
-            // is where they are standing.
+            // The clock of the device that asks. It decides only for a plan that does not say
+            // which zone it is in: see TripRouteService.
             'localTime' => ['required', 'date_format:Y-m-d\TH:i'],
             // Set when someone taps a different stop in the itinerary rather than taking the
             // one the timetable offers.

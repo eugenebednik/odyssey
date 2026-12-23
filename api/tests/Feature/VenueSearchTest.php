@@ -8,6 +8,7 @@ use App\Domain\LocalDateTime;
 use App\Domain\Place;
 use App\Domain\SearchPlan;
 use App\Exceptions\UpstreamException;
+use App\Integrations\Mock\MockPlaces;
 use App\Services\ResponseCache;
 use App\Services\VenueSearchService;
 use Illuminate\Cache\ArrayStore;
@@ -27,7 +28,7 @@ it('returns venues in the contract shape', function () {
         'summary',
         'venues' => [['id', 'name', 'kind', 'blurb', 'knownFor', 'location' => ['lat', 'lng'], 'address', 'distanceMeters',
             'walkMinutes', 'rating', 'ratingCount', 'priceLevel',
-            'hours' => ['status', 'statusText', 'alwaysOpen', 'today'], 'googleMapsUrl', 'websiteUrl']],
+            'hours' => ['status', 'statusText', 'alwaysOpen', 'today', 'week' => [['date', 'windows']], 'usual' => [['weekday', 'windows']]], 'googleMapsUrl', 'websiteUrl']],
         'meta' => ['radiusMeters', 'candidatesChecked', 'providers' => ['llm', 'places']],
     ]);
 
@@ -60,6 +61,56 @@ it('evaluates opening status against the requested local time, not the server cl
         ->and($status('2026-09-20T18:00')['Nordic Kitchen'])->toBe('Open until 24:00')
         ->and($status('2026-09-20T19:00')['Market Hall'])->toBe('Closing soon · 20:00')
         ->and($status('2026-09-20T21:00')['Market Hall'])->toBe('Closed for today');
+});
+
+it('sends the hours of the days after with each venue', function () {
+    $venue = collect(search(['query' => 'museums', 'localTime' => '2026-09-20T14:20'])->assertOk()->json('venues'))->firstWhere('name', 'City Museum of Art');
+    $hours = $venue['hours'];
+
+    expect(array_column($hours['week'], 'date'))->toBe(['2026-09-20', '2026-09-21', '2026-09-22', '2026-09-23', '2026-09-24', '2026-09-25', '2026-09-26'])
+        ->and($hours['week'][0]['windows'])->toBe($hours['today'])
+        ->and(array_column($hours['usual'], 'weekday'))->toBe([1, 2, 3, 4, 5, 6, 7])
+        // 2026-09-21 is a Monday, and nothing special is going on that week.
+        ->and(array_slice(array_column($hours['week'], 'windows'), 1))->toBe(array_slice(array_column($hours['usual'], 'windows'), 0, 6));
+});
+
+it('knows a holiday from the hours Google gives for the coming days, on a cached answer too', function () {
+    // Shut on Thursday the 24th, and late on the 25th.
+    $day = fn (string $date, int $weekday, int $open, int $close) => [
+        'open' => ['day' => $weekday, 'hour' => $open, 'minute' => 0, 'date' => ['year' => 2026, 'month' => 9, 'day' => (int) $date]],
+        'close' => ['day' => $weekday, 'hour' => $close, 'minute' => 0, 'date' => ['year' => 2026, 'month' => 9, 'day' => (int) $date]],
+    ];
+    $current = [$day('20', 0, 10, 18), $day('21', 1, 10, 18), $day('22', 2, 10, 18), $day('23', 3, 10, 18), $day('25', 5, 12, 18), $day('26', 6, 10, 18)];
+    swapProvider(PlacesProvider::class, new class($current) extends MockPlaces
+    {
+        public function __construct(private array $current) {}
+
+        public function searchMany(array $textQueries, Coordinates $center, int $radiusMeters, int $pageSize): array
+        {
+            return [new Place(id: 'museum', name: 'Museum', location: $center, kind: 'Museum', types: ['museum'], rating: 4.5, ratingCount: 900,
+                regularPeriods: daily(10, 18), currentPeriods: $this->current)];
+        }
+    });
+    $windows = fn (string $localTime) => array_column(search(['localTime' => $localTime])->assertOk()->json('venues.0.hours.week'), 'windows', 'date');
+
+    foreach (['2026-09-20T14:20', '2026-09-20T14:22'] as $localTime) { // asked, and from the cache
+        expect($windows($localTime))->toMatchArray([
+            '2026-09-23' => [['open' => '10:00', 'close' => '18:00']], '2026-09-24' => [], '2026-09-25' => [['open' => '12:00', 'close' => '18:00']],
+        ]);
+    }
+});
+
+it('sends null for the other days when nobody knows the hours', function () {
+    swapProvider(PlacesProvider::class, new class extends MockPlaces
+    {
+        public function searchMany(array $textQueries, Coordinates $center, int $radiusMeters, int $pageSize): array
+        {
+            return [new Place(id: 'x', name: 'Museum', location: $center, kind: 'Museum', types: ['museum'], rating: 4.5, ratingCount: 900,
+                regularPeriods: null, currentPeriods: null)];
+        }
+    });
+
+    expect(search()->assertOk()->json('venues.0.hours'))->toMatchArray(['status' => 'unknown', 'today' => [], 'week' => null, 'usual' => null]);
 });
 
 it('writes the summary in the requested time format, and keeps machine times as HH:mm', function () {

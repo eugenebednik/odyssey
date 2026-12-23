@@ -59,10 +59,9 @@ it('cuts a visit at closing time as long as half of it fits', function () {
     expect($visit(990, 90))->toBe(['wait' => 0, 'stay' => 90, 'closed' => false, 'closesAt' => null]) // done as the doors close
         ->and($visit(991, 90))->toBe(['wait' => 0, 'stay' => 89, 'closed' => false, 'closesAt' => 1080])
         ->and($visit(1035, 90))->toBe(['wait' => 0, 'stay' => 45, 'closed' => false, 'closesAt' => 1080])
-        ->and($visit(1036, 90)['closed'])->toBeTrue()
         // half of an odd stay is not rounded down
-        ->and($visit(1057, 45)['stay'])->toBe(23)
-        ->and($visit(1058, 45)['closed'])->toBeTrue()
+        ->and(RouteOptimizer::tooShort($visit(1057, 45), 45))->toBeFalse()
+        ->and(RouteOptimizer::tooShort($visit(1058, 45), 45))->toBeTrue()
         // open for less time than the visit wants
         ->and($visit(540, 90, [[600, 660]]))->toBe(['wait' => 60, 'stay' => 60, 'closed' => false, 'closesAt' => 660])
         // past midnight
@@ -70,6 +69,86 @@ it('cuts a visit at closing time as long as half of it fits', function () {
         // a shorter visit now beats hours at the door; too short a one does not
         ->and($visit(850, 75, [[720, 900], [1140, 1380]]))->toBe(['wait' => 0, 'stay' => 50, 'closed' => false, 'closesAt' => 900])
         ->and($visit(870, 75, [[720, 900], [1140, 1380]]))->toBe(['wait' => 270, 'stay' => 75, 'closed' => false, 'closesAt' => null]);
+});
+
+it('calls a place closed only when it is, not when little of the visit is left', function () {
+    $visit = fn (int $arrival, int $dwell, array $windows = [[600, 1080]]) => RouteOptimizer::visit($windows, $arrival, $dwell);
+
+    expect($visit(1050, 90))->toBe(['wait' => 0, 'stay' => 30, 'closed' => false, 'closesAt' => 1080])
+        ->and($visit(1079, 90))->toBe(['wait' => 0, 'stay' => 1, 'closed' => false, 'closesAt' => 1080])
+        ->and($visit(1080, 90))->toBe(['wait' => 0, 'stay' => 90, 'closed' => true, 'closesAt' => null])
+        // eight hours wanted in a place that is open for three: it does open, so it is not closed
+        ->and($visit(540, 480, [[600, 780]]))->toBe(['wait' => 60, 'stay' => 180, 'closed' => false, 'closesAt' => 780])
+        // open now for a little is worth more than open later for a little
+        ->and($visit(870, 480, [[720, 900], [1140, 1320]]))->toBe(['wait' => 0, 'stay' => 30, 'closed' => false, 'closesAt' => 900]);
+});
+
+it('avoids an order that leaves less than half of a visit, and one that finds the door shut even more', function () {
+    $cost = fn (int $road) => RouteOptimizer::cost([0], [[0, $road], [$road, 0]], [90], [[[540, 720]]], 600);
+    $lostAnHour = 60;
+
+    expect($cost(90))->toBe(180 + RouteOptimizer::CLOSED_PENALTY + RouteOptimizer::CUT_PENALTY + $lostAnHour) // 30 of 90 min left
+        ->and($cost(120))->toBe(240 + RouteOptimizer::CLOSED_PENALTY + RouteOptimizer::CUT_PENALTY + 90);     // shut
+
+    // Stop 1 closes at 12:00. Going there first is 100 minutes more on the road: too much to save
+    // half of its 90 minutes, but not too much when one minute less would be left.
+    $matrix = [[0, 10, 70], [10, 0, 20], [10, 60, 0]];
+    $order = fn (int $firstStay) => RouteOptimizer::bestLoop($matrix, [$firstStay, 90], [null, [[540, 720]]], 600)['order'];
+    expect($order(45))->toBe([0, 1])->and($order(46))->toBe([1, 0]);
+});
+
+describe('meals', function () {
+    // Two stops as far apart as from the start, so nothing but the time of the meal decides.
+    $matrix = planeMatrix([[0, 0], [10, 0], [0, 10]]);
+    $order = fn (int $start, array $dwell, array $meals) => RouteOptimizer::bestLoop($matrix, $dwell, [null, null], $start, $meals)['order'];
+
+    it('has lunch at lunchtime, not at ten in the morning', function () use ($order) {
+        expect($order(600, [75, 90], [true, false]))->toBe([1, 0])
+            ->and($order(600, [90, 75], [false, true]))->toBe([0, 1])
+            // at noon the meal comes first
+            ->and($order(720, [180, 75], [false, true]))->toBe([1, 0]);
+    });
+
+    it('has dinner in the evening', function () use ($order) {
+        expect($order(960, [75, 90], [true, false]))->toBe([1, 0])      // 16:10 or 17:54
+            ->and($order(1200, [75, 90], [true, false]))->toBe([0, 1]); // 20:10 or 21:54
+    });
+
+    it('knows the first and the last minute of each', function (int $start, bool $costs) {
+        // One stop, no road: the meal starts at $start.
+        $cost = RouteOptimizer::cost([0], [[0, 0], [0, 0]], [75], [null], $start, [true]);
+
+        expect($cost)->toBe($costs ? RouteOptimizer::MEAL_PENALTY : 0);
+    })->with([
+        '11:14' => [674, true], '11:15' => [675, false], '14:30' => [870, false], '14:31' => [871, true],
+        '17:29' => [1049, true], '17:30' => [1050, false], '21:00' => [1260, false], '21:01' => [1261, true],
+        'noon, a day later' => [1440 + 720, false],
+    ]);
+
+    it('counts from when the visit starts, after a wait at the door', function () {
+        $opensAtHalfPastEleven = [[690, 1380]];
+
+        expect(RouteOptimizer::cost([0], [[0, 5], [5, 0]], [75], [$opensAtHalfPastEleven], 660, [true]))->toBe(10 + 25);
+    });
+
+    it('takes a detour for it, but not any detour', function (int $extraRoad, array $expected) {
+        // The meal second costs $extraRoad more minutes on the road; first, it would be at 10:10.
+        $matrix = [[0, 10, 10 + $extraRoad], [10, 0, 10], [10, 10, 0]];
+
+        expect(RouteOptimizer::bestLoop($matrix, [75, 90], [null, null], 600, [true, false])['order'])->toBe($expected);
+    })->with([
+        'half an hour' => [30, [1, 0]],
+        'an hour' => [60, [0, 1]],
+    ]);
+
+    it('changes nothing when no order can avoid it, or nothing is a meal', function () {
+        $matrix = planeMatrix([[0, 0], [10, 0], [60, 0]]);
+        $best = fn (array $meals) => RouteOptimizer::bestLoop($matrix, [20, 20], [null, null], 480, $meals);
+
+        expect($best([true, true])['order'])->toBe($best([])['order'])
+            ->and($best([true, true])['cost'])->toBe($best([])['cost'] + 2 * RouteOptimizer::MEAL_PENALTY)
+            ->and($best([false, false]))->toBe($best([]));
+    });
 });
 
 it('takes the order that cuts nothing when two are equally short', function () {
@@ -102,7 +181,7 @@ it('goes on from the cut stay, not from the intended one', function () {
 
 it('finds the true best order whatever the opening hours', function () {
     // The same rules, written the slow way: walk the clock forward minute by minute.
-    $slowly = function (array $order, array $minutes, array $dwell, array $windows, int $clock): int {
+    $slowly = function (array $order, array $minutes, array $dwell, array $windows, int $clock, array $meals): int {
         $at = 0;
         $cost = 0;
         foreach ($order as $stop) {
@@ -113,18 +192,24 @@ it('finds the true best order whatever the opening hours', function () {
             $open = fn (int $minute) => $windows[$stop] === null
                 || array_filter($windows[$stop], fn (array $w) => $minute >= $w[0] && $minute < $w[1]) !== [];
 
-            for ($enter = $clock; $enter < 2880; $enter++) {
-                for ($stay = 0; $stay < $dwell[$stop] && $open($enter + $stay); $stay++);
-                if ($stay * 2 >= $dwell[$stop]) {
-                    $lost = $dwell[$stop] - $stay;
-                    $cost += $enter - $clock + ($lost > 0 ? $lost + RouteOptimizer::CUT_PENALTY : 0);
-                    $clock = $enter + $stay;
+            // The first minute from which half of the visit fits; without one, the first it is open at all.
+            foreach ([$dwell[$stop] / 2, 1] as $atLeast) {
+                for ($enter = $clock; $enter < 2880; $enter++) {
+                    for ($stay = 0; $stay < $dwell[$stop] && $open($enter + $stay); $stay++);
+                    if ($stay >= $atLeast) {
+                        $lost = $dwell[$stop] - $stay;
+                        $atMealTime = ($enter % 1440 >= 675 && $enter % 1440 <= 870) || ($enter % 1440 >= 1050 && $enter % 1440 <= 1260);
+                        $cost += $enter - $clock + ($lost > 0 ? $lost + RouteOptimizer::CUT_PENALTY : 0)
+                            + ($stay < $dwell[$stop] / 2 ? RouteOptimizer::CLOSED_PENALTY : 0)
+                            + ($meals[$stop] && ! $atMealTime ? RouteOptimizer::MEAL_PENALTY : 0);
+                        $clock = $enter + $stay;
 
-                    continue 2;
+                        continue 3;
+                    }
                 }
             }
 
-            $cost += RouteOptimizer::CLOSED_PENALTY;
+            $cost += RouteOptimizer::CLOSED_PENALTY + RouteOptimizer::CUT_PENALTY + $dwell[$stop] + ($meals[$stop] ? RouteOptimizer::MEAL_PENALTY : 0);
             $clock += $dwell[$stop];
         }
 
@@ -141,6 +226,7 @@ it('finds the true best order whatever the opening hours', function () {
     $hours = [
         null, [], [[600, 1080]], [[540, 1020]], [[720, 1380]], [[1080, 1560]], // late bar, until 02:00
         [[720, 900], [1140, 1380]], [[0, 120], [1080, 1560]], [[1020, 1440]],
+        [[780, 810]], // open for half an hour
     ];
 
     foreach (range(1, 40) as $_) {
@@ -148,14 +234,15 @@ it('finds the true best order whatever the opening hours', function () {
         $matrix = planeMatrix(array_map(fn () => [mt_rand(0, 40), mt_rand(0, 40)], range(0, $count)));
         $dwell = array_map(fn () => mt_rand(10, 120), range(1, $count));
         $windows = array_map(fn () => $hours[array_rand($hours)], range(1, $count));
+        $meals = array_map(fn () => mt_rand(0, 2) === 0, range(1, $count));
         $start = mt_rand(0, 1439);
 
-        $costs = array_map(fn (array $order) => $slowly($order, $matrix, $dwell, $windows, $start), $orders(range(0, $count - 1)));
-        $best = RouteOptimizer::bestLoop($matrix, $dwell, $windows, $start);
+        $costs = array_map(fn (array $order) => $slowly($order, $matrix, $dwell, $windows, $start, $meals), $orders(range(0, $count - 1)));
+        $best = RouteOptimizer::bestLoop($matrix, $dwell, $windows, $start, $meals);
 
         expect($best['cost'])->toBe(min($costs))
-            ->and($slowly($best['order'], $matrix, $dwell, $windows, $start))->toBe($best['cost'])
-            ->and(RouteOptimizer::cost($best['order'], $matrix, $dwell, $windows, $start))->toBe($best['cost']);
+            ->and($slowly($best['order'], $matrix, $dwell, $windows, $start, $meals))->toBe($best['cost'])
+            ->and(RouteOptimizer::cost($best['order'], $matrix, $dwell, $windows, $start, $meals))->toBe($best['cost']);
     }
 });
 
@@ -211,12 +298,21 @@ describe('DayAdvice::fromUntrusted', function () {
         ]], $defaults);
 
         expect($advice->order)->toBe(['c', 'a', 'b'])
-            ->and($advice->dwell)->toBe(['c' => 240, 'a' => 10, 'b' => 90])
+            ->and($advice->dwell)->toBe(['c' => 240, 'a' => 15, 'b' => 90])
             ->and(mb_strlen($advice->notes['c']))->toBe(200)
             ->and(mb_strlen($advice->headline))->toBe(200);
     });
 
     it('falls back entirely to defaults on garbage', function () use ($defaults) {
         expect(DayAdvice::fromUntrusted(['stops' => 'nope'], $defaults)->dwell)->toBe($defaults);
+    });
+
+    it('believes a yes or no about meals, and nothing else', function () use ($defaults) {
+        $advice = DayAdvice::fromUntrusted(['stops' => [
+            ['id' => 'a', 'dwellMinutes' => 60, 'note' => '', 'meal' => true],
+            ['id' => 'b', 'dwellMinutes' => 60, 'note' => '', 'meal' => 'true'],
+        ]], $defaults, ['a' => false, 'c' => true]);
+
+        expect($advice->meals)->toBe(['a' => true, 'b' => false, 'c' => true]);
     });
 });

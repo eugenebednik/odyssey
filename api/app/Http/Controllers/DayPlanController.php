@@ -13,14 +13,13 @@ class DayPlanController extends Controller
 {
     public function store(DayPlanRequest $request, DayPlanService $plans): JsonResponse
     {
-        return response()->json($plans->plan(
-            $request->coordinates('origin.'),
-            $request->label(),
-            $request->localTime(),
-            (string) $request->input('mode'),
-            $request->stops(),
-            (string) $request->input('timeFormat', '24h'),
-        ));
+        $origin = $request->coordinates('origin.');
+        $mode = (string) $request->input('mode');
+        $timeFormat = (string) $request->input('timeFormat', '24h');
+
+        return response()->json($request->keepsOrder()
+            ? $plans->inOrder($origin, $request->localTime(), $mode, $request->stops(), $timeFormat)
+            : $plans->plan($origin, $request->label(), $request->localTime(), $mode, $request->stops(), $timeFormat));
     }
 
     /** Stateless export: the client sends the plan it is showing and gets a styled PDF back. */

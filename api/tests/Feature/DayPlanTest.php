@@ -3,6 +3,7 @@
 use App\Contracts\DayPlanner;
 use App\Contracts\LlmProvider;
 use App\Contracts\RoutePlanner;
+use App\Domain\Coordinates;
 use App\Domain\DayAdvice;
 use App\Domain\LegalContent;
 use App\Domain\LocalDateTime;
@@ -12,6 +13,10 @@ use App\Integrations\Mock\EstimatedTravel;
 use App\Integrations\Mock\HeuristicLlm;
 use App\Services\DayPlanPdf;
 use App\Services\DayPlanService;
+use App\Services\ResponseCache;
+use Illuminate\Cache\ArrayStore;
+use Illuminate\Cache\Repository;
+use Illuminate\Contracts\Cache\Factory as CacheFactory;
 
 function planStop(string $id, float $lat, float $lng, array $overrides = []): array
 {
@@ -94,7 +99,7 @@ function expectTimelineToAddUp(array $plan): void
 /** Swap the day planner (the LLM side), and the router if given, and rebuild the service around them. */
 function usePlanner(DayPlanner $planner, RoutePlanner $router = new EstimatedTravel): void
 {
-    app()->instance(DayPlanService::class, new DayPlanService($planner, $router, new HeuristicLlm, new EstimatedTravel));
+    app()->instance(DayPlanService::class, new DayPlanService($planner, $router, new HeuristicLlm, new EstimatedTravel, app(ResponseCache::class)));
 }
 
 /** Travel times that differ by direction, as real streets do. @param list<list<int>> $minutes */
@@ -114,6 +119,69 @@ function scriptedRouter(array $minutes): RoutePlanner
             return null;
         }
     };
+}
+
+/** A router that knows the roads, and counts how often it is asked. */
+function countingRouter(): object
+{
+    return new class extends EstimatedTravel
+    {
+        public int $matrices = 0;
+
+        /** @var list<int> how many legs each loop had */
+        public array $loops = [];
+
+        public bool $down = false;
+
+        public function name(): string
+        {
+            return 'google';
+        }
+
+        public function fullMatrix(array $points, string $mode): array
+        {
+            $this->matrices++;
+            if ($this->down) {
+                throw new UpstreamException('google', 'HTTP 503');
+            }
+
+            return array_map(fn (array $row) => array_map(self::onTheRoad(...), $row), parent::fullMatrix($points, $mode));
+        }
+
+        public function loop(array $points, string $mode): ?array
+        {
+            $this->loops[] = count($points);
+            if ($this->down) {
+                throw new UpstreamException('google', 'HTTP 503');
+            }
+
+            return ['encodedPolyline' => 'line-'.count($this->loops), 'legs' => array_map(self::onTheRoad(...), parent::loop($points, $mode)['legs'])];
+        }
+
+        /** One minute more than the straight line, to tell the two apart. */
+        private static function onTheRoad(array $leg): array
+        {
+            return $leg['minutes'] === 0 ? $leg : ['minutes' => $leg['minutes'] + 1] + $leg;
+        }
+    };
+}
+
+/** A planner nobody may ask. */
+function silentPlanner(): DayPlanner
+{
+    return scriptedPlanner(fn () => throw new LogicException('The model was asked.'));
+}
+
+/** The stops of a finished day, as a client sends them back after a change by hand. */
+function stopsOf(array $plan, array $sent): array
+{
+    $hours = array_column($sent, 'hours', 'id');
+
+    return array_map(fn (array $stop) => [
+        'id' => $stop['id'], 'name' => $stop['name'], 'kind' => $stop['kind'], 'address' => $stop['address'],
+        'knownFor' => $stop['knownFor'], 'tryThis' => $stop['tryThis'], 'lat' => $stop['location']['lat'], 'lng' => $stop['location']['lng'],
+        'hours' => $hours[$stop['id']], 'dwellMinutes' => $stop['intendedMinutes'],
+    ], $plan['stops']);
 }
 
 function scriptedPlanner(Closure $advise): DayPlanner
@@ -139,7 +207,7 @@ it('plans a loop in the contract shape', function () {
         'headline', 'mode', 'date', 'startTime', 'endTime', 'endsNextDay', 'totalMinutes', 'travelMinutes', 'visitMinutes',
         'waitMinutes', 'distanceMeters', 'encodedPolyline',
         'stops' => [['id', 'order', 'name', 'kind', 'location' => ['lat', 'lng'], 'travelMinutes', 'distanceMeters',
-            'arrive', 'depart', 'waitMinutes', 'dwellMinutes', 'note', 'warning']],
+            'arrive', 'depart', 'waitMinutes', 'dwellMinutes', 'intendedMinutes', 'note', 'warning']],
         'returnLeg' => ['travelMinutes', 'distanceMeters', 'arrive'],
         'meta' => ['providers' => ['llm', 'routing', 'orderedBy']],
     ]);
@@ -452,6 +520,352 @@ it('shares the expensive-call rate limit', function () {
     $this->postJson('/v1/plans', planBody(), $headers)->assertStatus(429);
 });
 
+describe('a chosen stay', function () {
+    it('wins over the advice, whoever orders the day', function () {
+        usePlanner(scriptedPlanner(function (array $stops) {
+            // The model is told, so that it can plan around it; the stop nobody touched says nothing.
+            expect(array_column($stops, 'chosenStay', 'id'))->toBe(['north-east' => 150]);
+
+            return DayAdvice::fromUntrusted(['headline' => 'x', 'stops' => array_map(
+                fn (array $stop) => ['id' => $stop['id'], 'dwellMinutes' => 40, 'note' => ''], $stops,
+            )], array_column($stops, 'defaultDwell', 'id'));
+        }));
+        $body = planBody();
+        $body['stops'][0]['dwellMinutes'] = 150;
+        $body['stops'][1]['dwellMinutes'] = null;
+
+        $plan = $this->postJson('/v1/plans', $body, bearer())->assertOk()->json();
+        $stays = array_column($plan['stops'], 'dwellMinutes', 'id');
+
+        expectTimelineToAddUp($plan);
+        expect($stays['north-east'])->toBe(150)->and($stays['south-west'])->toBe(40)
+            ->and(array_column($plan['stops'], 'intendedMinutes', 'id'))->toBe($stays);
+    });
+
+    it('is cut at closing time like any other, and is still known afterwards', function (bool $keepOrder) {
+        $body = planBody(['keepOrder' => $keepOrder, 'stops' => [
+            planStop('museum', 38.7003, -9.1400, ['dwellMinutes' => 240, 'hours' => ['today' => [['open' => '09:00', 'close' => '13:00']]]]),
+            planStop('square', 38.7004, -9.1400, ['dwellMinutes' => 15, 'hours' => ['alwaysOpen' => true]]),
+        ]]);
+
+        $museum = $this->postJson('/v1/plans', $body, bearer())->assertOk()->json('stops.0');
+
+        expect($museum)->toMatchArray(['id' => 'museum', 'depart' => '13:00', 'intendedMinutes' => 240, 'dwellMinutes' => 780 - minuteOf($museum['arrive'])])
+            ->and($museum['warning'])->toBe("Closes at 13:00, so this visit is cut to {$museum['dwellMinutes']} min.");
+    })->with(['ordered for them' => false, 'their order' => true]);
+
+    it('is between a quarter of an hour and eight hours', function (mixed $minutes, int $status) {
+        $body = planBody();
+        $body['stops'][0]['dwellMinutes'] = $minutes;
+
+        $this->postJson('/v1/plans', $body, bearer())->assertStatus($status);
+    })->with([[14, 422], [15, 200], [480, 200], [481, 422], [22.5, 422], ['long', 422]]);
+
+    it('can be any stay the advice gives', function () {
+        // A model may say "ten minutes"; what comes back must be good to send again.
+        usePlanner(scriptedPlanner(fn (array $stops) => DayAdvice::fromUntrusted(['headline' => 'x', 'stops' => array_map(
+            fn (array $stop) => ['id' => $stop['id'], 'dwellMinutes' => 1, 'note' => ''], $stops,
+        )], array_column($stops, 'defaultDwell', 'id'))));
+        $body = planBody();
+        $plan = $this->postJson('/v1/plans', $body, bearer())->assertOk()->json();
+
+        $this->postJson('/v1/plans', ['keepOrder' => true, 'stops' => stopsOf($plan, $body['stops'])] + $body, bearer())->assertOk();
+    });
+});
+
+describe('a day that closes too soon', function () {
+    $body = fn (string $localTime, array $hours, array $overrides = []) => planBody(['localTime' => $localTime, 'keepOrder' => true, 'stops' => [
+        planStop('museum', 38.7003, -9.1400, ['dwellMinutes' => 90, 'hours' => ['today' => $hours]]),
+    ], ...$overrides]);
+
+    it('says how little is left, and keeps to it', function (string $timeFormat, string $closes) use ($body) {
+        $plan = $this->postJson('/v1/plans', $body('2026-09-20T17:29', [['open' => '10:00', 'close' => '18:00']], ['timeFormat' => $timeFormat]), bearer())->assertOk()->json();
+
+        expectTimelineToAddUp($plan);
+        expect($plan['stops'][0])->toMatchArray(['arrive' => '17:30', 'depart' => '18:00', 'dwellMinutes' => 30, 'intendedMinutes' => 90,
+            'warning' => "Closes at $closes, only 30 min after you get there."]);
+    })->with([['24h', '18:00'], ['12h', '6:00 PM']]);
+
+    it('says closed only when it is', function (string $localTime, ?string $warning) use ($body) {
+        $stop = $this->postJson('/v1/plans', $body($localTime, [['open' => '10:00', 'close' => '18:00']]), bearer())->assertOk()->json('stops.0');
+
+        expect($stop['warning'])->toBe($warning);
+    })->with([
+        'all of it' => ['2026-09-20T16:29', null],
+        'half of it' => ['2026-09-20T17:14', 'Closes at 18:00, so this visit is cut to 45 min.'],
+        'less than half' => ['2026-09-20T17:15', 'Closes at 18:00, only 44 min after you get there.'],
+        'one minute' => ['2026-09-20T17:58', 'Closes at 18:00, only 1 min after you get there.'],
+        'none' => ['2026-09-20T17:59', 'Likely closed when you get there.'],
+    ]);
+
+    it('says it for a place that opens later, too', function () {
+        $plan = $this->postJson('/v1/plans', planBody(['keepOrder' => true, 'timeFormat' => '12h', 'stops' => [
+            planStop('square', 38.7003, -9.1400, ['dwellMinutes' => 60, 'hours' => ['alwaysOpen' => true]]),
+            planStop('chapel', 38.7004, -9.1400, ['dwellMinutes' => 90, 'hours' => ['today' => [['open' => '12:00', 'close' => '12:30']]]]),
+        ]]), bearer())->assertOk()->json();
+
+        expectTimelineToAddUp($plan);
+        expect($plan['stops'][1])->toMatchArray(['arrive' => '12:00', 'depart' => '12:30',
+            'warning' => "Opens at 12:00 PM — you will wait about {$plan['stops'][1]['waitMinutes']} min. Closes at 12:30 PM, only 30 min after it opens."]);
+    });
+
+    it('goes there first when somebody else orders the day', function () {
+        $plan = $this->postJson('/v1/plans', planBody(['localTime' => '2026-09-20T16:30', 'stops' => [
+            planStop('square', 38.7003, -9.1400, ['hours' => ['alwaysOpen' => true]]),
+            planStop('museum', 38.7090, -9.1400, ['hours' => ['today' => [['open' => '10:00', 'close' => '18:00']]]]),
+        ]]), bearer())->assertOk()->json();
+
+        expect(array_column($plan['stops'], 'id'))->toBe(['museum', 'square'])
+            ->and($plan['stops'][0]['warning'])->toStartWith('Closes at 18:00, so this visit is cut to');
+    });
+});
+
+it('puts a restaurant at a meal time when the way there is no longer', function (string $localTime, string $kind, array $expected) {
+    // Both a few steps away in opposite directions: only the meal can decide.
+    $body = planBody(['localTime' => $localTime, 'stops' => [
+        planStop('table', 38.7010, -9.1400, ['kind' => $kind, 'hours' => ['alwaysOpen' => true]]),
+        planStop('museum', 38.6990, -9.1400, ['hours' => ['alwaysOpen' => true]]),
+    ]]);
+
+    expect(array_column($this->postJson('/v1/plans', $body, bearer())->assertOk()->json('stops'), 'id'))->toBe($expected);
+})->with([
+    'lunch after the museum' => ['2026-09-20T10:15', 'Restaurant', ['museum', 'table']],
+    'lunch before the museum' => ['2026-09-20T13:30', 'Restaurant', ['table', 'museum']],
+    'dinner after the museum' => ['2026-09-20T16:15', 'Steak house', ['museum', 'table']],
+]);
+
+describe('a day changed by hand', function () {
+    beforeEach(function () {
+        $this->router = countingRouter();
+        usePlanner(new HeuristicLlm, $this->router);
+        $this->body = planBody();
+        $this->plan = $this->postJson('/v1/plans', $this->body, bearer())->assertOk()->json();
+        $this->stops = stopsOf($this->plan, $this->body['stops']);
+
+        // From here on nobody may ask a model.
+        usePlanner(silentPlanner(), $this->router);
+        $this->router->matrices = 0;
+        $this->router->loops = [];
+        $this->change = fn (array $stops, array $overrides = []) => $this->postJson('/v1/plans', [...$this->body, 'keepOrder' => true, 'stops' => $stops, ...$overrides], bearer());
+    });
+
+    it('gives the same day back when nothing changed, and asks nobody', function () {
+        $again = ($this->change)($this->stops)->assertOk()->json();
+
+        expect(array_diff_key($again, ['headline' => 1, 'meta' => 1, 'stops' => 1]))->toBe(array_diff_key($this->plan, ['headline' => 1, 'meta' => 1, 'stops' => 1]))
+            ->and(array_map(fn (array $stop) => ['note' => ''] + $stop, $again['stops']))->toEqual(array_map(fn (array $stop) => ['note' => ''] + $stop, $this->plan['stops']))
+            ->and($again['headline'])->toBeNull()
+            ->and($again['meta']['providers'])->toBe(['llm' => null, 'routing' => 'google', 'orderedBy' => 'person'])
+            ->and($this->router->matrices)->toBe(0)
+            ->and($this->router->loops)->toBe([]);
+    });
+
+    it('keeps the order it is given, however bad', function () {
+        // Across the square and back.
+        $zigzag = [$this->stops[0], $this->stops[2], $this->stops[1], $this->stops[3]];
+        $plan = ($this->change)($zigzag)->assertOk()->json();
+
+        expectTimelineToAddUp($plan);
+        expect(array_column($plan['stops'], 'id'))->toBe(array_column($zigzag, 'id'))
+            ->and(array_column($plan['stops'], 'order'))->toBe([1, 2, 3, 4])
+            ->and($plan['travelMinutes'])->toBeGreaterThan($this->plan['travelMinutes'])
+            // one route, for the line on the map; the travel times come with it
+            ->and($this->router->matrices)->toBe(0)
+            ->and($this->router->loops)->toBe([5]);
+    });
+
+    it('moves everything after a longer stay, and asks nobody', function () {
+        $this->stops[1]['dwellMinutes'] += 30;
+        $plan = ($this->change)($this->stops)->assertOk()->json();
+
+        expectTimelineToAddUp($plan);
+        expect($plan['stops'][0]['depart'])->toBe($this->plan['stops'][0]['depart'])
+            ->and($plan['stops'][1]['dwellMinutes'])->toBe($this->plan['stops'][1]['dwellMinutes'] + 30)
+            ->and(minuteOf($plan['stops'][2]['arrive']))->toBe(minuteOf($this->plan['stops'][2]['arrive']) + 30)
+            ->and($plan['encodedPolyline'])->toBe($this->plan['encodedPolyline'])
+            ->and($this->router->matrices)->toBe(0)
+            ->and($this->router->loops)->toBe([]);
+    });
+
+    it('goes on when a stop is taken out, down to a single one', function () {
+        foreach ([3, 2, 1] as $left) {
+            $plan = ($this->change)(array_slice($this->stops, 0, $left))->assertOk()->json();
+
+            expectTimelineToAddUp($plan);
+            expect($plan['stops'])->toHaveCount($left);
+        }
+
+        expect($this->router->loops)->toBe([4, 3, 2])->and($this->router->matrices)->toBe(0);
+        ($this->change)([])->assertStatus(422);
+    });
+
+    it('has a stay for a stop that comes without one', function () {
+        unset($this->stops[0]['dwellMinutes']);
+
+        expect(($this->change)($this->stops)->assertOk()->json('stops.0.dwellMinutes'))->toBe(90); // museum default
+    });
+
+    it('still leaves later, waits, cuts and warns', function () {
+        $plan = ($this->change)([
+            planStop('late', 38.7090, -9.1285, ['dwellMinutes' => 60, 'hours' => ['today' => [['open' => '12:00', 'close' => '20:00']]]]),
+            planStop('short', 38.7090, -9.1284, ['dwellMinutes' => 60, 'hours' => ['today' => [['open' => '10:00', 'close' => '13:40']]]]),
+            planStop('evening', 38.7090, -9.1283, ['dwellMinutes' => 60, 'hours' => ['today' => [['open' => '19:00', 'close' => '23:00']]]]),
+            planStop('over', 38.7090, -9.1282, ['dwellMinutes' => 60, 'hours' => ['today' => [['open' => '10:00', 'close' => '18:00']]]]),
+        ], ['timeFormat' => '12h'])->assertOk()->json();
+
+        expectTimelineToAddUp($plan);
+        expect($plan['startTime'])->toBe(sprintf('11:%02d', 60 - $plan['stops'][0]['travelMinutes']))
+            ->and($plan['stops'][0])->toMatchArray(['arrive' => '12:00', 'warning' => null])
+            ->and($plan['stops'][1]['warning'])->toBe("Closes at 1:40 PM, so this visit is cut to {$plan['stops'][1]['dwellMinutes']} min.")
+            ->and($plan['stops'][2]['warning'])->toStartWith('Opens at 7:00 PM — you will wait about')
+            ->and($plan['stops'][3]['warning'])->toBe('Likely closed when you get there.');
+    });
+
+    it('uses the travel times it knows when no route comes, and estimates the rest', function () {
+        $this->router->down = true;
+
+        $known = ($this->change)([$this->stops[1], $this->stops[0]])->assertOk()->json();
+        $straight = (new EstimatedTravel)->loop([
+            new Coordinates(38.7, -9.14), new Coordinates($this->stops[1]['lat'], $this->stops[1]['lng']), new Coordinates($this->stops[0]['lat'], $this->stops[0]['lng']),
+        ], 'walk')['legs'];
+
+        expectTimelineToAddUp($known);
+        expect($known['encodedPolyline'])->toBeNull()
+            ->and($known['meta']['providers']['routing'])->toBe('google')
+            ->and($known['stops'][0]['travelMinutes'])->toBe($straight[0]['minutes'] + 1) // on the road, from before
+            ->and($this->router->matrices)->toBe(0);
+
+        $new = ($this->change)([planStop('new', 38.7200, -9.1400), $this->stops[0]])->assertOk()->json();
+        expect($new['meta']['providers']['routing'])->toBe('estimate')
+            ->and($new['stops'][0]['travelMinutes'])->toBe((new EstimatedTravel)->loop([new Coordinates(38.7, -9.14), new Coordinates(38.72, -9.14)], 'walk')['legs'][0]['minutes'])
+            ->and($this->router->matrices)->toBe(0);
+
+        // A route that failed is not remembered as "there is none".
+        $this->router->down = false;
+        expect(($this->change)([$this->stops[1], $this->stops[0]])->json('encodedPolyline'))->not->toBeNull();
+    });
+
+    it('has a limit of its own, which nothing else can borrow', function () {
+        config(['odyssey.rate_limits.search' => 1, 'odyssey.rate_limits.plan_edit' => 2]);
+        $this->app['cache']->store()->flush();
+        $headers = bearer();
+        $edit = ['keepOrder' => true, 'stops' => $this->stops] + $this->body;
+
+        // Two changes do not use up the one search, and the search does not use up a change.
+        $this->postJson('/v1/plans', $edit, $headers)->assertOk();
+        $this->postJson('/v1/venues/search', searchBody(['keepOrder' => true]), $headers)->assertOk();
+        $this->postJson('/v1/venues/search', searchBody(['keepOrder' => true]), $headers)->assertStatus(429);
+        $this->postJson('/v1/plans', $this->body, $headers)->assertStatus(429);
+        $this->postJson('/v1/plans', ['keepOrder' => false] + $edit, $headers)->assertStatus(429);
+        $this->postJson('/v1/plans', $edit, $headers)->assertOk();
+        $this->postJson('/v1/plans', $edit, $headers)->assertStatus(429);
+    });
+
+    it('takes only a yes or a no', function () {
+        ($this->change)($this->stops, ['keepOrder' => 'please'])->assertStatus(422)->assertJsonStructure(['error' => ['details' => ['keepOrder']]]);
+    });
+
+    it('prints, without a headline and with one stop', function () {
+        $plan = ($this->change)([$this->stops[0]])->assertOk()->json();
+        $html = view('day-plan-pdf', [
+            'plan' => $plan, 'locationLabel' => null,
+            'distance' => fn (int $m) => DayPlanPdf::distance($m, 'metric'),
+            'duration' => fn (int $m) => DayPlanPdf::duration($m),
+            'clock' => fn (string $t) => DayPlanPdf::clock($t, '24h'),
+            'mapsUrl' => fn (array $stop) => DayPlanPdf::mapsUrl($stop),
+            'copyright' => LegalContent::toArray()['copyright'],
+        ])->render();
+
+        expect($html)->not->toContain('class="lede"')->toContain('1 stop, ending')
+            ->and(substr($this->postJson('/v1/plans/pdf', ['units' => 'metric', 'plan' => $plan], bearer())->assertOk()->getContent(), 0, 5))->toBe('%PDF-');
+        unset($plan['headline']);
+        $this->postJson('/v1/plans/pdf', ['units' => 'metric', 'plan' => $plan], bearer())->assertOk();
+    });
+});
+
+describe('the roads of a day, kept for a quarter of an hour', function () {
+    it('asks for a day once', function () {
+        usePlanner(new HeuristicLlm, $router = countingRouter());
+
+        $first = $this->postJson('/v1/plans', planBody(), bearer())->assertOk()->json();
+        $second = $this->postJson('/v1/plans', planBody(), bearer())->assertOk()->json();
+
+        expect($second)->toBe($first)->and($router->matrices)->toBe(1)->and($router->loops)->toBe([5]);
+    });
+
+    it('asks again for another start, another way of going, and once they are old', function (array $change, int $minutesLater) {
+        usePlanner(new HeuristicLlm, $router = countingRouter());
+        $this->postJson('/v1/plans', planBody(), bearer())->assertOk();
+
+        $this->travel($minutesLater)->minutes();
+        $this->postJson('/v1/plans', planBody($change), bearer())->assertOk();
+
+        expect($router->matrices)->toBe(2)->and($router->loops)->toHaveCount(2);
+    })->with([
+        // Twenty metres: a search would call that the same place, but this answer draws a line to the door.
+        'next door' => [['origin' => ['lat' => 38.7002, 'lng' => -9.1400]], 0],
+        'by car' => [['mode' => 'drive'], 0],
+        'sixteen minutes later' => [[], 16],
+    ]);
+
+    it('forgets a failure at once', function () {
+        usePlanner(new HeuristicLlm, $router = countingRouter());
+        $router->down = true;
+        expect($this->postJson('/v1/plans', planBody(), bearer())->assertOk()->json('meta.providers.routing'))->toBe('estimate');
+
+        $router->down = false;
+        expect($this->postJson('/v1/plans', planBody(), bearer())->assertOk()->json('meta.providers.routing'))->toBe('google');
+    });
+
+    it('never puts a coordinate, a name or an address in a key', function () {
+        usePlanner(new HeuristicLlm, countingRouter());
+        $this->postJson('/v1/plans', planBody(), bearer())->assertOk();
+
+        $keys = array_filter(array_keys((fn () => $this->storage)->call(app('cache')->store()->getStore())), fn (string $key) => str_contains($key, 'travel:'));
+
+        // 20 legs between five points, and one loop.
+        expect($keys)->toHaveCount(21);
+        foreach ($keys as $key) {
+            expect($key)->toMatch('/^ody:v1:travel:[0-9a-f]{64}$/');
+        }
+    });
+
+    it('plans on when the cache is down', function () {
+        app()->instance(CacheFactory::class, new class implements CacheFactory
+        {
+            public function store($name = null)
+            {
+                return new Repository(new class extends ArrayStore
+                {
+                    public function get($key)
+                    {
+                        throw new RuntimeException('down');
+                    }
+
+                    public function many(array $keys)
+                    {
+                        throw new RuntimeException('down');
+                    }
+
+                    public function put($key, $value, $seconds)
+                    {
+                        throw new RuntimeException('down');
+                    }
+
+                    public function putMany(array $values, $seconds)
+                    {
+                        throw new RuntimeException('down');
+                    }
+                });
+            }
+        });
+        app()->forgetInstance(ResponseCache::class);
+        usePlanner(new HeuristicLlm, countingRouter());
+
+        expect($this->postJson('/v1/plans', planBody(), bearer())->assertOk()->json('meta.providers.routing'))->toBe('google');
+    });
+});
+
 describe('PDF export', function () {
     $pdfBody = function (array $overrides = []): array {
         $plan = test()->postJson('/v1/plans', planBody(), bearer())->json();
@@ -517,8 +931,8 @@ describe('PDF export', function () {
         'huge note' => [function (&$b) {
             $b['plan']['stops'][0]['note'] = str_repeat('x', 5000);
         }, 'plan.stops.0.note'],
-        'one stop' => [function (&$b) {
-            $b['plan']['stops'] = [$b['plan']['stops'][0]];
+        'no stops' => [function (&$b) {
+            $b['plan']['stops'] = [];
         }, 'plan.stops'],
         'bad clock' => [function (&$b) {
             $b['plan']['stops'][0]['arrive'] = '25:99';

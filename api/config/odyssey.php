@@ -79,6 +79,8 @@ return [
     'rate_limits' => [
         'global' => (int) env('ODYSSEY_RATE_LIMIT_GLOBAL', 120),
         'search' => (int) env('ODYSSEY_RATE_LIMIT_SEARCH', 12),
+        // A day changed by hand (`keepOrder`): no model, at most one route, and several taps in a row.
+        'plan_edit' => (int) env('ODYSSEY_RATE_LIMIT_PLAN_EDIT', 40),
         // Everyone who opens the link at once needs a session of their own, and issuing one
         // signs a token without reading or writing anything.
         'session' => (int) env('ODYSSEY_RATE_LIMIT_SESSION', 30),

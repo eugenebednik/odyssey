@@ -14,7 +14,8 @@ class DayPlanPdfRequest extends ApiRequest
             'units' => ['required', 'string', 'in:metric,imperial'],
             'timeFormat' => ['sometimes', 'string', 'in:12h,24h'],
             'locationLabel' => ['sometimes', 'nullable', 'string', 'max:120'],
-            'plan.headline' => ['required', 'string', 'max:300'],
+            // Null for a day changed by hand.
+            'plan.headline' => ['sometimes', 'nullable', 'string', 'max:300'],
             'plan.mode' => ['required', 'string', 'in:walk,drive'],
             'plan.date' => ['required', 'date_format:Y-m-d'],
             'plan.startTime' => $clock,
@@ -23,7 +24,7 @@ class DayPlanPdfRequest extends ApiRequest
             'plan.travelMinutes' => $minutes,
             'plan.visitMinutes' => $minutes,
             'plan.distanceMeters' => ['required', 'integer', 'between:0,5000000'],
-            'plan.stops' => ['required', 'array', 'min:2', 'max:8'],
+            'plan.stops' => ['required', 'array', 'min:1', 'max:8'],
             'plan.stops.*.order' => ['required', 'integer', 'between:1,8'],
             'plan.stops.*.name' => ['required', 'string', 'max:160'],
             'plan.stops.*.id' => ['sometimes', 'nullable', 'string', 'max:300'],

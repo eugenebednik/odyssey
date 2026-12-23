@@ -9,16 +9,19 @@ SwiftUI iPhone app (`ios/`). Change this file first, then the three implementati
   `Authorization: Bearer <token>`.
 - Anything carrying coordinates is a `POST` so locations never end up in URLs / access logs.
 - Responses are `Cache-Control: no-store`.
-- Planning is anonymous and stores nothing. Signing in is needed only to **host a group trip**
-  or **save a plan**; those, and the members' latest positions inside a trip, are the only
-  things the API keeps. A member's position is overwritten on every ping — there is no
-  movement history, by design.
+- Planning is anonymous and stores nothing here. The clients keep the picked places and the finished
+  day **on the device itself**, so that a reload or closing the app does not lose them; keeping them
+  sends nothing to this API, and nothing below is for it. Signing in is needed only to **host a group
+  trip**. Accounts, trips, the members' latest positions inside a trip and plans somebody asked to have
+  kept are the only things the API stores. A member's position is overwritten on every ping — there is
+  no movement history, by design.
 - Distances are always metres; clients format km / mi.
 - Clock times are always 24-hour `HH:mm` strings; clients format them to the user's 12h/24h
   preference (and re-derive `statusText` locally, as they already do for the time setter).
 - `localTime` is the **wall-clock time at the searched location**, `YYYY-MM-DDTHH:mm`, no
-  offset. It defaults to the device clock and is user-adjustable. Opening hours are evaluated
-  against it in the venue's own local time, so no timezone maths is needed on the client.
+  offset. "Now" is the clock at that place, not the visitor's: take the zone from `timeZone` in
+  `POST /v1/context`, and use the device clock only while that is unknown or `null`. The visitor
+  can choose another time. Opening hours are evaluated against it in the venue's own local time.
 
 ## Errors
 
@@ -72,12 +75,14 @@ Response `200`:
   "copyright": "© 2026 Roman Javadyan and Eugene Bednik. All rights reserved.",
   "contactUrl": "https://eugenebednik.com/#contact",
   "about": ["…paragraph…"],
-  "privacy": ["…paragraph…"],
+  "privacy": { "summary": ["…paragraph…"], "sections": [ { "heading": "Your rights", "body": "…" } ] },
+  "cookies": { "summary": ["…paragraph…"], "items": [ { "name": "odyssey.prefs", "kind": "…", "purpose": "…", "retention": "…" } ] },
   "disclaimer": [ { "heading": "No warranty", "body": "…" } ],
   "attributions": [ { "name": "Google Maps Platform", "detail": "…" } ]
 }
 ```
-`year` and `copyright` are computed per request, so the notice stays current on its own.
+The website shows `about`, `privacy`, `cookies`, and `disclaimer` with `attributions` (as "Terms") on
+pages of their own. `year` and `copyright` are computed per request, so the notice stays current on its own.
 `contactUrl` is the contact form privacy requests go to. The policy names it in its text and
 clients link it; no email address is published.
 
@@ -87,9 +92,17 @@ Manual location entry (State A — location gate).
 Request: `{ "query": "Lisbon Alfama" }` (2–120 chars)
 Response `200`:
 ```json
-{ "results": [ { "label": "Alfama · Lisbon", "city": "Lisbon", "lat": 38.7118, "lng": -9.1300 } ] }
+{ "results": [
+  { "label": "Springfield", "detail": "Illinois, United States", "city": "Springfield", "lat": 39.7817, "lng": -89.6501 },
+  { "label": "Springfield", "detail": "Missouri, United States", "city": "Springfield", "lat": 37.2090, "lng": -93.2923 } ] }
 ```
-`city` is the town/city part of the label (nullable). Up to 5 results, best first. Empty match → `404 location_not_found`.
+- Up to 5 results, best first. Empty match → `404 location_not_found`.
+- `city` is the town/city part of the label (nullable).
+- `detail` (nullable) says which one it is: the region and the country, without what the label already
+  says. When two results would still read the same, the county or district comes first ("Bucks County,
+  Pennsylvania, United States"), and if that is no help either it is the whole address. No two results
+  read the same: a place that came twice is listed once. With more than one result, show the label with
+  `detail` under it and let the person choose; with one, there is nothing to ask.
 
 ## `POST /v1/locations/reverse`
 Names a device fix for the location pill.
@@ -99,7 +112,7 @@ Response `200`: `{ "location": { "label": "Alfama · Lisbon", "city": "Lisbon", 
 If nothing is found the label falls back to `"38.7118, -9.1300"` and `city` is `null`.
 
 ## `POST /v1/context`
-Feeds the idle-state stat tiles (Weather / Daylight).
+The weather and daylight line, and the clock at the place.
 
 Request: `{ "location": { "lat": 38.7118, "lng": -9.13 }, "localTime": "2026-09-20T14:20" }`
 Response `200`:
@@ -110,7 +123,8 @@ Response `200`:
   "timeZone": "Europe/Lisbon"
 }
 ```
-`weather`, `daylight` and `timeZone` are each nullable — render `—` when null.
+`weather`, `daylight` and `timeZone` are each nullable: leave out what is null. `timeZone` is an IANA
+name, and it is what "now" at the place is worked out from (see `localTime` at the top).
 
 ## `POST /v1/venues/search`
 The main call. The LLM turns the free-text prompt into place searches, Google Places supplies
@@ -163,7 +177,11 @@ Response `200`:
         "status": "open",
         "statusText": "Open until 18:00",
         "alwaysOpen": false,
-        "today": [ { "open": "10:00", "close": "18:00" } ]
+        "today": [ { "open": "10:00", "close": "18:00" } ],
+        "week": [ { "date": "2026-09-20", "windows": [ { "open": "10:00", "close": "18:00" } ] },
+                  { "date": "2026-09-21", "windows": [] } ],
+        "usual": [ { "weekday": 1, "windows": [] },
+                   { "weekday": 2, "windows": [ { "open": "10:00", "close": "18:00" } ] } ]
       },
       "googleMapsUrl": "https://maps.google.com/?cid=…",
       "websiteUrl": null
@@ -175,10 +193,18 @@ Response `200`:
 - `intent.key` ∈ `cycling | museums | eating | exploring | other`; `intent.label` is display-ready.
 - `hours.status` ∈ `open | closing_soon | closed | unknown`. `closing_soon` = closes within
   90 minutes. Closed venues that are relevant are still returned (grey pins), open ones first.
-- `hours.today` lists today's opening windows at the venue (may be empty = closed all day, or
+- `hours.today` lists the opening windows of the asked date (may be empty = closed all day, or
   unknown when `status` is `unknown`). `close` ≤ `open` means it closes after midnight.
-  Clients re-derive status locally from `today` when the user moves the time setter, and
-  re-query when the date changes.
+- `hours.week` holds the windows of **7 dates, from the asked date on**, in order, holidays included
+  (shortened in the example above). `hours.usual` holds those of an ordinary week: 7 entries,
+  `weekday` 1 = Monday to 7 = Sunday. Both are `null` when the hours are unknown; `usual` alone can be
+  `null` too. Empty `windows` means closed that day. Every date and weekday reads exactly like
+  `today`, and the first entry of `week` is `today`: a bar open from 18:00 to 02:00 has
+  `18:00`–`02:00` on the evening it opens **and** `00:00`–`02:00` on the date after, so one entry is
+  enough to tell whether it is open at any minute of that date.
+- **A new date or time needs no new search.** Clients work out status and order again from the hours
+  they hold: the entry with that date in `week`, else its weekday in `usual`, else unknown. A venue
+  without `week` (an older server) is the one reason to search again on a new date.
 - `knownFor` (nullable, ≤120 chars): what the place is known or famous for — from the LLM when it
   is sure, otherwise the first clause of Google's editorial summary. It is `null` whenever that
   would only repeat `blurb`, so the two never say the same thing.
@@ -238,9 +264,16 @@ Request:
 ```
 - `origin` = the traveller's real position (start **and** end). `localTime` = the earliest they can
   set off; the plan may suggest leaving later (see `startTime` below).
-- `stops`: 2–8, unique ids. Pass each venue's `hours` object straight from the search response,
-  and its `address` (≤240 chars), `knownFor` (≤160 chars) and `tryThis` (as received, ≤3) — all
-  optional — so the plan and the PDF can show where to go, why, and what to try. Stops echo them back.
+- `stops`: 2–8 (1–8 with `keepOrder`), unique ids. Of each venue's `hours` send three things: `status`
+  (`unknown`, or left out, means "hours not known": the stop is never called closed), `alwaysOpen` and
+  `today`, **the windows of the date being planned**, which for another day than the one searched come
+  from `week` / `usual`. Leave `week` and `usual` out: they are not read, and eight stops with them can
+  come near the size limit. `address` (≤240 chars), `knownFor` (≤160 chars) and `tryThis` (as received,
+  ≤3) are optional; send them so the plan and the PDF can show where to go, why, and what to try. Stops
+  echo them back.
+- `stops[].dwellMinutes` *(optional, whole number, 15–480)* is the stay the person chose. It wins over
+  the advice, with and without `keepOrder`, and is cut at closing time like any other.
+- `keepOrder` *(optional, default false)*: see "A day changed by hand" below.
 - `timeFormat` *(optional)* `"24h"` (default) or `"12h"`: only affects clock times written into
   sentences (`warning`, `note`, `headline`). `arrive`, `depart`, `startTime`… are always `HH:mm`;
   clients format them.
@@ -253,7 +286,7 @@ Response `200`:
   "totalMinutes": 335, "travelMinutes": 65, "visitMinutes": 270, "waitMinutes": 0, "distanceMeters": 5200,
   "stops": [ { "id": "ChIJ…", "order": 1, "name": "City Museum of Art", "kind": "Art museum",
                "location": { "lat": 38.709, "lng": -9.128 }, "travelMinutes": 12, "distanceMeters": 950,
-               "arrive": "10:12", "depart": "11:42", "waitMinutes": 0, "dwellMinutes": 90,
+               "arrive": "10:12", "depart": "11:42", "waitMinutes": 0, "dwellMinutes": 90, "intendedMinutes": 90,
                "note": "Start here while it is quiet.", "warning": null } ],
   "returnLeg": { "travelMinutes": 14, "distanceMeters": 1100, "arrive": "15:35" },
   "encodedPolyline": "_p~iF~ps|U…",
@@ -277,35 +310,75 @@ Response `200`:
   { "name": "Old Town Grill", "travelMinutes": 15, "waitMinutes": 55, "arrive": "19:00",
     "dwellMinutes": 75, "depart": "20:15", "warning": "Opens at 19:00 — you will wait about 55 min." }
   ```
-- **A visit ends when the place closes.** When at least half of the intended stay fits before closing
-  time, the stay is cut to what fits: `dwellMinutes`, `depart` and every later time already follow
-  from the shorter stay, and `warning` says so. When less than half fits, the place counts as closed
-  for this plan: `warning` is "Likely closed when you get there." and the stay is not cut. Hours that
-  are unknown, `alwaysOpen` or `00:00`–`24:00` never cut a visit.
+- **A visit ends when the place closes.** A stay that does not fit before closing time is cut to what
+  is left: `dwellMinutes`, `depart` and every later time already follow from the shorter stay, and
+  `warning` says so. Hours that are unknown, `alwaysOpen` or `00:00`–`24:00` never cut a visit.
+  `intendedMinutes` is the stay that was meant before any cut, and equals `dwellMinutes` when nothing
+  was cut. It is the number to send back as `dwellMinutes`, so that a visit that was cut gets its full
+  length again when the day changes.
   ```json
-  { "name": "City Museum of Art", "arrive": "16:58", "dwellMinutes": 62, "depart": "18:00",
-    "warning": "Closes at 18:00, so this visit is cut to 62 min." }
+  { "name": "City Museum of Art", "arrive": "16:58", "dwellMinutes": 62, "intendedMinutes": 90,
+    "depart": "18:00", "warning": "Closes at 18:00, so this visit is cut to 62 min." }
   ```
-- `warning` (nullable) — show it in amber, as sent. One of "Likely closed when you get there.",
-  "Opens at 19:00 — you will wait about 55 min." (waits of 20 minutes or more) and "Closes at 18:00,
-  so this visit is cut to 62 min." A place that opens late and closes early can need the last two
-  together; they then come as one string, in that order.
+- When less than half of the intended stay is left on arrival, the stop is a bad choice: the order
+  avoids it if any other order can. Where none can, the warning puts it plainly:
+  ```json
+  { "name": "City Museum of Art", "arrive": "17:30", "dwellMinutes": 30, "intendedMinutes": 90,
+    "depart": "18:00", "warning": "Closes at 18:00, only 30 min after you get there." }
+  ```
+- `warning` (nullable) — show it in amber, as sent. One of:
+  - "Likely closed when you get there." Only for a place whose hours say it is closed on arrival. The
+    stay is not cut, because there is nothing to cut it to.
+  - "Opens at 19:00 — you will wait about 55 min." Waits of 20 minutes or more.
+  - "Closes at 18:00, so this visit is cut to 62 min." At least half of the stay fits.
+  - "Closes at 18:00, only 30 min after you get there." Less than half of it fits.
+
+  A place that opens late and closes early can need the second and one of the last two together; they
+  then come as one string, in that order. After a wait the last one reads "Closes at 12:30, only 30 min
+  after it opens."
 - The order is the one with the least time on the road and at closed doors. A visiting minute lost
   to closing time counts like a minute on the road, plus 10 for the cut itself, so an order that cuts
-  nothing wins when it is about as short.
+  nothing wins when it is about as short. Lunch and dinner go to meal times where they can: a meal that
+  starts outside 11:15–14:30 and 17:30–21:00 counts 45 minutes extra.
 - `encodedPolyline` (nullable) is the road geometry of the whole loop in Google's encoded
   polyline format (precision 5). When null, draw straight segments origin → stops → origin.
-- `orderedBy`: `llm` when the model's order was kept, `optimizer` when it was corrected.
-- Rate-limited together with searches (12/min).
+- `orderedBy`: `llm` when the model's order was kept, `optimizer` when it was corrected, `person` with
+  `keepOrder`.
+- Rate-limited together with searches (12/min), except with `keepOrder: true`: see below.
+
+### A day changed by hand
+
+Someone made a stay longer, moved a stop or took one out. Send the day as it should be, with
+`keepOrder: true`:
+
+```json
+{ "origin": { "lat": 40.7233, "lng": -74.0, "label": "SoHo, New York" },
+  "localTime": "2026-12-23T12:40", "mode": "walk", "timeFormat": "12h",
+  "keepOrder": true,
+  "stops": [ { "id": "ChIJ…a", "name": "Mercer Museum of Modern Design", "kind": "Design museum",
+               "lat": 40.7249, "lng": -73.9969, "dwellMinutes": 75,
+               "hours": { "status": "open", "alwaysOpen": false, "today": [ { "open": "10:00", "close": "18:00" } ] } } ] }
+```
+
+- The stops are visited **in the order given**, and no model is asked. 1–8 stops.
+- Everything else is as above: the visit is cut at closing time, a wait at the first door becomes a
+  later `startTime`, the warnings and `timeFormat` are the same.
+- Send every stop's stay from the day on screen as `dwellMinutes` (its `intendedMinutes`, or the new
+  number the person chose). A stop without one gets the default for its kind of place.
+- The answer has the same shape. `headline` and `meta.providers.llm` are `null`,
+  `meta.providers.orderedBy` is `"person"` and every `note` is `""`: keep the notes you have, by `id`.
+- It has a limit of its own, 40/min per IP, so changing a day never uses up the searches.
+- It is quick: travel times are kept for 15 minutes, so a longer stay asks nobody for anything, and a
+  moved or removed stop asks for one new route.
 
 ## `POST /v1/plans/pdf`
 Stateless export. Send back the plan you are showing; get `application/pdf` (Nocturne-styled,
 A4, `Content-Disposition: attachment; filename="odyssey-day-plan-YYYY-MM-DD.pdf"`).
 
 Request: `{ "units": "metric" | "imperial", "timeFormat": "24h" | "12h", "locationLabel": "Lisbon", "plan": { …the /v1/plans response… } }`
-Each stop is printed with its address and an "Open in Google Maps" link (built server-side from
-the stop's coordinates and place id). Unknown fields are ignored; everything rendered is
-validated and escaped. Errors are JSON as usual.
+1–8 stops; `headline` may be `null`, as it is for a day changed by hand. Each stop is printed with its
+address and an "Open in Google Maps" link (built server-side from the stop's coordinates and place
+id). Unknown fields are ignored; everything rendered is validated and escaped. Errors are JSON as usual.
 
 ## Accounts
 
@@ -362,6 +435,14 @@ Response `201`:
 ### `GET /v1/trips` — needs an account
 The trips this account hosts that have not expired: `{ "trips": [ … ] }`.
 
+### `GET /v1/trips/{code}/open` — no account, no pass
+Is this invite still alive? Ask before showing the page that asks for a name.
+
+`200 { "open": true }`, or `404 trip_not_found` for a trip that has ended, has expired or never
+existed: the same answer for all three. It says nothing else, not the trip's name, its host or how many
+people are in it, so it tells a stranger no more than trying to join does. A trip that is full is open;
+joining it answers `409 trip_full`.
+
 ### `POST /v1/trips/{code}/join` — no account needed
 Request: `{ "displayName": "Eugene" }` → `201 { "trip": { … }, "tripToken": "eyJ…" }`
 
@@ -381,7 +462,8 @@ place.
 
 ```json
 "sharedPlan": { "title": "Saturday in Montréal", "setBy": "Roman",
-                "setAt": "2026-10-05T09:20:00Z", "plan": { "stops": [ … ] } }
+                "setAt": "2026-10-05T09:20:00Z",
+                "plan": { "date": "2026-10-10", "mode": "walk", "timeZone": "America/Toronto", "stops": [ … ] } }
 ```
 
 ### `PUT /v1/trips/{code}/me/position` — needs `X-Trip-Token`
@@ -404,11 +486,25 @@ still has the link — nothing that grants access is kept, since the pass is del
 ### `PUT /v1/trips/{code}/plan` — needs `X-Trip-Token`
 Attach the day plan you are looking at to the trip, so everyone in it sees the same one.
 
-Request: `{ "title": "Saturday in Montréal", "plan": { …the /v1/plans response… } }` → the trip,
-with `sharedPlan` filled in. Each stop keeps its `arrive` and `depart` times as well as its name
-and coordinates, because a member arriving late needs to know which stop the group is at *now*,
+Request:
+```json
+{ "title": "Saturday in Montréal",
+  "plan": { "date": "2026-10-10", "mode": "walk", "timeZone": "America/Toronto",
+            "stops": [ { "name": "Mount Royal", "kind": "Park", "lat": 45.5048, "lng": -73.5878,
+                         "arrive": "10:12", "depart": "11:42" } ] } }
+```
+→ the trip, with `sharedPlan` filled in. Each stop keeps its `arrive` and `depart` times as well as its
+name and coordinates, because a member arriving late needs to know which stop the group is at *now*,
 not merely where the stops are. Replaces whatever was there: a trip holds one plan, because a group
 goes to one place at a time.
+
+- 1–25 stops; only `name`, `lat` and `lng` are required. These fields are kept and nothing else is: a
+  route or a starting point posted with them is dropped, as it is for a plan shared as a link.
+- `timeZone` *(optional)* is the IANA name of the zone **the plan is in** (`timeZone` from
+  `POST /v1/context`), not the sender's. It is kept with the plan and comes back with it, and it is
+  what decides which stop is next: see `me/route`. An unknown name is a `422`; leave it out, or send
+  `null`, when the zone is not known.
+- `date` *(optional)* is the day the plan is for. Send it: without it the times are read as today's.
 
 Any member may set it, not only the host. The trip is already a trust boundary — anyone with the
 link is in it — and a plan that only the host can change is a plan nobody else can fix. Who set
@@ -424,10 +520,15 @@ actually has — "where am I supposed to be, and how do I get there from here?"
 Request: `{ "origin": { "lat": 45.51, "lng": -73.56 }, "mode": "walk" | "drive",
 "localTime": "2026-10-08T14:20", "stopIndex": 2 }`
 
-`localTime` is the member's own clock, as everywhere else. Without `stopIndex` the server picks
-the stop the group is due at now or next, from the plan's own timetable, also when that runs past
-midnight — the rule lives here so three clients cannot each decide it differently. With `stopIndex` it routes to that stop instead,
-which is what tapping a different stop in the itinerary does.
+Without `stopIndex` the server picks the stop the group is due at now or next, from the plan's own
+timetable, also when that runs past midnight — the rule lives here so three clients cannot each decide
+it differently. **"Now" is the clock at the place of the plan**: when the plan has a `timeZone` the
+server reads the time there itself and `localTime` is not used, so a member whose phone is still on
+the time at home is sent to the same stop as everybody else. Only for a plan without a `timeZone` does
+`localTime`, the clock of the device that asks, decide. `localTime` is always required, because the
+client cannot know which of the two it will be. When the plan has a `date`, a day still to come
+answers with its first stop and a day that is over with its last. With `stopIndex` it routes to that
+stop instead, which is what tapping a different stop in the itinerary does.
 
 Response `200`:
 ```json
@@ -467,6 +568,9 @@ old ones expire with the trips they were minted for — so this is a wrinkle wit
 than something to build machinery for.
 
 ## Saved plans
+
+No client offers this, and the texts of `GET /v1/legal` no longer mention it. The endpoints
+stay until the owner decides otherwise.
 
 ### `POST /v1/plans/saved` — needs an account
 Request: `{ "title": "Saturday in Alfama", "plan": { "stops": [ { "name": "…", "lat": 0, "lng": 0 } ] } }`
@@ -517,6 +621,9 @@ Response `200`:
 ```
 An expired id and one that never existed get the same answer: `404 shared_plan_not_found`.
 
+To tell whether the day is under way and which stop is next, ask `POST /v1/context` for the first
+stop's `timeZone` and use the clock there; the link does not store a zone.
+
 ## Links
 
 The share links the apps hand out are web addresses, so they work for everyone. A phone with
@@ -534,4 +641,7 @@ signing key's SHA-256). Both are read from the web server's environment, so a ne
 code change.
 
 ## Rate limits (per IP)
-`POST /v1/session` 10/min · `POST /v1/venues/search` 12/min · everything else 120/min.
+`POST /v1/session` 30/min · `POST /v1/venues/search`, `POST /v1/plans` and `POST /v1/plans/shared`
+together 12/min · `POST /v1/plans` with `keepOrder: true` 40/min, counted apart · everything else
+120/min. Trip routes are counted per member (60/min); `GET /v1/trips/{code}/open` is one of them and,
+without a pass, counts per address.

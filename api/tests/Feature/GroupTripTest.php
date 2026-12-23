@@ -6,6 +6,7 @@ use App\Models\Trip;
 use App\Models\TripMember;
 use App\Models\User;
 use App\Services\AccountService;
+use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Testing\TestResponse;
 
@@ -96,6 +97,52 @@ describe('joining', function () {
         test()->postJson('/v1/trips/ZZZZZZZZ/join', ['displayName' => 'Eugene'], bearer())
             ->assertStatus(404)
             ->assertJsonPath('error.code', 'trip_not_found');
+    });
+});
+
+describe('asking whether an invite is still alive', function () {
+    it('says yes, and nothing else', function () {
+        [, $trip] = hostedTrip('Roman and Ana in Lisbon');
+
+        $response = test()->getJson("/v1/trips/{$trip['code']}/open", bearer())->assertOk();
+
+        // Exactly this: no name of the trip, of the host or of anyone in it.
+        expect($response->json())->toBe(['open' => true]);
+        // The code as people retype it, as everywhere else.
+        test()->getJson('/v1/trips/'.strtolower(implode('-', str_split($trip['code'], 4))).'/open', bearer())->assertOk();
+    });
+
+    it('answers the same for a trip that ended, one that ran out and one that never was', function () {
+        [$host, $ended, $hostPass] = hostedTrip();
+        test()->deleteJson("/v1/trips/{$ended['code']}", [], pass($host, $hostPass))->assertOk();
+        [, $expired] = hostedTrip();
+        Trip::where('code', $expired['code'])->update(['expires_at' => now()->subMinute()]);
+
+        $answers = array_map(
+            fn (string $code) => test()->getJson("/v1/trips/$code/open", bearer())->assertStatus(404)->json('error'),
+            [$ended['code'], $expired['code'], 'ZZZZZZZZ'],
+        );
+
+        expect($answers[0]['code'])->toBe('trip_not_found')
+            ->and($answers[1])->toBe($answers[0])->and($answers[2])->toBe($answers[0]);
+    });
+
+    it('needs a session, and no trip pass', function () {
+        [, $trip] = hostedTrip();
+
+        test()->getJson("/v1/trips/{$trip['code']}/open")->assertStatus(401);
+        test()->getJson("/v1/trips/{$trip['code']}/open", bearer())->assertOk();
+        expect(TripMember::count())->toBe(1); // asking is not joining
+    });
+
+    it('cannot be used to try codes', function () {
+        [, $trip] = hostedTrip();
+        config(['odyssey.rate_limits.trip_member' => 2]);
+        $headers = bearer();
+
+        $this->getJson('/v1/trips/ZZZZZZZZ/open', $headers)->assertStatus(404);
+        $this->getJson('/v1/trips/YYYYYYYY/open', $headers)->assertStatus(404);
+        $this->getJson("/v1/trips/{$trip['code']}/open", $headers)->assertStatus(429);
     });
 });
 
@@ -394,6 +441,38 @@ describe('the plan a trip is sharing', function () {
         ]]], pass($host, $hostPass))->assertStatus(422);
     });
 
+    it('keeps the day, the zone and the timetable, and nothing else that was sent', function () {
+        // The whole answer of POST /v1/plans, posted by a client that does not think about it: it
+        // says where the day starts, and draws the way from there.
+        [$host, $trip, $hostPass] = hostedTrip();
+        $stop = ['name' => 'Museum', 'kind' => 'Museum', 'lat' => 38.7118, 'lng' => -9.13, 'arrive' => '10:00', 'depart' => '11:30'];
+
+        $kept = test()->putJson("/v1/trips/{$trip['code']}/plan", ['title' => 'Saturday', 'plan' => [
+            'date' => '2026-10-10', 'timeZone' => 'Europe/Lisbon', 'mode' => 'walk',
+            'origin' => ['lat' => 38.7001, 'lng' => -9.1401], 'encodedPolyline' => 'k~kkFjdaw@', 'headline' => 'A loop',
+            'stops' => [$stop + ['note' => 'x', 'travelMinutes' => 12, 'address' => 'Rua 1']],
+        ]], pass($host, $hostPass))->assertOk()->json('trip.sharedPlan.plan');
+
+        expect($kept)->toEqual(['stops' => [$stop], 'date' => '2026-10-10', 'mode' => 'walk', 'timeZone' => 'Europe/Lisbon'])
+            ->and(Trip::first()->shared_plan)->toEqual($kept);
+    });
+
+    it('refuses a zone or a day that is none', function (array $plan, int $status) {
+        [$host, $trip, $hostPass] = hostedTrip();
+        $body = planBodyFor();
+        $body['plan'] += $plan;
+
+        test()->putJson("/v1/trips/{$trip['code']}/plan", $body, pass($host, $hostPass))->assertStatus($status);
+    })->with([
+        'a zone' => [['timeZone' => 'America/Toronto'], 200],
+        'a zone under its older name' => [['timeZone' => 'Asia/Calcutta'], 200],
+        'none given' => [['timeZone' => null, 'date' => null], 200],
+        'no such zone' => [['timeZone' => 'Mars/Olympus'], 422],
+        'an offset' => [['timeZone' => '+02:00'], 422],
+        'not text' => [['timeZone' => ['Europe/Lisbon']], 422],
+        'no such day' => [['date' => '2026-02-30'], 422],
+    ]);
+
     it('goes with the trip', function () {
         [$host, $trip, $hostPass] = hostedTrip();
         test()->putJson("/v1/trips/{$trip['code']}/plan", planBodyFor(), pass($host, $hostPass))->assertOk();
@@ -523,6 +602,77 @@ describe('a member\'s own way there', function () {
         'in the last' => ['2026-10-09T00:40', 'Last bar'],
         'just after it all ended' => ['2026-10-09T01:30', 'Last bar'],
     ]);
+
+    describe('by the clock at the place of the plan', function () {
+        // The museum until 11:30, Mount Royal until 14:00, the Old Port until 16:00, Montréal time.
+        $stopAt = function (string $utc, array $plan, string $deviceClock): string {
+            test()->travelTo(CarbonImmutable::parse($utc, 'UTC'));
+            [$host, $trip, $hostPass] = hostedTrip();
+            $body = timetabledPlan();
+            $body['plan'] += $plan;
+            test()->putJson("/v1/trips/{$trip['code']}/plan", $body, pass($host, $hostPass))->assertOk();
+
+            return routeAt(pass($host, $hostPass), $trip['code'], $deviceClock)->assertOk()->json('stop.name');
+        };
+
+        it('does not care what the phone says', function (string $utc, string $stop) use ($stopAt) {
+            $plan = ['date' => '2026-10-10', 'timeZone' => 'America/Toronto'];
+
+            // One phone is set right, one is still on Lisbon time, and one is on the wrong day.
+            foreach (['2026-10-10T12:30', '2026-10-10T17:30', '2026-10-13T03:00'] as $deviceClock) {
+                expect($stopAt($utc, $plan, $deviceClock))->toBe($stop);
+            }
+        })->with([
+            'before it starts, 07:00 there' => ['2026-10-10 11:00', 'Museum'],
+            'in the museum, 11:29 there' => ['2026-10-10 15:29', 'Museum'],
+            'after it, 11:30 there' => ['2026-10-10 15:30', 'Mount Royal'],
+            'at the last one, 15:00 there' => ['2026-10-10 19:00', 'Old Port'],
+            'it is over, 18:00 there' => ['2026-10-10 22:00', 'Old Port'],
+            // The day matters too: at 12:30 the day before, nobody is on Mount Royal yet.
+            'the day before, 12:30 there' => ['2026-10-09 16:30', 'Museum'],
+            'the day after, 09:00 there' => ['2026-10-11 13:00', 'Old Port'],
+            // Already the 10th in London, still the 9th there.
+            'the evening before, 22:00 there' => ['2026-10-10 02:00', 'Museum'],
+        ]);
+
+        it('follows the summer time of the place', function () use ($stopAt) {
+            // Clocks there go back on 1 November 2026: 16:15 UTC is 12:15 the day before and 11:15 that day.
+            expect($stopAt('2026-10-31 16:15', ['date' => '2026-10-31', 'timeZone' => 'America/Toronto'], '2026-10-31T12:15'))->toBe('Mount Royal')
+                ->and($stopAt('2026-11-01 16:15', ['date' => '2026-11-01', 'timeZone' => 'America/Toronto'], '2026-11-01T12:15'))->toBe('Museum');
+        });
+
+        it('knows the time without knowing the day', function () use ($stopAt) {
+            expect($stopAt('2026-10-10 16:30', ['timeZone' => 'America/Toronto'], '2026-10-10T17:30'))->toBe('Mount Royal');
+        });
+
+        it('goes by the phone for a plan that names no zone', function (array $plan, string $deviceClock, string $stop) use ($stopAt) {
+            expect($stopAt('2026-10-10 02:00', $plan, $deviceClock))->toBe($stop);
+        })->with([
+            'no day either' => [[], '2026-10-10T12:30', 'Mount Royal'],
+            'on the day' => [['date' => '2026-10-10'], '2026-10-10T12:30', 'Mount Royal'],
+            'the day before' => [['date' => '2026-10-10'], '2026-10-09T12:30', 'Museum'],
+            'the day after' => [['date' => '2026-10-10'], '2026-10-11T09:00', 'Old Port'],
+        ]);
+
+        it('follows an evening past midnight on the day it belongs to', function (string $utc, string $stop) {
+            test()->travelTo(CarbonImmutable::parse($utc, 'UTC'));
+            [$host, $trip, $hostPass] = hostedTrip();
+            test()->putJson("/v1/trips/{$trip['code']}/plan", ['title' => 'Bars', 'plan' => [
+                'date' => '2026-10-10', 'timeZone' => 'America/Toronto', 'stops' => [
+                    ['name' => 'First bar', 'lat' => 45.5, 'lng' => -73.57, 'arrive' => '23:01', 'depart' => '23:41'],
+                    ['name' => 'Last bar', 'lat' => 45.51, 'lng' => -73.57, 'arrive' => '23:50', 'depart' => '00:30'],
+                ],
+            ]], pass($host, $hostPass))->assertOk();
+
+            routeAt(pass($host, $hostPass), $trip['code'], '2026-10-10T12:00')->assertOk()->assertJsonPath('stop.name', $stop);
+        })->with([
+            'half past midnight before it' => ['2026-10-10 04:30', 'First bar'],
+            'in the first' => ['2026-10-11 03:10', 'First bar'],
+            'in the last, after midnight' => ['2026-10-11 04:20', 'Last bar'],
+            'afterwards' => ['2026-10-11 05:30', 'Last bar'],
+            'the next afternoon' => ['2026-10-11 20:00', 'Last bar'],
+        ]);
+    });
 
     it('goes where you ask when you tap a different stop', function () {
         [$host, $trip, $hostPass] = hostedTrip();

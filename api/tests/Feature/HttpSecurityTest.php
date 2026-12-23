@@ -177,6 +177,7 @@ it('exposes no routes beyond the contract', function () {
         'GET|HEAD v1/plans/shared/{id}',
         'GET|HEAD v1/trips',
         'GET|HEAD v1/trips/{code}',
+        'GET|HEAD v1/trips/{code}/open',
         'POST v1/auth/sign-in',
         'POST v1/context',
         'POST v1/locations/reverse',

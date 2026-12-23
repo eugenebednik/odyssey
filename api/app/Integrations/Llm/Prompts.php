@@ -137,8 +137,13 @@ final class Prompts
         Decide:
         - stops: every venue exactly once, in the order you would visit them. Prefer a loop that does
           not double back and ends near the start; respect opening hours (do not arrive after a venue
-          closes, avoid long waits for one to open); put meals at meal times.
-        - dwellMinutes: a realistic visit length for that kind of venue (10–240).
+          closes, avoid long waits for one to open); put meals at meal times (lunch starts between
+          11:15 and 14:30, dinner between 17:30 and 21:00).
+        - dwellMinutes: a realistic visit length for that kind of venue (15–240). Where a venue has
+          "chosenStay", the traveller decided how many minutes to stay: plan with that number and
+          return it.
+        - meal: true when the traveller would have lunch or dinner there; false for everything else,
+          also for coffee, a snack or drinks.
         - note: one practical sentence for that stop (max 140 characters). State only what the data
           supports — never invent prices, events, bookings or opening times. Write clock times as
           24-hour HH:mm ("until 18:00"), never with AM or PM; the app shows them in the traveller's
@@ -177,9 +182,10 @@ final class Prompts
                         'properties' => [
                             'id' => ['type' => 'string'],
                             'dwellMinutes' => ['type' => 'integer'],
+                            'meal' => ['type' => 'boolean'],
                             'note' => ['type' => 'string'],
                         ],
-                        'required' => ['id', 'dwellMinutes', 'note'],
+                        'required' => ['id', 'dwellMinutes', 'meal', 'note'],
                         'additionalProperties' => false,
                     ],
                 ],

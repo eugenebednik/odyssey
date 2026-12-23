@@ -236,7 +236,11 @@ class VenueSearchService
                 'rating' => $place->rating,
                 'ratingCount' => $place->ratingCount,
                 'priceLevel' => $place->priceLevel,
-                'hours' => $this->hours($place, $at)->toArray(),
+                // The other days too, so that a new date or time needs no new search.
+                'hours' => $this->hours($place, $at)->toArray() + [
+                    'week' => OpeningHours::week($place->regularPeriods, $place->currentPeriods, $at),
+                    'usual' => OpeningHours::usual($place->regularPeriods),
+                ],
                 'googleMapsUrl' => $place->googleMapsUrl,
                 'websiteUrl' => $place->websiteUrl,
             ];

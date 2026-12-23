@@ -130,13 +130,16 @@ class TripService
      * Attaches the day plan the group is working from. A trip holds one: a group goes to one
      * place at a time, so a second plan replaces the first rather than queueing behind it.
      *
+     * It keeps what a plan sent as a link keeps, and the zone its times are in. A route or a
+     * starting point posted with it would say where somebody was, so they stop here.
+     *
      * @param  array<string, mixed>  $plan
      */
     public function sharePlan(Trip $trip, TripMember $member, string $title, array $plan): Trip
     {
         $trip->forceFill([
             'shared_plan_title' => $title,
-            'shared_plan' => $plan,
+            'shared_plan' => SharedPlanService::clean($plan) + (isset($plan['timeZone']) ? ['timeZone' => $plan['timeZone']] : []),
             // The name, not the id: see the migration. It is what "Roman added this" needs, and
             // it survives Roman leaving the trip.
             'shared_plan_set_by' => $member->display_name,

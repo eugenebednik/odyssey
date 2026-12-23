@@ -6,14 +6,15 @@ namespace App\Domain;
  * Finds the best round trip: start → every stop once → back to start.
  *
  * "Best" is the least time on the road plus waiting at doors plus visiting time
- * lost because a place closes, where arriving somewhere that will be closed costs
- * far more than any detour. Because the trip home is part of the cost, good answers
- * come out as loops rather than out-and-back zig-zags. Stops are few (≤ 8), so an
- * exact depth-first search with pruning is fast and beats any heuristic.
+ * lost because a place closes, where arriving somewhere that is closed, or about to
+ * close, costs far more than any detour. Lunch and dinner are worth some detour too,
+ * to have them at a time people eat. Because the trip home is part of the cost, good
+ * answers come out as loops rather than out-and-back zig-zags. Stops are few (≤ 8), so
+ * an exact depth-first search with pruning is fast and beats any heuristic.
  */
 final class RouteOptimizer
 {
-    /** Minutes of "cost" for a stop that cannot be visited while it is open. */
+    /** Minutes of "cost" for a stop that is closed, or closes before half the visit is over. */
     public const CLOSED_PENALTY = 10_000;
 
     /**
@@ -23,19 +24,26 @@ final class RouteOptimizer
      */
     public const CUT_PENALTY = 10;
 
+    /** Minutes of "cost" for a meal that starts at no time for a meal. */
+    public const MEAL_PENALTY = 45;
+
+    /** When lunch and dinner start, first and last minute: 11:15–14:30 and 17:30–21:00. */
+    private const MEAL_TIMES = [[675, 870], [1050, 1260]];
+
     /**
      * @param  list<list<int>>  $minutes  travel-time matrix; index 0 is the start/end, 1..n are the stops
      * @param  list<int>  $dwell  minutes spent at each stop (index i-1 belongs to matrix index i)
      * @param  list<list<array{int, int}>|null>  $windows  opening windows per stop as [openMinute, closeMinute]
      *                                                     of the day (close may exceed 1440); null = always open / unknown
+     * @param  list<bool>  $meals  whether each stop is for lunch or dinner; none given = none is
      * @return array{order: list<int>, cost: int} order holds stop indexes (0-based)
      */
-    public static function bestLoop(array $minutes, array $dwell, array $windows, int $startMinute): array
+    public static function bestLoop(array $minutes, array $dwell, array $windows, int $startMinute, array $meals = []): array
     {
         $count = count($dwell);
         $best = ['order' => range(0, max(0, $count - 1)), 'cost' => PHP_INT_MAX];
 
-        $search = function (int $at, int $clock, int $cost, array $order, array $left) use (&$search, &$best, $minutes, $dwell, $windows): void {
+        $search = function (int $at, int $clock, int $cost, array $order, array $left) use (&$search, &$best, $minutes, $dwell, $windows, $meals): void {
             if ($cost >= $best['cost']) {
                 return; // already worse than a complete loop we know
             }
@@ -59,7 +67,7 @@ final class RouteOptimizer
                 $search(
                     $stop + 1,
                     $clock + $travel + $visit['wait'] + $visit['stay'],
-                    $cost + $travel + self::visitCost($visit, $dwell[$stop]),
+                    $cost + $travel + self::visitCost($visit, $clock + $travel, $dwell[$stop], $meals[$stop] ?? false),
                     [...$order, $stop],
                     $remaining,
                 );
@@ -72,7 +80,7 @@ final class RouteOptimizer
     }
 
     /** Cost of a given order, using the same rules as the search (for judging a proposed order). */
-    public static function cost(array $order, array $minutes, array $dwell, array $windows, int $startMinute): int
+    public static function cost(array $order, array $minutes, array $dwell, array $windows, int $startMinute, array $meals = []): int
     {
         $at = 0;
         $clock = $startMinute;
@@ -81,8 +89,8 @@ final class RouteOptimizer
         foreach ($order as $stop) {
             $travel = $minutes[$at][$stop + 1];
             $visit = self::visit($windows[$stop], $clock + $travel, $dwell[$stop]);
+            $cost += $travel + self::visitCost($visit, $clock + $travel, $dwell[$stop], $meals[$stop] ?? false);
             $clock += $travel + $visit['wait'] + $visit['stay'];
-            $cost += $travel + self::visitCost($visit, $dwell[$stop]);
             $at = $stop + 1;
         }
 
@@ -94,32 +102,69 @@ final class RouteOptimizer
      * the door if it is still shut, and leave when the place closes. "closesAt" is the
      * closing minute that cut the stay short, null when nothing did.
      *
+     * An opening that leaves room for at least half the visit is taken first, even if that
+     * means waiting for it. Without one, whatever is left is still true: see tooShort().
+     * "closed" is only for a door that is shut and does not open again.
+     *
      * @param  list<array{int, int}>|null  $windows
      * @return array{wait: int, stay: int, closed: bool, closesAt: int|null}
      */
     public static function visit(?array $windows, int $arrival, int $dwell): array
     {
         $best = null;
+        $short = null;
         foreach ($windows ?? [] as [$open, $close]) {
             $enter = max($arrival, $open);
-            $wait = $enter - $arrival;
             $stay = min($dwell, $close - $enter);
+            if ($stay <= 0) {
+                continue;
+            }
 
-            // Must get at least half the intended visit in before closing.
-            if ($stay * 2 >= $dwell && ($best === null || $wait < $best['wait'])) {
-                $best = ['wait' => $wait, 'stay' => $stay, 'closed' => false, 'closesAt' => $stay < $dwell ? $close : null];
+            $visit = ['wait' => $enter - $arrival, 'stay' => $stay, 'closed' => false, 'closesAt' => $stay < $dwell ? $close : null];
+            if (self::tooShort($visit, $dwell)) {
+                $short = $short === null || $visit['wait'] < $short['wait'] ? $visit : $short;
+            } else {
+                $best = $best === null || $visit['wait'] < $best['wait'] ? $visit : $best;
             }
         }
 
-        // No hours at all means unknown or always open; hours that never fit mean closed.
-        return $best ?? ['wait' => 0, 'stay' => $dwell, 'closed' => $windows !== null, 'closesAt' => null];
+        // No hours at all means unknown or always open; hours that are over mean closed.
+        return $best ?? $short ?? ['wait' => 0, 'stay' => $dwell, 'closed' => $windows !== null, 'closesAt' => null];
     }
 
-    /** @param array{wait: int, stay: int, closed: bool, closesAt: int|null} $visit */
-    private static function visitCost(array $visit, int $dwell): int
+    /**
+     * Less than half of the intended visit is left before the place closes.
+     *
+     * @param  array{wait: int, stay: int, closed: bool, closesAt: int|null}  $visit
+     */
+    public static function tooShort(array $visit, int $dwell): bool
     {
+        return $dwell > $visit['stay'] * 2;
+    }
+
+    /**
+     * A closed place loses the whole visit, so it always costs more than one that is about to close.
+     *
+     * @param  array{wait: int, stay: int, closed: bool, closesAt: int|null}  $visit
+     */
+    private static function visitCost(array $visit, int $arrival, int $dwell, bool $meal): int
+    {
+        $lost = $visit['closed'] ? $dwell : $dwell - $visit['stay'];
+
         return $visit['wait']
-            + ($visit['closed'] ? self::CLOSED_PENALTY : 0)
-            + ($visit['closesAt'] !== null ? self::CUT_PENALTY + $dwell - $visit['stay'] : 0);
+            + ($visit['closed'] || self::tooShort($visit, $dwell) ? self::CLOSED_PENALTY : 0)
+            + ($lost > 0 ? self::CUT_PENALTY + $lost : 0)
+            + ($meal && ($visit['closed'] || ! self::isMealTime($arrival + $visit['wait'])) ? self::MEAL_PENALTY : 0);
+    }
+
+    private static function isMealTime(int $minute): bool
+    {
+        foreach (self::MEAL_TIMES as [$first, $last]) {
+            if ($minute % 1440 >= $first && $minute % 1440 <= $last) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

@@ -43,6 +43,17 @@ class TripController extends Controller
         return response()->json(['trips' => $trips]);
     }
 
+    /**
+     * Is this invite still alive? Asked before anyone is asked for a name. It says that and
+     * nothing more: who is in the trip and what it is called is for those who joined.
+     */
+    public function open(string $code): JsonResponse
+    {
+        $this->trips->byCode($code);
+
+        return response()->json(['open' => true]);
+    }
+
     public function show(Request $request): JsonResponse
     {
         return response()->json(['trip' => $this->trips->present($this->trip($request), $this->member($request))]);

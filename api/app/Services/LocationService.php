@@ -14,7 +14,7 @@ class LocationService
         private readonly int $coordinatePrecision,
     ) {}
 
-    /** @return list<array{label: string, lat: float, lng: float, city: ?string}> */
+    /** @return list<array{label: string, detail: ?string, city: ?string, lat: float, lng: float}> */
     public function search(string $query): array
     {
         $normalised = Str::lower(Str::squish($query));
@@ -26,7 +26,13 @@ class LocationService
             fn (array $results) => $results !== [],
         );
 
-        return array_map(fn (array $result) => $result + ['city' => self::city($result['label'])], $results);
+        return array_map(fn (array $result) => [
+            'label' => $result['label'],
+            'detail' => $result['detail'] ?? null, // an answer kept from before there was one has none
+            'city' => self::city($result['label']),
+            'lat' => $result['lat'],
+            'lng' => $result['lng'],
+        ], $results);
     }
 
     /** Labels are "Neighbourhood · City" or just "City": the town is the last part. */

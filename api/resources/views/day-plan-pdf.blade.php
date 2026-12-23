@@ -54,7 +54,8 @@
     </tr></table>
 
     <h1>{{ $locationLabel ? 'Your day around '.$locationLabel : 'Your day' }}</h1>
-    <p class="lede">{{ $plan['headline'] }}</p>
+    @if (! empty($plan['headline']))<p class="lede">{{ $plan['headline'] }}</p>@endif
+
 
     <table class="tiles"><tr>
         <td class="tile"><div class="mono">Start → back</div><div class="value" style="font-size:12pt; white-space:nowrap; padding-top:1.5pt">{{ $clock($plan['startTime']) }} → {{ $clock($plan['endTime']) }}</div></td>
@@ -63,7 +64,7 @@
         <td class="tile"><div class="mono">Distance</div><div class="value">{{ $distance($plan['distanceMeters']) }}</div></td>
     </tr></table>
 
-    <div class="mono accent" style="margin-bottom:4pt">Route · {{ count($plan['stops']) }} stops, ending where you started</div>
+    <div class="mono accent" style="margin-bottom:4pt">Route · {{ count($plan['stops']) }} {{ count($plan['stops']) === 1 ? 'stop' : 'stops' }}, ending where you started</div>
 
     <table class="stops">
     @foreach ($plan['stops'] as $stop)
