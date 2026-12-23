@@ -2,6 +2,7 @@
 
 package com.eugenebednik.odyssey.core
 
+import java.time.ZoneId
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -24,11 +25,18 @@ internal fun testPlanner(
     locator: LocationProviding = FakeLocator(),
     preferences: PreferencesStoring = MemoryPreferences(),
     now: WallClock = Fixtures.afternoon,
+    deviceTimeZone: ZoneId = Fixtures.lisbonZone,
     units: UnitSystem = UnitSystem.Metric,
     time: TimeFormat = TimeFormat.H24,
     temperature: TemperatureUnit = TemperatureUnit.Celsius,
     radiusDebounce: Duration = Duration.ZERO,
-) = PlannerModel(api, locator, preferences, now, units, time, temperature, radiusDebounce)
+) = PlannerModel(
+    api, locator, preferences, assertNotNull(now.toInstant(deviceTimeZone)), deviceTimeZone,
+    units, time, temperature, radiusDebounce,
+)
+
+/** The minute tick, given as what this phone's clock now reads. */
+internal suspend fun PlannerModel.tick(time: WallClock) = tick(assertNotNull(time.toInstant(deviceTimeZone)), deviceTimeZone)
 
 class PlannerModelTest {
     /** A model that already has a device location and search results. */
@@ -218,6 +226,7 @@ class PlannerModelTest {
         assertEquals("2026-09-20T14:20", request.localTime)
         assertEquals(Radius(2.0, DistanceUnit.Km), request.radius)
         assertEquals(SearchLocation(38.7118, -9.13, "Alfama · Lisbon"), request.location)
+        assertEquals(TimeFormat.H24, request.timeFormat) // for the times inside the summary
 
         assertEquals(PlannerPhase.Results, model.phase)
         assertTrue(model.hasResults)
@@ -297,6 +306,76 @@ class PlannerModelTest {
         model.runQuick("museums")
         assertNull(model.searchError)
         assertEquals(PlannerPhase.Results, model.phase)
+    }
+
+    // Without this, "Try again" after a failed change of distance would have to guess what was
+    // asked, and the ticks would be gone.
+    @Test
+    fun `try again repeats the failed search and keeps the picks`() = runTest {
+        val api = FakeApi()
+        val model = modelWithResults(api)
+        model.toggleDaySelection("a")
+        model.toggleDaySelection("b")
+        assertFalse(model.canRetrySearch)
+
+        api.searchResult = Result.failure(ApiError.Transport("offline"))
+        model.setRadius(Radius(5.0, DistanceUnit.Km))
+        assertEquals(PlannerPhase.Idle, model.phase)
+        assertEquals("Can’t reach Odyssey. Check your connection.", model.searchError)
+        assertTrue(model.canRetrySearch)
+        assertEquals(listOf("a", "b"), model.daySelection)
+
+        model.prompt = "I want to" // started typing something else, then thought better of it
+        api.searchResult = Result.success(Fixtures.response())
+        model.retrySearch()
+
+        assertEquals("Show me museums", api.searchRequests.last().query)
+        assertEquals(Radius(5.0, DistanceUnit.Km), api.searchRequests.last().radius)
+        assertEquals("Show me museums", model.prompt)
+        assertEquals(PlannerPhase.Results, model.phase)
+        assertEquals(listOf("a", "b"), model.daySelection)
+        assertNull(model.searchError)
+        assertFalse(model.canRetrySearch)
+
+        // Nothing failed, so there is nothing to repeat.
+        val asked = api.searchRequests.size
+        model.retrySearch()
+        assertEquals(asked, api.searchRequests.size)
+    }
+
+    @Test
+    fun `an old complaint goes when a later request works`() = runTest {
+        val api = FakeApi()
+        val model = modelWithResults(api)
+        val offline = ApiError.Transport("offline")
+        suspend fun failToPlan() {
+            model.toggleDaySelection("a")
+            model.toggleDaySelection("b")
+            api.planResult = Result.failure(offline)
+            model.planDay()
+            assertEquals("Can’t reach Odyssey. Check your connection.", model.toast?.message)
+            api.planResult = null
+        }
+
+        failToPlan()
+        model.runQuick("museums")
+        assertNull(model.toast)
+
+        failToPlan()
+        model.pickLocation("Lisbon")
+        assertNull(model.toast)
+
+        // A plan that works takes down what sharing the last one had to say.
+        model.runQuick("museums")
+        model.toggleDaySelection("a")
+        model.toggleDaySelection("b")
+        model.planDay()
+        api.planLinkResult = Result.failure(offline)
+        assertNull(model.sharePlanLink())
+        assertNotNull(model.toast)
+        api.planLinkResult = Result.success(CreatedPlanLink("K7M2PQ4TXH", "https://odyssey.eugenebednik.com/p/K7M2PQ4TXH", "2099-01-01T00:00:00Z"))
+        assertNotNull(model.sharePlanLink())
+        assertNull(model.toast)
     }
 
     @Test

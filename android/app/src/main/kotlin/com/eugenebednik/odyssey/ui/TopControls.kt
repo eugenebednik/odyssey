@@ -155,7 +155,7 @@ private fun PillRow(model: PlannerModel, onChangeTime: () -> Unit, onUnitsInTopR
         LocationPill(model.location, onClick = model::beginChangeLocation, modifier = modifier, natural = natural)
     }
     val time = @Composable {
-        TimePill(model.planningTime, model.planningClockText, model.deviceTime, model.timeSource, onChangeTime)
+        TimePill(model.planningTime, model.planningClockText, model.placeTime, model.timeSource, onChangeTime)
     }
     val units = @Composable { UnitControl(model, solid = true) }
 
@@ -216,7 +216,7 @@ private fun LocationPill(location: PlannerLocation?, onClick: () -> Unit, modifi
                 .background(Nocturne.accent),
         )
         Spacer(Modifier.width(8.dp))
-        if (location != null && location.isCoordinateOnly) {
+        if (location != null && location.isCoordinateOnly && !location.isNaming) {
             // No place name: labelled coordinates, in mono.
             Text(
                 location.pillText,
@@ -243,9 +243,9 @@ private fun LocationPill(location: PlannerLocation?, onClick: () -> Unit, modifi
 
 /** The time setter's entry point: the same glass pill language as the location pill. */
 @Composable
-private fun TimePill(time: WallClock, clockText: String, deviceTime: WallClock, source: TimeSource, onClick: () -> Unit) {
-    // Already in the user's 12h / 24h format.
-    val text = if (time.dateKey == deviceTime.dateKey) clockText else "${shortPlanDate(time)} · $clockText"
+private fun TimePill(time: WallClock, clockText: String, placeTime: WallClock, source: TimeSource, onClick: () -> Unit) {
+    // Already in the user's 12h / 24h format. "Today" is today at the place.
+    val text = if (time.dateKey == placeTime.dateKey) clockText else "${shortPlanDate(time)} · $clockText"
     PillButton(
         description = "Planning time $text${if (source.isEdited) ", edited" else ""}",
         actionLabel = "Change time",

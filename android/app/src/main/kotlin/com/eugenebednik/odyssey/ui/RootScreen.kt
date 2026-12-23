@@ -61,7 +61,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.eugenebednik.odyssey.AppViewModel
 import com.eugenebednik.odyssey.core.PlannerPhase
-import com.eugenebednik.odyssey.core.WallClock
 import com.eugenebednik.odyssey.map.MapCanvas
 import com.eugenebednik.odyssey.map.MapScene
 import com.eugenebednik.odyssey.map.RecenterButton
@@ -69,7 +68,7 @@ import com.eugenebednik.odyssey.theme.Nocturne
 import com.eugenebednik.odyssey.theme.SheetHandle
 import com.eugenebednik.odyssey.theme.SheetShape
 import com.eugenebednik.odyssey.theme.glass
-import java.time.LocalDateTime
+import java.time.Instant
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -118,14 +117,14 @@ fun RootScreen(app: AppViewModel, onSignIn: () -> Unit) {
         }
     }
 
-    // Keeps the device clock current, waking on each minute boundary while Odyssey is on screen.
+    // Keeps the clocks current, waking on each minute boundary while Odyssey is on screen.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                val now = LocalDateTime.now()
-                model.tick(WallClock.of(now))
-                delay(maxOf(1, 60 - now.second) * 1_000L)
+                val now = Instant.now()
+                model.tick(now)
+                delay(60_000L - now.toEpochMilli() % 60_000L)
             }
         }
     }

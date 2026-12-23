@@ -229,7 +229,8 @@ private fun daylightValue(model: PlannerModel, selection: LocalDateTime): String
 }
 
 private fun preset(model: PlannerModel, hour: Int, dayOffset: Long): LocalDateTime {
-    val base = model.deviceTime.toLocalDateTime() ?: LocalDateTime.now()
+    // "This evening" and "Tomorrow" at the place, where it can already be another day.
+    val base = model.placeTime.toLocalDateTime() ?: LocalDateTime.now()
     return LocalDateTime.of(base.toLocalDate().plusDays(dayOffset), LocalTime.of(hour, 0))
 }
 

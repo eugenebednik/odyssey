@@ -49,6 +49,6 @@ class SharePlanLinkTest {
         val url = model.sharePlanLink()
 
         assertNull(url)
-        assertEquals("Can’t reach Odyssey. Check your connection.", model.toast)
+        assertEquals("Can’t reach Odyssey. Check your connection.", model.toast?.message)
     }
 }

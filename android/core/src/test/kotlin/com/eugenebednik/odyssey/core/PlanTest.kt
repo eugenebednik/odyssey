@@ -53,6 +53,27 @@ class PlanModelTest {
         }
         """.trimIndent()
 
+        /**
+         * What the API really answered for these two places at 10:00, with `timeFormat` 12h: the
+         * first closes at 11:30, the second opens at one and closes at two. The wait is already in
+         * `arrive`.
+         */
+        val waitingJson = """
+        {"headline":"A loop through your picks, ordered to keep the road time short.","mode":"walk","date":"2026-12-23",
+         "startTime":"10:00","endTime":"14:15","endsNextDay":false,"totalMinutes":255,"travelMinutes":31,"visitMinutes":144,
+         "waitMinutes":80,"distanceMeters":2469,
+         "stops":[
+           {"id":"a","order":1,"name":"City Museum","kind":"Museum","knownFor":null,"tryThis":[],"address":null,
+            "location":{"lat":38.7139,"lng":-9.1334},"travelMinutes":6,"distanceMeters":489,"arrive":"10:06","depart":"11:30",
+            "waitMinutes":0,"dwellMinutes":84,"note":"","warning":"Closes at 11:30 AM, so this visit is cut to 84 min."},
+           {"id":"b","order":2,"name":"Old Town Grill","kind":"Restaurant","knownFor":null,"tryThis":[],"address":null,
+            "location":{"lat":38.715,"lng":-9.14},"travelMinutes":10,"distanceMeters":761,"arrive":"13:00","depart":"14:00",
+            "waitMinutes":80,"dwellMinutes":60,"note":"",
+            "warning":"Opens at 1:00 PM — you will wait about 80 min. Closes at 2:00 PM, so this visit is cut to 60 min."}],
+         "returnLeg":{"travelMinutes":15,"distanceMeters":1219,"arrive":"14:15"},"encodedPolyline":null,
+         "meta":{"providers":{"llm":"heuristic","routing":"estimate","orderedBy":"optimizer"}}}
+        """.trimIndent()
+
         fun contractPlan(json: String = contractJson): DayPlan = ApiClient.decode(DayPlan.serializer(), json)
     }
 
@@ -234,6 +255,29 @@ class PlanModelTest {
         assertEquals("25 min waiting", shown.tiles[1].caption)
         assertEquals("Driving", shown.tiles[2].label)
         assertEquals("Likely closed when you get there.", shown.stops[0].warning)
+    }
+
+    // `arrive` is when the visit starts, so it is also when the doors open. Adding the wait to it
+    // said "Opens at 2:20 PM" beside a visit starting at one.
+    @Test
+    fun `a wait is told as the server tells it`() {
+        val plan = contractPlan(waitingJson)
+        val shown = PlanPresentation(plan, DistanceUnit.Km, TimeFormat.H12)
+
+        assertEquals("1:00 PM–2:00 PM", shown.stops[1].timesText)
+        assertEquals("1 h here", shown.stops[1].dwellText)
+        // Both sentences: what it says about closing must not be lost to the one about opening.
+        assertEquals(
+            "Opens at 1:00 PM — you will wait about 80 min. Closes at 2:00 PM, so this visit is cut to 60 min.",
+            shown.stops[1].warning,
+        )
+        // A shortened visit without a wait says so too.
+        assertEquals("Closes at 11:30 AM, so this visit is cut to 84 min.", shown.stops[0].warning)
+        assertEquals("1 h 20 min waiting", shown.tiles[1].caption)
+
+        // The leg, the wait and the visit before it add up to the times shown.
+        val left = assertNotNull(HoursLogic.minutes(plan.stops[0].depart))
+        assertEquals(HoursLogic.minutes("13:00"), left + plan.stops[1].travelMinutes + plan.stops[1].waitMinutes)
     }
 
     // endregion
@@ -527,7 +571,7 @@ class PlannerPlanTest {
 
         assertEquals(PlannerPhase.Results, model.phase)
         assertNull(model.plan)
-        assertEquals("Too many requests — try again in 20s.", model.toast)
+        assertEquals(Toast("Too many requests — try again in 20s.", Toast.Kind.Problem), model.toast)
         assertEquals(listOf("v1", "v2"), model.daySelection)
         assertNull(model.searchError)
 
@@ -672,11 +716,12 @@ class PlannerPlanTest {
     }
 
     @Test
-    fun `ui confirmations use the same quiet toast`() = runTest {
+    fun `ui confirmations use the same quiet toast but are not a warning`() = runTest {
         val model = modelWithResults(FakeApi())
         assertNull(model.toast)
         model.showToast("Address copied")
-        assertEquals("Address copied", model.toast)
+        assertEquals(Toast("Address copied", Toast.Kind.Confirmation), model.toast)
+        assertEquals(false, model.toast?.isProblem)
         model.dismissToast()
         assertNull(model.toast)
     }
@@ -793,7 +838,8 @@ class ChangeLocationTest {
 
         retrying.useDeviceLocation() // second call fails
 
-        assertEquals(true, retrying.toast?.contains("in time"), retrying.toast)
+        assertEquals(true, retrying.toast?.message?.contains("in time"), "${retrying.toast}")
+        assertEquals(true, retrying.toast?.isProblem)
         assertNull(retrying.locationError)
         assertNotNull(retrying.location)
         assertEquals(PlannerPhase.Results, retrying.phase)

@@ -133,7 +133,76 @@ class PlannerLocationNamingTest {
         model.useDeviceLocation()
 
         assertEquals(true, model.location?.isCoordinateOnly)
+        assertEquals(false, model.location?.isNaming)
         assertEquals("Current location", model.location?.placeName)
+    }
+
+    // The search box needs a position, not a name: on a slow connection the name takes a second.
+    @Test
+    fun `the place is usable before its name and weather arrive`() = runTest {
+        val api = FakeApi()
+        api.reverseResult = Result.success(LocationResult("Downtown · Romulus", "Romulus", 42.2076, -83.3608))
+        val naming = Gate()
+        val weather = Gate()
+        api.reverseGate = naming
+        api.contextGate = weather
+        val model = makeModel(api)
+
+        val locating = launch { model.useDeviceLocation() }
+        runCurrent()
+
+        assertEquals(PlannerPhase.Idle, model.phase)
+        assertFalse(model.isLocating)
+        assertEquals(detroit, model.location?.coordinate)
+        // Words while the name is on its way, not a flash of coordinates.
+        assertEquals(true, model.location?.isNaming)
+        assertEquals("Current location", model.location?.pillText)
+        assertEquals("Current location", model.location?.placeName)
+
+        model.runQuick("museums")
+        assertNull(api.searchRequests.first().location.label)
+        model.toggleDaySelection("a")
+        model.toggleSelection("b")
+        val result = model.result
+        val camera = model.camera.commandId
+
+        naming.open()
+        runCurrent()
+        // Only the words change: results, picks and the map stay as they are.
+        assertEquals("Downtown · Romulus", model.location?.pillText)
+        assertEquals("Romulus", model.location?.placeName)
+        assertEquals(LocationSource.Device, model.location?.source)
+        assertEquals(false, model.location?.isNaming)
+        assertNull(model.context) // the weather is slower still, and holds nothing up
+
+        weather.open()
+        locating.join()
+        assertEquals("22°", model.temperatureText)
+        assertEquals(PlannerPhase.Results, model.phase)
+        assertEquals(result, model.result)
+        assertEquals(listOf("a"), model.daySelection)
+        assertEquals("b", model.selectedVenueId)
+        assertEquals(camera, model.camera.commandId)
+        assertEquals(1, api.searchRequests.size)
+    }
+
+    @Test
+    fun `a name that arrives after another place was chosen is dropped`() = runTest {
+        val api = FakeApi()
+        api.reverseResult = Result.success(LocationResult("Downtown · Romulus", "Romulus", 42.2076, -83.3608))
+        api.locationResults = Result.success(listOf(LocationResult("Ribeira · Porto", "Porto", 41.14, -8.61)))
+        val naming = Gate()
+        api.reverseGate = naming
+        val model = makeModel(api)
+        val locating = launch { model.useDeviceLocation() }
+        runCurrent()
+
+        model.pickLocation("Porto")
+        naming.open()
+        locating.join()
+
+        assertEquals("Ribeira · Porto", model.location?.label)
+        assertEquals("Porto", model.location?.city)
     }
 
     @Test

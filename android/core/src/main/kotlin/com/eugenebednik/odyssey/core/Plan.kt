@@ -73,8 +73,10 @@ data class PlanStop(
     /** The leg TO this stop. */
     val travelMinutes: Int,
     val distanceMeters: Double,
+    /** When the visit starts. [waitMinutes] is already in it: never add the two. */
     val arrive: String,
     val depart: String,
+    /** At the door before it opens. */
     val waitMinutes: Int = 0,
     val dwellMinutes: Int,
     val note: String = "",
@@ -100,6 +102,7 @@ data class DayPlan(
     val headline: String,
     val mode: TravelMode,
     val date: String,
+    /** When to leave. It can be later than the time asked for, so comparing the two says nothing. */
     val startTime: String,
     val endTime: String,
     val endsNextDay: Boolean = false,
@@ -220,9 +223,6 @@ data class PlanPresentation(
     )
 
     companion object {
-        /** Waits this long get a client-built warning with the opening time in the user's format. */
-        const val LONG_WAIT_MINUTES = 20
-
         operator fun invoke(
             plan: DayPlan,
             unit: DistanceUnit,
@@ -242,13 +242,6 @@ data class PlanPresentation(
                 Tile("Distance", Format.distance(plan.distanceMeters, unit)),
             )
             val stops = plan.stops.mapIndexed { offset, stop ->
-                var warning = stop.warning?.takeIf { it.isNotEmpty() }
-                // The API's wait warning carries a 24-hour time; rebuild it in the user's format.
-                val arrive = HoursLogic.minutes(stop.arrive)
-                if (stop.waitMinutes >= LONG_WAIT_MINUTES && arrive != null) {
-                    val opens = Format.clock(arrive + stop.waitMinutes, timeFormat)
-                    warning = "Opens at $opens — about ${Format.walk(stop.waitMinutes)} to wait."
-                }
                 Stop(
                     id = stop.id,
                     indexText = Format.index(if (stop.order > 0) stop.order else offset + 1),
@@ -261,7 +254,9 @@ data class PlanPresentation(
                     knownForText = stop.knownFor?.takeIf { it.isNotEmpty() }?.let { "Known for $it" },
                     tryText = if (stop.tryThis.isEmpty()) null else "Try ${stop.tryThis.joinToString(" · ") { it.name }}",
                     note = stop.note,
-                    warning = warning,
+                    // As sent. The API writes its times in the clock the plan was asked in, and it
+                    // can hold two sentences: rebuilding one from the wait would lose the other.
+                    warning = stop.warning?.takeIf { it.isNotEmpty() },
                     isFocused = stop.id == focusedStopId,
                 )
             }

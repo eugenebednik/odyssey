@@ -124,6 +124,11 @@ class TripModel(
     private var deadlineJob: Job? = null
     private var latest: Pair<Coordinate, Int?>? = null
 
+    /** What the last failed [routeToStop] asked for (a null index is "wherever the group is") and said. */
+    private data class FailedRoute(val stopIndex: Int?, val message: String)
+
+    private var failedRoute: FailedRoute? by mutableStateOf(null)
+
     val isSignedIn: Boolean get() = account != null
 
     /** Everyone with something worth drawing. The map shows nothing for the rest. */
@@ -217,6 +222,7 @@ class TripModel(
             myTrips = emptyList()
             trip = null
             pass = null
+            forgetRoute()
             // Said once, plainly, because the only other sign is that the buttons came back.
             notice = "Your account is deleted, with the trips you started and everyone's positions in them."
         }
@@ -255,7 +261,7 @@ class TripModel(
         guarded {
             val created = api.createTrip(title)
             adopt(created.trip, created.tripToken)
-            trip = api.sharePlan(created.trip.code, created.tripToken, title, stops)
+            update(api.sharePlan(created.trip.code, created.tripToken, title, stops))
             loadMyTrips()
         }
     }
@@ -312,7 +318,8 @@ class TripModel(
 
     private fun adopt(next: Trip, token: String) {
         notice = null
-        route = null
+        error = null
+        forgetRoute()
         if (next.code == left?.code) remember(null)
         trip = next
         pass = token
@@ -378,28 +385,62 @@ class TripModel(
     suspend fun routeToStop(stopIndex: Int? = null, origin: Coordinate?, mode: TravelMode, localTime: String) {
         val code = trip?.code ?: return
         val held = pass ?: return
-        if (!isMember || trip?.sharedPlan == null) return
-        if (origin == null) {
-            // Nowhere to route from. Not a failure: the device has not said where it is yet.
-            route = null
+        val plan = trip?.sharedPlan
+        if (!isMember || plan == null || origin == null) {
+            // Nowhere to go, or nowhere to route from. Not a failure: there is no plan, or the
+            // device has not said where it is yet. Either way the old directions are over.
+            forgetRoute()
             return
         }
 
         routing = true
         try {
-            route = api.memberRoute(code, held, origin, mode, localTime, stopIndex)
+            val answer = api.memberRoute(code, held, origin, mode, localTime, stopIndex)
+            // The plan was taken off or swapped while this was on its way: it leads nowhere now.
+            if (trip?.sharedPlan?.setAt != plan.setAt) return
+            route = answer
+            failedRoute = null
             error = null
         } catch (ended: ApiError.TripEnded) {
             noteEnded(code)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
+            if (trip?.sharedPlan?.setAt != plan.setAt) return
             // A route that failed is not worth throwing somebody out of a trip for: the stops are
             // still on the map and trying again is a tap away.
-            error = describe(failure)
+            error = describe(failure).also { failedRoute = FailedRoute(stopIndex, it) }
         } finally {
             routing = false
         }
+    }
+
+    /** The last [routeToStop] failed, its message is still up, and "Try again" can ask for the same stop. */
+    val canRetryRoute: Boolean get() = failedRoute != null && failedRoute?.message == error
+
+    /**
+     * "Try again" after a failed [routeToStop]: the stop is the one that was asked for, everything
+     * else is as it is now.
+     */
+    suspend fun retryRoute(origin: Coordinate?, mode: TravelMode, localTime: String) {
+        val failed = failedRoute ?: return
+        if (canRetryRoute) routeToStop(failed.stopIndex, origin, mode, localTime)
+    }
+
+    private fun forgetRoute() {
+        // Not finding the way to a plan that is gone is no longer a problem either.
+        if (canRetryRoute) error = null
+        route = null
+        failedRoute = null
+    }
+
+    /**
+     * The trip as the server now has it. A way to the group belongs to one shared plan: when that
+     * plan is taken off, or another takes its place, nobody may be sent along the old one.
+     */
+    private fun update(next: Trip) {
+        if (next.sharedPlan?.setAt != trip?.sharedPlan?.setAt) forgetRoute()
+        trip = next
     }
 
     /** The line to draw: their own way there, or a straight one when no geometry came back. */
@@ -414,13 +455,13 @@ class TripModel(
     suspend fun sharePlan(title: String, stops: List<SharedPlanStop>) {
         val code = trip?.code ?: return
         val held = pass ?: return
-        guarded { trip = api.sharePlan(code, held, title, stops) }
+        guarded { update(api.sharePlan(code, held, title, stops)) }
     }
 
     suspend fun unsharePlan() {
         val code = trip?.code ?: return
         val held = pass ?: return
-        guarded { trip = api.unsharePlan(code, held) }
+        guarded { update(api.unsharePlan(code, held)) }
     }
 
     /** Collapses the panel. The trip stays open and the pins keep moving. */
@@ -444,6 +485,7 @@ class TripModel(
         refreshJob = null
         trip = null
         pass = null
+        forgetRoute()
         sharing = false
         panelHidden = false
     }
@@ -501,7 +543,7 @@ class TripModel(
         val held = pass ?: return
         val (coordinate, accuracy) = latest ?: return
         try {
-            trip = api.putPosition(code, held, coordinate.lat, coordinate.lng, accuracy)
+            update(api.putPosition(code, held, coordinate.lat, coordinate.lng, accuracy))
             awaitingFix = false
             deadlineJob?.cancel()
             deadlineJob = null
@@ -531,7 +573,8 @@ class TripModel(
         stopWatching()
         if (code == null || held == null) return
         try {
-            trip = api.stopSharing(code, held)
+            update(api.stopSharing(code, held))
+            error = null
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -574,7 +617,7 @@ class TripModel(
         val code = trip?.code ?: return
         val held = pass ?: return
         try {
-            trip = api.trip(code, held)
+            update(api.trip(code, held))
             // A refresh that works clears the complaint of a background send that did not, and
             // only that one: a message about something the person did (no position found, a
             // failed share) stays until they act or dismiss it, not five seconds.
@@ -591,9 +634,10 @@ class TripModel(
             // them back in without rejoining. The web client learned this first.
             if (!isGone(failure)) return
 
-            error = failure.userMessage
             passes.setPass(null, code)
             close()
+            // Last: closing takes down what was said about the route, which can be the same words.
+            error = failure.userMessage
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

@@ -1,5 +1,6 @@
 package com.eugenebednik.odyssey.core
 
+import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 
@@ -38,6 +39,9 @@ object Fixtures {
 
     val lisbon = LocationResult(label = "Alfama · Lisbon", lat = 38.7118, lng = -9.13)
     val afternoon = WallClock(2026, 9, 20, 14, 20)
+
+    /** Where the tests' phone lives, unless a test says otherwise: the place [lisbon] is in. */
+    val lisbonZone: ZoneId = ZoneId.of("Europe/Lisbon")
 
     /** The venue-search example from docs/api-contract.md, verbatim. */
     val contractSearchJson = """
@@ -164,6 +168,9 @@ class FakeApi : OdysseyApi {
 
     var locationResults: Result<List<LocationResult>> = Result.success(listOf(Fixtures.lisbon))
     var reverseResult: Result<LocationResult> = Result.success(Fixtures.lisbon)
+
+    /** When set, [reverseGeocode] suspends until the test opens it: the name comes late. */
+    var reverseGate: Gate? = null
     var contextResult: Result<ContextResponse> = Result.success(
         ContextResponse(
             weather = Weather(22.0, 71.6, "Clear"),
@@ -171,6 +178,9 @@ class FakeApi : OdysseyApi {
             timeZone = "Europe/Lisbon",
         ),
     )
+
+    /** When set, [context] suspends until the test opens it: weather and time zone come late. */
+    var contextGate: Gate? = null
     var searchResult: Result<VenueSearchResponse> = Result.success(Fixtures.response())
 
     /** When set, [searchVenues] suspends until the test opens it. */
@@ -205,11 +215,17 @@ class FakeApi : OdysseyApi {
         return locationResults.getOrThrow()
     }
 
-    override suspend fun reverseGeocode(coordinate: Coordinate): LocationResult = reverseResult.getOrThrow()
+    override suspend fun reverseGeocode(coordinate: Coordinate): LocationResult {
+        val result = reverseResult
+        reverseGate?.await()
+        return result.getOrThrow()
+    }
 
     override suspend fun context(location: Coordinate, localTime: String): ContextResponse {
         synchronized(this) { _contextCalls += localTime }
-        return contextResult.getOrThrow()
+        val result = contextResult
+        contextGate?.await()
+        return result.getOrThrow()
     }
 
     override suspend fun searchVenues(request: VenueSearchRequest): VenueSearchResponse {

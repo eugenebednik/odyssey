@@ -143,12 +143,13 @@ class ModelsTest {
             radius = Radius(2.0, DistanceUnit.Km),
             query = "Show me museums",
             limit = 8,
+            timeFormat = TimeFormat.H12,
         )
         val obj = json(VenueSearchRequest.serializer(), request)
         val location = obj["location"]!!.jsonObject
         val radius = obj["radius"]!!.jsonObject
 
-        assertEquals(setOf("location", "localTime", "radius", "query", "limit"), obj.keys)
+        assertEquals(setOf("location", "localTime", "radius", "query", "limit", "timeFormat"), obj.keys)
         assertEquals(38.7118, location["lat"]!!.jsonPrimitive.double)
         assertEquals(-9.13, location["lng"]!!.jsonPrimitive.double)
         assertEquals("Alfama · Lisbon", location["label"]!!.jsonPrimitive.content)
@@ -157,6 +158,7 @@ class ModelsTest {
         assertEquals("km", radius["unit"]!!.jsonPrimitive.content)
         assertEquals("Show me museums", obj["query"]!!.jsonPrimitive.content)
         assertEquals(8, obj["limit"]!!.jsonPrimitive.int)
+        assertEquals("12h", obj["timeFormat"]!!.jsonPrimitive.content)
     }
 
     @Test
@@ -167,6 +169,7 @@ class ModelsTest {
         )
         val obj = json(VenueSearchRequest.serializer(), request)
         assertNull(obj["limit"])
+        assertNull(obj["timeFormat"])
         assertNull(obj["location"]!!.jsonObject["label"])
         assertEquals("mi", obj["radius"]!!.jsonObject["unit"]!!.jsonPrimitive.content)
     }

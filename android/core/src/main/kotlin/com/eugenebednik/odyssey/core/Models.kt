@@ -92,6 +92,8 @@ data class VenueSearchRequest(
     val radius: Radius,
     val query: String,
     val limit: Int? = null,
+    /** Only affects clock times the server writes into `summary` and `blurb`; omitted = 24h. */
+    val timeFormat: TimeFormat? = null,
 )
 
 /**

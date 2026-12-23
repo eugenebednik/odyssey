@@ -4,11 +4,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.net.URI
+import java.time.DateTimeException
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.max
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 // The Kotlin twin of ios/OdysseyKit/Sources/OdysseyKit/PlannerModel.swift. The seams it needs
 // (LocationProviding, PreferencesStoring, LocationError) live in Seams.kt.
@@ -36,13 +45,23 @@ data class PlannerLocation(
     val typedText: String? = null,
     val coordinate: Coordinate,
     val source: LocationSource,
+    /** A device fix whose name is still on its way. The place is usable without it. */
+    val isNaming: Boolean = false,
 ) {
     /** The label is only the coordinate fallback: no place name is known. */
     val isCoordinateOnly: Boolean
         get() = label.trim(' ', '\t').isEmpty() || Format.isCoordinateLabel(label)
 
-    /** TOP pill: the place name, or labelled coordinates in mono when there is none. */
-    val pillText: String get() = if (isCoordinateOnly) Format.pillCoordinates(coordinate) else label
+    /**
+     * TOP pill: the place name, or labelled coordinates in mono when there is none. While the name
+     * is on its way it says so in words: a second of raw coordinates explains nothing.
+     */
+    val pillText: String
+        get() = when {
+            !isCoordinateOnly -> label
+            isNaming -> UNNAMED_PLACE
+            else -> Format.pillCoordinates(coordinate)
+        }
 
     /**
      * BOTTOM sheet, results header and the "Locating you · …" step: the nearest town / city for
@@ -75,11 +94,29 @@ enum class TimeSource {
 
 enum class SheetDetent { Half, Full }
 
+/** A short message over the map. Only a [Kind.Problem] is drawn in the warning colour. */
+data class Toast(val message: String, val kind: Kind) {
+    enum class Kind {
+        /** Something the person asked for was done ("Address copied"). */
+        Confirmation,
+
+        /** Something failed. It goes when a later request works. */
+        Problem,
+    }
+
+    val isProblem: Boolean get() = kind == Kind.Problem
+}
+
 /**
- * The inputs a plan depends on besides the stops. The device clock ticking does not count: only
- * the user moving the time setter does.
+ * The inputs a plan depends on besides the stops. The live clock ticking does not count: only
+ * the user moving the time setter does, or learning that the clock was the wrong one.
  */
-data class PlanBasis(val mode: TravelMode, val timeOverride: WallClock?)
+data class PlanBasis(
+    val mode: TravelMode,
+    val timeOverride: WallClock?,
+    /** How far the clock that "now" was read on is from GMT; null for a chosen time. */
+    val clockOffset: ZoneOffset?,
+)
 
 enum class PlannerPhase {
     NeedsLocation, Locating, Idle, Thinking, Results,
@@ -144,11 +181,13 @@ class PlannerModel(
     private val api: OdysseyApi,
     private val locator: LocationProviding,
     private val preferences: PreferencesStoring,
-    now: WallClock = WallClock.now(),
+    now: Instant = Instant.now(),
+    deviceTimeZone: ZoneId = ZoneId.systemDefault(),
     defaultUnits: UnitSystem = UnitSystem.default(),
     defaultTimeFormat: TimeFormat = TimeFormat.default(),
     defaultTemperature: TemperatureUnit = TemperatureUnit.default(),
     private val radiusDebounce: Duration = 400.milliseconds,
+    private val placeClockWait: Duration = PLACE_CLOCK_WAIT,
 ) {
     // region Inputs
 
@@ -203,8 +242,19 @@ class PlannerModel(
     /** Routed times for the current result set and mode, by venue id. */
     var travelTimes: Map<String, TravelTime> by mutableStateOf(emptyMap())
         private set
-    var deviceTime: WallClock by mutableStateOf(now)
+
+    /** The current moment. What a clock shows at it depends on whose clock is asked. */
+    private var moment: Instant by mutableStateOf(now)
+
+    /** The zone this phone's clock is set to. */
+    var deviceTimeZone: ZoneId by mutableStateOf(deviceTimeZone)
         private set
+
+    /** The zone of the place being planned, once the API has said which; null until then. */
+    var placeTimeZone: ZoneId? by mutableStateOf(null)
+        private set
+
+    /** A day and time the user chose. Always the clock at the place, whatever zone that is. */
     var timeOverride: WallClock? by mutableStateOf(null)
         private set
 
@@ -235,8 +285,8 @@ class PlannerModel(
     var isChangingLocation: Boolean by mutableStateOf(false)
         private set
 
-    /** Quiet amber toast (plan / sharing errors, failed device retry while a location exists). */
-    var toast: String? by mutableStateOf(null)
+    /** Quiet toast: plan / sharing errors, a failed device retry while a location exists, "Address copied". */
+    var toast: Toast? by mutableStateOf(null)
         private set
 
     // endregion
@@ -244,7 +294,8 @@ class PlannerModel(
     /** Camera rules for the (always freely pannable) map: framing, re-centre, reveal. */
     val camera = MapCameraModel()
 
-    private data class LastSearch(val prompt: String, val dateKey: String)
+    /** [dateKey] is the day the hours were asked for; null while a search still waits to be sent. */
+    private data class LastSearch(val prompt: String, val dateKey: String?)
 
     private var lastSearch: LastSearch? = null
     private var lastSearchRadiusMeters: Double? = null
@@ -256,6 +307,10 @@ class PlannerModel(
     private var radiusGeneration = 0
     private var travelGeneration = 0
     private var planGeneration = 0
+    private var contextGeneration = 0
+
+    /** Open while the first answer about the place, its time zone included, is on its way. */
+    private var placeClockAnswer: CompletableDeferred<Unit>? = null
 
     // region Derived
 
@@ -311,7 +366,37 @@ class PlannerModel(
         preferences.saveTemperatureUnit(unit)
     }
 
-    val planningTime: WallClock get() = timeOverride ?: deviceTime
+    /** What this phone's own clock reads. For anything about the place, use [placeTime]. */
+    val deviceTime: WallClock get() = WallClock.of(moment, deviceTimeZone)
+
+    /**
+     * Now, on the clocks at the place: opening hours, "today" and daylight are about the place, not
+     * about where the phone is. Until the zone is known, the phone's own clock stands in.
+     */
+    val placeTime: WallClock get() = WallClock.of(moment, placeTimeZone ?: deviceTimeZone)
+
+    val planningTime: WallClock get() = timeOverride ?: placeTime
+
+    /**
+     * The clocks at the place read something else than this phone at the planning time, so a time
+     * on screen needs its place beside it. Two zones with the same clock do not count.
+     */
+    val placeClockDiffers: Boolean
+        get() {
+            val zone = placeTimeZone ?: return false
+            val at = planningTime.toInstant(zone) ?: moment
+            return zone.rules.getOffset(at) != deviceTimeZone.rules.getOffset(at)
+        }
+
+    /** `3:06 PM in Lisbon` when [placeClockDiffers], otherwise null: at home it goes without saying. */
+    val placeClockText: String?
+        get() {
+            if (!placeClockDiffers) return null
+            val place = location?.let { it.city?.trim()?.takeIf(String::isNotEmpty) ?: it.placeName }
+            return if (place == null || place == PlannerLocation.UNNAMED_PLACE) "$planningClockText local time"
+            else "$planningClockText in $place"
+        }
+
     val timeSource: TimeSource get() = if (timeOverride == null) TimeSource.Device else TimeSource.Manual
 
     val selectedVenue: VenuePresentation? get() = venues.firstOrNull { it.isSelected }
@@ -400,6 +485,9 @@ class PlannerModel(
     /**
      * State A → B → C. Called on launch, from "Allow location access", and from the
      * change-location sheet, where a failure keeps everything and only shows a toast.
+     *
+     * The position is all a search needs, so the place is usable as soon as the phone knows it.
+     * Its name, time zone and weather follow, side by side, and hold nothing up.
      */
     suspend fun useDeviceLocation() {
         if (isLocating) return
@@ -419,21 +507,33 @@ class PlannerModel(
             if (generation != locationGeneration) return
             isLocating = false
             locationDenied = error == LocationError.Denied
-            if (location != null) toast = messageForLocation(error) else locationError = messageForLocation(error)
+            if (location != null) reportProblem(messageForLocation(error)) else locationError = messageForLocation(error)
             return
         }
-        // Naming the fix is best-effort; the coordinates are what matters.
-        val named = attempt { api.reverseGeocode(coordinate) }
         if (generation != locationGeneration) return
         isLocating = false
-        setLocation(
-            PlannerLocation(
-                label = named?.label ?: Format.coordinateLabel(coordinate),
-                city = named?.city,
-                coordinate = coordinate,
-                source = LocationSource.Device,
-            ),
+        val fix = PlannerLocation(
+            label = Format.coordinateLabel(coordinate),
+            coordinate = coordinate,
+            source = LocationSource.Device,
+            isNaming = true,
         )
+        setLocation(fix)
+        coroutineScope {
+            launch { nameLocation(fix) }
+            refreshContext()
+        }
+    }
+
+    /**
+     * Best-effort: the coordinates are what matters. Never through [setLocation], which would clear
+     * a search somebody has already made from here.
+     */
+    private suspend fun nameLocation(fix: PlannerLocation) {
+        val named = attempt { api.reverseGeocode(fix.coordinate) }
+        // Another place was chosen meanwhile: it has a name of its own.
+        if (location != fix) return
+        location = fix.copy(label = named?.label ?: fix.label, city = named?.city, isNaming = false)
     }
 
     /** "Set" in the location gate, or Enter in its field. */
@@ -473,19 +573,24 @@ class PlannerModel(
             return
         }
         setLocation(PlannerLocation(best.label, best.city, query, best.coordinate, LocationSource.Manual))
+        refreshContext()
     }
 
     /**
      * Only a successfully resolved location gets here: the one place where results, the day
-     * selection and the plan are cleared and the map recentres.
+     * selection and the plan are cleared and the map recentres. What is learned about the same
+     * place afterwards (its name, zone, weather) must not come through here again.
      */
-    private suspend fun setLocation(new: PlannerLocation) {
+    @JvmName("adoptLocation")
+    private fun setLocation(new: PlannerLocation) {
         if (location != null) clearForNewLocation()
         location = new
+        placeTimeZone = null
+        placeClockAnswer = CompletableDeferred()
         locationText = ""
         isChangingLocation = false
+        clearProblem()
         camera.setUser(new.coordinate, radius.meters)
-        refreshContext()
     }
 
     private fun clearForNewLocation() {
@@ -527,7 +632,16 @@ class PlannerModel(
 
     /** Quiet confirmations from the UI ("Address copied"). */
     fun showToast(message: String) {
-        toast = message
+        toast = Toast(message, Toast.Kind.Confirmation)
+    }
+
+    private fun reportProblem(message: String) {
+        toast = Toast(message, Toast.Kind.Problem)
+    }
+
+    /** Something the person asked for worked, so what went wrong before it is over. */
+    private fun clearProblem() {
+        if (toast?.isProblem == true) toast = null
     }
 
     fun dismissToast() {
@@ -544,6 +658,18 @@ class PlannerModel(
     /** Suggestion chips fill the prompt and submit immediately. */
     suspend fun runQuick(text: String) = run(text, keepingDaySelection = false)
 
+    /** The last search failed and "Try again" can repeat it as it was asked. */
+    val canRetrySearch: Boolean get() = searchError != null && lastSearch != null
+
+    /**
+     * "Try again" after a failed search: the same question (whatever has been typed since), where
+     * and when it now applies, with the ticks kept.
+     */
+    suspend fun retrySearch() {
+        val last = lastSearch ?: return
+        if (canRetrySearch) run(last.prompt)
+    }
+
     /**
      * A user-initiated search starts a new day selection. Internal re-runs of the same query
      * (another date, another radius) keep the ticks of venues that are still in the results.
@@ -555,10 +681,8 @@ class PlannerModel(
 
         searchGeneration += 1
         val generation = searchGeneration
-        val time = planningTime
         prompt = query
-        lastSearch = LastSearch(query, time.dateKey)
-        lastSearchRadiusMeters = radius.meters
+        lastSearch = LastSearch(query, dateKey = null)
         isThinking = true
         result = null
         selectedVenueId = null
@@ -566,25 +690,33 @@ class PlannerModel(
         invalidateTravelTimes()
         invalidatePlan()
         if (!keepingDaySelection) daySelection = emptyList()
-        val radiusChanged = lastRunRadiusMeters?.let { it != radius.meters } ?: false
-        lastRunRadiusMeters = radius.meters
-
-        val request = VenueSearchRequest(
-            // A coordinate-only label tells the LLM nothing the lat / lng do not.
-            location = SearchLocation(
-                lat = location.coordinate.lat,
-                lng = location.coordinate.lng,
-                label = if (location.isCoordinateOnly) null else location.label.takeCodePoints(120),
-            ),
-            localTime = time.localTimeString,
-            radius = radius,
-            query = query.takeCodePoints(200),
-        )
 
         try {
+            waitForPlaceClock()
+            if (generation != searchGeneration) return
+            val time = planningTime
+            lastSearch = LastSearch(query, time.dateKey)
+            lastSearchRadiusMeters = radius.meters
+            val radiusChanged = lastRunRadiusMeters?.let { it != radius.meters } ?: false
+            lastRunRadiusMeters = radius.meters
+
+            val request = VenueSearchRequest(
+                // A coordinate-only label tells the LLM nothing the lat / lng do not.
+                location = SearchLocation(
+                    lat = location.coordinate.lat,
+                    lng = location.coordinate.lng,
+                    label = if (location.isCoordinateOnly) null else location.label.takeCodePoints(120),
+                ),
+                localTime = time.localTimeString,
+                radius = radius,
+                query = query.takeCodePoints(200),
+                timeFormat = timeFormat,
+            )
+
             val response = api.searchVenues(request)
             if (generation != searchGeneration) return
             result = response
+            clearProblem()
             sheet = SheetDetent.Half
             val ids = response.venues.map { it.id }.toSet()
             daySelection = daySelection.filter { it in ids }
@@ -605,15 +737,26 @@ class PlannerModel(
     // region Plan my day
 
     /**
-     * Travel mode or planning time changed since the plan was made: amber "Plan is out of date"
-     * + "Re-plan". Never refetched automatically; switching back clears it.
+     * Travel mode or planning time changed since the plan was made, or it was made before we knew
+     * what time it is at the place: amber "Plan is out of date" + "Re-plan". Never refetched
+     * automatically; switching back clears it.
      */
     val isPlanStale: Boolean
         get() {
             val basis = planBasis
             if (plan == null || basis == null) return false
-            return basis != PlanBasis(travelMode, timeOverride)
+            return basis != currentBasis
         }
+
+    /**
+     * The offset and not the zone: at home the zone often arrives a moment after a plan, and one
+     * that reads the same as the phone changes nothing.
+     */
+    private val currentBasis: PlanBasis
+        get() = PlanBasis(
+            travelMode, timeOverride,
+            clockOffset = if (timeOverride == null) (placeTimeZone ?: deviceTimeZone).rules.getOffset(moment) else null,
+        )
 
     fun isInDay(venueId: String): Boolean = venueId in daySelection
     val dayLimitReached: Boolean get() = daySelection.size >= MAX_DAY_STOPS
@@ -660,20 +803,28 @@ class PlannerModel(
 
     /** "Plan my day" and "Re-plan". Errors surface as the quiet toast; stale answers are dropped. */
     suspend fun planDay() {
-        if (isPlanning) return
-        val request = planRequest ?: return
+        if (isPlanning || planRequest == null) return
         val origin = location?.coordinate ?: return
         planGeneration += 1
         val generation = planGeneration
-        val basis = PlanBasis(travelMode, timeOverride)
         isPlanning = true
         toast = null
 
         try {
+            waitForPlaceClock()
+            if (generation != planGeneration) return
+            val basis = currentBasis
+            val request = planRequest
+            if (request == null) {
+                isPlanning = false
+                return
+            }
+
             val answer = api.plan(request)
             if (generation != planGeneration) return
             plan = answer.plan
             planBasis = basis
+            clearProblem()
             selectedVenueId = null
             sheet = SheetDetent.Full
             camera.showPlan(answer.plan.route(origin))
@@ -682,8 +833,8 @@ class PlannerModel(
             throw cancelled
         } catch (error: Exception) {
             if (generation != planGeneration) return
-            // A failed re-plan keeps the (stale) plan on screen.
-            toast = message(error)
+            // A failed re-plan keeps the (stale) plan on screen, and the ticks for another try.
+            reportProblem(message(error))
         }
         isPlanning = false
     }
@@ -743,12 +894,12 @@ class PlannerModel(
         try {
             val created = api.createPlanLink(planTitle, PlanLinkPlan(plan))
             val url = created.shareUrl.takeIf { isLink(it) }
-            if (url == null) toast = ApiError.Decoding("No link came back.").userMessage
+            if (url == null) reportProblem(ApiError.Decoding("No link came back.").userMessage) else clearProblem()
             return url
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            toast = message(error)
+            reportProblem(message(error))
             return null
         } finally {
             isSharingPlan = false
@@ -870,16 +1021,20 @@ class PlannerModel(
         planningTimeDidChange()
     }
 
-    /** "Now": back to the device clock. */
+    /** "Now": back to the live clock at the place. */
     suspend fun resetTimeToNow() {
         timeOverride = null
         planningTimeDidChange()
     }
 
-    /** Minute tick from the app. Ignored for planning while a manual time is set. */
-    suspend fun tick(now: WallClock) {
-        if (now == deviceTime) return
-        deviceTime = now
+    /**
+     * Minute tick from the app, with the zone the phone is in by then: people land. Ignored for
+     * planning while a manual time is set.
+     */
+    suspend fun tick(now: Instant, deviceTimeZone: ZoneId = ZoneId.systemDefault()) {
+        if (WallClock.of(now, deviceTimeZone) == deviceTime && deviceTimeZone == this.deviceTimeZone) return
+        moment = now
+        this.deviceTimeZone = deviceTimeZone
         if (timeOverride == null) planningTimeDidChange()
     }
 
@@ -887,7 +1042,8 @@ class PlannerModel(
         // A shown plan is never refetched (or wiped by a re-search) behind the user's back.
         if (plan != null || isPlanning) return
         val last = lastSearch ?: return
-        if (last.dateKey == planningTime.dateKey || (result == null && !isThinking)) return
+        // A search that has not been sent yet reads the clock when it is.
+        if (last.dateKey == null || last.dateKey == planningTime.dateKey || (result == null && !isThinking)) return
         refreshContext()
         run(last.prompt)
     }
@@ -956,10 +1112,39 @@ class PlannerModel(
 
     suspend fun refreshContext() {
         val coordinate = location?.coordinate ?: return
-        val fetched = attempt { api.context(coordinate, planningTime.localTimeString) }
-        // Tiles are decorative: failures just render "—".
-        if (location?.coordinate != coordinate) return
-        context = fetched
+        contextGeneration += 1
+        val generation = contextGeneration
+        val answer = placeClockAnswer
+        try {
+            val fetched = attempt { api.context(coordinate, planningTime.localTimeString) }
+            if (location?.coordinate != coordinate) return
+            // Tiles are decorative: failures just render "—".
+            if (generation == contextGeneration) context = fetched
+            // The zone is not: once known it stays, and an answer without one takes nothing away.
+            val zone = fetched?.timeZone?.let(::zoneNamed)
+            if (zone == null || zone == placeTimeZone) return
+            placeTimeZone = zone
+        } finally {
+            // Whatever came of it, there is nothing more to wait for.
+            answer?.complete(Unit)
+        }
+        // Every status follows the new clock by itself. Only another *day* there needs new hours.
+        if (timeOverride == null) planningTimeDidChange()
+    }
+
+    /**
+     * Before a search or a plan in a typed place asks about "now": the zone usually arrives a
+     * moment after the place, and asking with this phone's clock would call open places closed.
+     * Short, because an answer by the wrong clock beats none. Not needed for a time the user chose,
+     * nor where the phone itself is.
+     */
+    private suspend fun waitForPlaceClock() {
+        if (placeTimeZone != null || timeOverride != null || location?.source != LocationSource.Manual) return
+        val answer = placeClockAnswer
+        withTimeoutOrNull(placeClockWait) {
+            // Answered without a zone (the call failed, say): one more try for this request.
+            if (answer == null || answer.isCompleted) refreshContext() else answer.await()
+        }
     }
 
     // endregion
@@ -978,6 +1163,8 @@ class PlannerModel(
             QuickPrompt("Explore", "I'm travelling — what's around me?"),
         )
         val QUICK_LOCATIONS = listOf("Lisbon", "Porto", "Barcelona")
+        /** How long a search waits to learn what time it is in a typed place. */
+        val PLACE_CLOCK_WAIT: Duration = 3.seconds
         const val MAX_DAY_STOPS = 8
         const val MIN_DAY_STOPS = 2
 
@@ -997,6 +1184,13 @@ class PlannerModel(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
+            null
+        }
+
+        /** An IANA name from the API; null for one this phone has never heard of. */
+        private fun zoneNamed(name: String): ZoneId? = try {
+            ZoneId.of(name)
+        } catch (_: DateTimeException) {
             null
         }
 

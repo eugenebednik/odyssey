@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import com.eugenebednik.odyssey.core.PlanPresentation
 import com.eugenebednik.odyssey.core.PlannerModel
 import com.eugenebednik.odyssey.core.SharedPlanStop
+import com.eugenebednik.odyssey.core.Toast
 import com.eugenebednik.odyssey.core.TripModel
 import com.eugenebednik.odyssey.theme.AccentHairline
 import com.eugenebednik.odyssey.theme.GhostButton
@@ -427,20 +428,22 @@ fun DayCheckbox(isOn: Boolean, isEnabled: Boolean, name: String, onClick: () -> 
 }
 
 /**
- * Quiet amber toast (plan / export errors, a failed device retry). Dismisses itself after four
- * seconds, or on a tap. A polite live region, so TalkBack reads it without moving focus.
+ * Quiet toast: amber for what failed (plan / share errors, a failed device retry), plain for a
+ * confirmation. Dismisses itself after four seconds, or on a tap. A polite live region, so
+ * TalkBack reads it without moving focus.
  */
 @Composable
-fun ToastView(message: String, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+fun ToastView(toast: Toast, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
     val dismiss by rememberUpdatedState(onDismiss)
-    LaunchedEffect(message) {
+    LaunchedEffect(toast) {
         delay(4_000)
         dismiss()
     }
     Box(modifier.padding(horizontal = 24.dp)) {
         Text(
-            "● $message",
-            style = sheetBody(12.5f, color = Nocturne.warning),
+            "● ${toast.message}",
+            // The warning colour is for what went wrong; "Address copied" is not that.
+            style = sheetBody(12.5f, color = if (toast.isProblem) Nocturne.warning else Nocturne.text),
             modifier = Modifier
                 .glass(12.dp)
                 .clickable(remember { MutableInteractionSource() }, indication = null, onClickLabel = "Dismiss") { dismiss() }

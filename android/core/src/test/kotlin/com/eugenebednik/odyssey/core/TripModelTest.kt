@@ -11,10 +11,13 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 // The Kotlin twin of ios/OdysseyKit/Tests/OdysseyKitTests/TripModelTests.swift. The model's
 // loops run in `backgroundScope`, on the test's virtual clock: nothing in them runs until a test
@@ -91,7 +94,7 @@ private fun member(
 }
 
 private fun tripModel(
-    transport: FakeTransport,
+    transport: HttpTransport,
     scope: CoroutineScope,
     watcher: FakeWatcher = FakeWatcher(),
     passes: MemoryPasses = MemoryPasses(),
@@ -587,6 +590,147 @@ class MemberViewTest {
         assertNull(trips.route)
     }
 
+    private val here = Coordinate(45.52, -73.57)
+
+    /** A member with a plan and their way to it on screen. */
+    private suspend fun TestScope.headed(transport: FakeTransport): TripModel {
+        val trips = model(transport)
+        transport.enqueueSession()
+        transport.enqueue(200, tripBody(host = false, plan = sharedPlan))
+        trips.open("K7M2PQ4T")
+        transport.enqueue(200, routeBody)
+        trips.routeToStop(origin = here, mode = TravelMode.Walk, localTime = "2026-10-08T12:30")
+        assertEquals("Mount Royal", trips.route?.stop?.name)
+        return trips
+    }
+
+    // "Head for Mount Royal" stayed on screen after everyone had been told the plan was gone.
+    @Test
+    fun `a plan taken off the trip takes the way there with it`() = runTest {
+        val removed = FakeTransport()
+        val remover = headed(removed)
+        removed.enqueue(200, tripBody(host = false, plan = "null"))
+        remover.unsharePlan()
+        assertNull(remover.route)
+        assertTrue(remover.routePath(here).isEmpty())
+
+        // Somebody else took it off: this phone hears it from the next refresh.
+        val told = FakeTransport()
+        val member = headed(told)
+        told.enqueue(200, tripBody(host = false, plan = "null"))
+        member.refresh()
+        assertNull(member.route)
+
+        // And asking again without a plan leaves it cleared.
+        member.routeToStop(origin = here, mode = TravelMode.Walk, localTime = "2026-10-08T12:31")
+        assertNull(member.route)
+        assertNull(member.error)
+    }
+
+    @Test
+    fun `a refresh that changes nothing keeps the way there`() = runTest {
+        val transport = FakeTransport()
+        val trips = headed(transport)
+        transport.enqueue(200, tripBody(host = false, plan = sharedPlan))
+        trips.refresh()
+        assertEquals("Mount Royal", trips.route?.stop?.name)
+    }
+
+    @Test
+    fun `another plan in its place starts over`() = runTest {
+        val transport = FakeTransport()
+        val trips = headed(transport)
+        val other = sharedPlan.replace("2026-10-08T09:20:00Z", "2026-10-08T12:40:00Z").replace("Mount Royal", "Old Port")
+        transport.enqueue(200, tripBody(host = false, plan = other))
+        trips.refresh()
+        assertNull(trips.route)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an answer that comes after the plan is gone is dropped`() = runTest {
+        val gate = Gate()
+        val scripted = FakeTransport()
+        val slow = HttpTransport { request ->
+            val answer = scripted.send(request)
+            if (request.path.endsWith("/me/route")) gate.await()
+            answer
+        }
+        val trips = tripModel(slow, backgroundScope, passes = MemoryPasses(mapOf("K7M2PQ4T" to "pass-1")))
+        scripted.enqueueSession()
+        scripted.enqueue(200, tripBody(host = false, plan = sharedPlan))
+        trips.open("K7M2PQ4T")
+
+        scripted.enqueue(200, routeBody)
+        val asking = launch { trips.routeToStop(origin = here, mode = TravelMode.Walk, localTime = "2026-10-08T12:30") }
+        runCurrent()
+        assertTrue(trips.routing)
+        scripted.enqueue(200, tripBody(host = false, plan = "null"))
+        trips.refresh()
+        gate.open()
+        asking.join()
+
+        assertNull(trips.route)
+        assertFalse(trips.routing)
+    }
+
+    @Test
+    fun `leaving takes the way there off the map`() = runTest {
+        val transport = FakeTransport()
+        val trips = headed(transport)
+        trips.close()
+        assertNull(trips.route)
+    }
+
+    // The trip is gone. The way to a stop fails first and says so; then the refresh closes the trip,
+    // and the one sentence that explains it must not go with the route.
+    @Test
+    fun `a trip that is gone says so even after a route failed for it`() = runTest {
+        val transport = FakeTransport()
+        val trips = headed(transport)
+        val gone = """{"error":{"code":"trip_not_found","message":"That trip link is not valid any more."}}"""
+        transport.enqueue(404, gone)
+        trips.routeToStop(stopIndex = 0, origin = here, mode = TravelMode.Walk, localTime = "2026-10-08T12:31")
+        val said = trips.error
+        assertNotNull(said)
+
+        transport.enqueue(404, gone)
+        trips.refresh()
+        assertNull(trips.trip)
+        assertEquals(said, trips.error)
+        assertFalse(trips.canRetryRoute)
+    }
+
+    // Tapping stop 1 and hearing "can't reach Odyssey" must not turn into directions to whatever
+    // stop the timetable says when they try again.
+    @Test
+    fun `trying again asks for the same stop`() = runTest {
+        val transport = FakeTransport()
+        val trips = headed(transport)
+        transport.enqueue(java.io.IOException("offline"))
+        trips.routeToStop(stopIndex = 0, origin = here, mode = TravelMode.Drive, localTime = "2026-10-08T12:31")
+        assertEquals("Can’t reach Odyssey. Check your connection.", trips.error)
+        assertTrue(trips.canRetryRoute)
+
+        transport.enqueue(200, routeBody)
+        trips.retryRoute(origin = here, mode = TravelMode.Drive, localTime = "2026-10-08T12:32")
+
+        val sent = OdysseyJson.parseToJsonElement(transport.requests.last().bodyText ?: "{}").jsonObject
+        assertEquals("0", sent["stopIndex"]?.jsonPrimitive?.content)
+        assertEquals("2026-10-08T12:32", sent["localTime"]?.jsonPrimitive?.content) // the stop is kept, the clock is not
+        assertNull(trips.error)
+        assertFalse(trips.canRetryRoute)
+
+        // And when the plan goes, so does the complaint about not finding the way to it.
+        transport.enqueue(java.io.IOException("offline"))
+        trips.routeToStop(origin = here, mode = TravelMode.Walk, localTime = "2026-10-08T12:33")
+        assertNotNull(trips.error)
+        transport.enqueue(200, tripBody(host = false, plan = "null"))
+        trips.refresh()
+        assertNull(trips.error)
+        assertFalse(trips.canRetryRoute)
+    }
+
     @Test
     fun `the host is never routed`() = runTest {
         val transport = FakeTransport()
@@ -965,6 +1109,32 @@ class SharingPositionTest {
         assertFalse(trips.sharing)
         // Nothing was sent: closing Odyssey is not withdrawing consent.
         assertEquals(sent, transport.paths.size)
+    }
+
+    @Test
+    fun `switching off that works the second time takes the complaint down`() = runTest {
+        val transport = FakeTransport()
+        val trips = opened(transport, FakeWatcher())
+        transport.enqueue(java.io.IOException("offline"))
+        trips.stopSharing()
+        assertEquals("Can’t reach Odyssey. Check your connection.", trips.error)
+
+        transport.enqueue(200, tripJson)
+        trips.stopSharing()
+        assertNull(trips.error)
+    }
+
+    @Test
+    fun `opening a trip that works takes an older complaint down`() = runTest {
+        val transport = FakeTransport()
+        val trips = opened(transport, FakeWatcher())
+        transport.enqueue(java.io.IOException("offline"))
+        trips.sharePlan("Museums", listOf(SharedPlanStop("A", 1.0, 2.0)))
+        assertNotNull(trips.error)
+
+        transport.enqueue(200, tripJson)
+        trips.open("K7M2PQ4T")
+        assertNull(trips.error)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

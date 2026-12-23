@@ -7,7 +7,7 @@ import java.util.Locale
 
 /**
  * Wall-clock time at the searched location: the API's `localTime` (`YYYY-MM-DDTHH:mm`, no
- * offset). Defaults to the device clock and is user-adjustable via the time setter.
+ * offset). Defaults to now on the clocks there and is user-adjustable via the time setter.
  */
 data class WallClock(
     val year: Int,
@@ -37,7 +37,7 @@ data class WallClock(
     }
 
     /** The moment this wall-clock time names in [zone]. */
-    fun toInstant(zone: ZoneId = ZoneId.systemDefault()): Instant? = toLocalDateTime()?.atZone(zone)?.toInstant()
+    fun toInstant(zone: ZoneId): Instant? = toLocalDateTime()?.atZone(zone)?.toInstant()
 
     override fun compareTo(other: WallClock): Int =
         compareValuesBy(this, other, { it.year }, { it.month }, { it.day }, { it.hour }, { it.minute })
@@ -47,10 +47,8 @@ data class WallClock(
             WallClock(dateTime.year, dateTime.monthValue, dateTime.dayOfMonth, dateTime.hour, dateTime.minute)
 
         /** What the clocks in [zone] read at [instant]. */
-        fun of(instant: Instant, zone: ZoneId = ZoneId.systemDefault()): WallClock =
+        fun of(instant: Instant, zone: ZoneId): WallClock =
             of(LocalDateTime.ofInstant(instant, zone))
-
-        fun now(): WallClock = of(LocalDateTime.now())
 
         /** Parses `YYYY-MM-DDTHH:mm`; rejects out-of-range fields and impossible dates. */
         fun parse(text: String): WallClock? {

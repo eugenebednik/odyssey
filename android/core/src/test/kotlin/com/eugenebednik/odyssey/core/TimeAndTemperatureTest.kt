@@ -227,29 +227,4 @@ class PlannerDisplayPreferenceTest {
         assertEquals(true, model.planPresentation?.returnText?.endsWith("home by 7:55 PM"))
         assertEquals("2:20 PM → 7:55 PM", model.planPresentation?.tiles?.get(0)?.value)
     }
-
-    @Test
-    fun `long waits get a client built warning in the users format`() {
-        val stops = listOf(
-            PlanStop(
-                id = "a", order = 1, name = "A", kind = "K", location = Coordinate(1.0, 2.0), travelMinutes = 5, distanceMeters = 300.0,
-                arrive = "09:20", depart = "11:00", waitMinutes = 40, dwellMinutes = 60, warning = "Opens at 10:00 — 40 min wait.",
-            ),
-            PlanStop(
-                id = "b", order = 2, name = "B", kind = "K", location = Coordinate(1.0, 2.0), travelMinutes = 5, distanceMeters = 300.0,
-                arrive = "11:10", depart = "12:00", waitMinutes = 19, dwellMinutes = 31, warning = "Likely closed when you get there.",
-            ),
-        )
-        val plan = DayPlan(
-            headline = "h", mode = TravelMode.Walk, date = "2026-09-20", startTime = "09:15", endTime = "12:10", totalMinutes = 175,
-            travelMinutes = 15, visitMinutes = 91, waitMinutes = 59, distanceMeters = 900.0, stops = stops,
-            returnLeg = PlanReturnLeg(5, 300.0, "12:10"),
-        )
-
-        assertEquals("Opens at 10:00 AM — about 40 min to wait.", PlanPresentation(plan, DistanceUnit.Km, TimeFormat.H12).stops[0].warning)
-        assertEquals("Opens at 10:00 — about 40 min to wait.", PlanPresentation(plan, DistanceUnit.Km, TimeFormat.H24).stops[0].warning)
-        // Under 20 minutes the API's own warning is shown as is.
-        assertEquals("Likely closed when you get there.", PlanPresentation(plan, DistanceUnit.Km, TimeFormat.H12).stops[1].warning)
-        assertEquals(20, PlanPresentation.LONG_WAIT_MINUTES)
-    }
 }
