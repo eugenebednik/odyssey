@@ -1,20 +1,20 @@
 import SwiftUI
 
-/// Nocturne (dark) — tokens from design/README.md. Accent is for lines, glows and hairlines,
-/// never large fills.
+/// Nocturne (dark), tokens from design/README.md. The accent is for lines, glows and hairlines,
+/// never large fills. Grey text is `muted` or lighter; anything darker is for shapes only.
 enum Theme {
     // Canvas
     static let canvas = Color(hex: 0x12141F)
     static let canvasDeep = Color(hex: 0x0A0B14)
-    static let panel = Color(hex: 0x161826)
-    static let inputFill = Color(red: 35 / 255, green: 37 / 255, blue: 50 / 255).opacity(0.7)
-    static let glassTint = Color(red: 22 / 255, green: 24 / 255, blue: 38 / 255)
+    /// Panels let a hint of the map through, but never its labels: with less than this they can be read.
+    static let panel = Color(red: 18 / 255, green: 20 / 255, blue: 32 / 255).opacity(0.97)
+    static let panelSolid = Color(hex: 0x12141F)
+    static let field = Color(red: 35 / 255, green: 37 / 255, blue: 50 / 255).opacity(0.7)
 
     // Accent
     static let accent = Color(hex: 0x9184D9)
     static let accentText = Color(hex: 0xD2CEFD)
     static let accentTextStrong = Color(hex: 0xB5ABFC)
-    static let accentDeep = Color(hex: 0x423A6A)
 
     // Semantic
     static let warning = Color(hex: 0xE4C78A)
@@ -22,32 +22,31 @@ enum Theme {
     static let textSecondary = Color(hex: 0xCFD3E5)
     static let textTertiary = Color(hex: 0xB2B6CA)
     static let muted = Color(hex: 0x9397AB)
-    static let mutedDim = Color(hex: 0x75798C)
-    static let mutedDeep = Color(hex: 0x595D6C)
+    /// Lines and dots. Too dark for words.
+    static let off = Color(hex: 0x595D6C)
     static let closedFill = Color(hex: 0x3F424D)
-    static let pinFill = Color(hex: 0x232532)
-    static let badgeFill = Color(hex: 0x292B31)
+    static let pinFill = Color(hex: 0x181A28)
+    static let badgeFill = Color(hex: 0x23252F)
 
     static func hairline(_ opacity: Double = 0.10) -> Color { text.opacity(opacity) }
     static func accent(_ opacity: Double) -> Color { accent.opacity(opacity) }
 
     enum Radius {
-        static let button: CGFloat = 10
-        static let row: CGFloat = 12
-        static let input: CGFloat = 14
-        static let card: CGFloat = 16
-        static let sheet: CGFloat = 28
+        static let badge: CGFloat = 9
+        static let small: CGFloat = 11
+        static let button: CGFloat = 13
+        static let field: CGFloat = 14
+        static let rail: CGFloat = 16
+        static let card: CGFloat = 18
+        static let sheet: CGFloat = 24
     }
 
     enum Motion {
-        /// `cubic-bezier(.2,.8,.2,1)` over .35s — the sheet curve.
-        static let sheet = Animation.timingCurve(0.2, 0.8, 0.2, 1, duration: 0.35)
-        static let fadeUp = Animation.easeOut(duration: 0.35)
-        static let mapDim = Animation.easeInOut(duration: 0.6)
-        static let stagger: Double = 0.07
+        /// `cubic-bezier(.2,.8,.2,1)`: the sheet and the map.
+        static let sheet = Animation.timingCurve(0.2, 0.8, 0.2, 1, duration: 0.28)
     }
 
-    /// Minimum hit target on mobile.
+    /// The least a finger gets.
     static let hitTarget: CGFloat = 44
 }
 
@@ -63,14 +62,15 @@ extension Color {
 
 // MARK: - Type
 
-/// Inter in the design; the system face is the documented fallback. Sizes scale with Dynamic Type.
+/// The system face, the documented fallback for Inter. Every size grows with Dynamic Type, up to
+/// the largest one.
 private struct ScaledFont: ViewModifier {
     @ScaledMetric private var size: CGFloat
     private let weight: Font.Weight
     private let design: Font.Design
 
-    init(size: CGFloat, weight: Font.Weight, design: Font.Design, relativeTo style: Font.TextStyle) {
-        _size = ScaledMetric(wrappedValue: size, relativeTo: style)
+    init(size: CGFloat, weight: Font.Weight, design: Font.Design) {
+        _size = ScaledMetric(wrappedValue: size, relativeTo: .body)
         self.weight = weight
         self.design = design
     }
@@ -81,15 +81,32 @@ private struct ScaledFont: ViewModifier {
 }
 
 extension View {
-    func odyFont(_ size: CGFloat, _ weight: Font.Weight = .regular, relativeTo style: Font.TextStyle = .body) -> some View {
-        modifier(ScaledFont(size: size, weight: weight, design: .default, relativeTo: style))
+    func odyFont(_ size: CGFloat, _ weight: Font.Weight = .regular, design: Font.Design = .default) -> some View {
+        modifier(ScaledFont(size: size, weight: weight, design: design))
     }
 
-    /// Micro label: 10px mono, .12em tracking, uppercase, #75798c (`.ody-mono`).
-    func odyMono(_ color: Color = Theme.mutedDim, size: CGFloat = 10, tracking: CGFloat = 1.2, uppercase: Bool = true) -> some View {
-        modifier(ScaledFont(size: size, weight: .regular, design: .monospaced, relativeTo: .caption2))
-            .tracking(tracking)
-            .textCase(uppercase ? .uppercase : nil)
-            .foregroundStyle(color)
+    /// The question or the result a screen is about.
+    func odyHeading(_ size: CGFloat = 23) -> some View {
+        odyFont(size, .medium).tracking(-0.4).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
     }
+
+    /// A sentence under a heading.
+    func odyLine() -> some View {
+        odyFont(14).lineSpacing(2.5).foregroundStyle(Theme.textTertiary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// Something said quietly.
+    func odyQuiet() -> some View {
+        odyFont(13).lineSpacing(2).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Where the layout gives way to larger text, as shares of the usual size: 130%, 160% and 200%.
+extension DynamicTypeSize {
+    /// The cells stand under each other.
+    var stacksCells: Bool { self >= .xxxLarge }
+    /// "Add" stands under the text, the step bar shows one step, and buttons stand under each other.
+    var stacksButtons: Bool { self >= .accessibility1 }
+    /// All of the height is needed to read.
+    var fillsScreen: Bool { self >= .accessibility2 }
 }

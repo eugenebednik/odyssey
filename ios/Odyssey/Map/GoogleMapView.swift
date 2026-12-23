@@ -4,31 +4,28 @@ import OdysseyKit
 import SwiftUI
 import UIKit
 
-/// Google Maps SDK for iOS, styled to the Nocturne canvas. The map is always freely pannable and
-/// zoomable (rotate / tilt off); everything drawn on it — user dot, radius circle, venue badges,
-/// route — is a geographic overlay. The camera only moves programmatically through
-/// `MapCameraModel` commands.
+/// Google's map, in the colours of Odyssey. It draws a `MapScene` and nothing else, and moves by
+/// itself only when `MapCameraModel` has a new target.
 struct GoogleMapView: UIViewRepresentable {
     let scene: MapScene
     let camera: MapCameraModel
-    let onSelect: (String) -> Void
-    /// User position + radius length in screen space, for the radar and pin layered above the map.
+    let free: MapPadding
+    let names: Bool
+    /// False = it jumps instead.
+    let moves: Bool
+    let onPress: (String) -> Void
     let onViewport: (MapViewport?) -> Void
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(camera: camera, onSelect: onSelect, onViewport: onViewport)
-    }
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> GMSMapView {
         let options = GMSMapViewOptions()
-        options.camera = GMSCameraPosition(latitude: scene.user?.lat ?? 38.7118, longitude: scene.user?.lng ?? -9.13, zoom: 14)
+        if let first = scene.fit.first { options.camera = GMSCameraPosition(latitude: first.lat, longitude: first.lng, zoom: 14) }
         let map = GMSMapView(options: options)
         map.delegate = context.coordinator
         map.mapStyle = try? GMSMapStyle(jsonString: NocturneMapStyle.json)
         map.overrideUserInterfaceStyle = .dark
         map.backgroundColor = UIColor(Theme.canvas)
-        map.settings.scrollGestures = true
-        map.settings.zoomGestures = true
         map.settings.rotateGestures = false
         map.settings.tiltGestures = false
         map.settings.compassButton = false
@@ -37,212 +34,140 @@ struct GoogleMapView: UIViewRepresentable {
         map.isBuildingsEnabled = false
         map.isIndoorEnabled = false
         map.setMinZoom(3, maxZoom: 20)
-        context.coordinator.apply(scene, to: map)
+        // The pins are read out one by one, by name.
+        map.accessibilityElementsHidden = false
+        context.coordinator.apply(self, to: map)
         return map
     }
 
     func updateUIView(_ map: GMSMapView, context: Context) {
-        context.coordinator.onSelect = onSelect
-        context.coordinator.onViewport = onViewport
-        context.coordinator.apply(scene, to: map)
+        // Reading `moveID` here is what makes a new target reach the map.
+        _ = camera.moveID
+        context.coordinator.apply(self, to: map)
     }
 
     @MainActor
     final class Coordinator: NSObject, @preconcurrency GMSMapViewDelegate {
-        var onSelect: (String) -> Void
-        var onViewport: (MapViewport?) -> Void
-        private let camera: MapCameraModel
+        private struct Drawn: Equatable {
+            var pin: ScenePin
+            var placed: PlacedPin
+        }
+
+        private var view: GoogleMapView
         private var applied: MapScene?
-        private var handledCommandID = 0
+        private var handledMove = 0
         private var sizeRetries = 0
         private var markers: [String: GMSMarker] = [:]
-        private var memberMarkers: [String: GMSMarker] = [:]
-        private var radiusCircle: GMSCircle?
-        private var route: GMSPolyline?
+        private var drawn: [String: Drawn] = [:]
+        private var people: [String: GMSMarker] = [:]
+        private var marks: [String: GMSMarker] = [:]
+        private var ring: GMSCircle?
+        private var way: GMSPolyline?
+        private var lastViewport: MapViewport?
 
-        init(camera: MapCameraModel, onSelect: @escaping (String) -> Void, onViewport: @escaping (MapViewport?) -> Void) {
-            self.camera = camera
-            self.onSelect = onSelect
-            self.onViewport = onViewport
+        init(_ view: GoogleMapView) { self.view = view }
+
+        func apply(_ next: GoogleMapView, to map: GMSMapView) {
+            let namesChanged = next.names != view.names
+            view = next
+            // First: what fits, and where Google's own mark stands, goes by it.
+            let padding = UIEdgeInsets(top: next.free.top, left: next.free.leading, bottom: next.free.bottom, right: next.free.trailing)
+            let paddingChanged = map.padding != padding
+            if paddingChanged { map.padding = padding }
+
+            let changed = next.scene != applied
+            if changed {
+                applied = next.scene
+                drawRing(on: map)
+                drawWay(on: map)
+                drawMarks(on: map)
+                drawPeople(on: map)
+            }
+            if changed || paddingChanged || namesChanged { drawPins(on: map) }
+            move(map)
+            report(map, deferred: true)
         }
 
-        func apply(_ scene: MapScene, to map: GMSMapView) {
-            guard scene != applied || scene.commandID != handledCommandID else { return }
-            applied = scene
+        // MARK: Camera
 
-            // Padding first: fitting, the visible region and the Google logo all respect it.
-            let padding = UIEdgeInsets(top: scene.padding.top, left: scene.padding.leading, bottom: scene.padding.bottom, right: 0)
-            if map.padding != padding { map.padding = padding }
-
-            updateUser(scene, on: map)
-            updatePins(scene, on: map)
-            updateMembers(scene, on: map)
-            updateRoute(scene, on: map)
-            run(scene, on: map)
-            reportViewport(on: map, deferred: true)
-        }
-
-        // MARK: Camera commands
-
-        private func run(_ scene: MapScene, on map: GMSMapView) {
-            guard scene.commandID != handledCommandID, let command = scene.command else { return }
-
-            // Fitting needs a laid-out view; SwiftUI sizes it just after creation.
+        private func move(_ map: GMSMapView) {
+            guard view.camera.moveID != handledMove, let target = view.camera.target else { return }
+            // Fitting needs a size, which SwiftUI gives it a moment after it was made.
             guard map.bounds.width > 1, map.bounds.height > 1 else {
                 guard sizeRetries < 20 else { return }
                 sizeRetries += 1
                 DispatchQueue.main.async { [weak self, weak map] in
-                    guard let self, let map, let latest = self.applied else { return }
-                    self.run(latest, on: map)
-                    self.reportViewport(on: map)
+                    guard let self, let map else { return }
+                    move(map)
                 }
                 return
             }
-            handledCommandID = scene.commandID
             sizeRetries = 0
+            let first = handledMove == 0
+            handledMove = view.camera.moveID
 
-            switch command {
-            case .frame(let center, let radiusMeters):
-                map.animate(with: .fit(Self.gmsBounds(GeoBounds(center: center, radiusMeters: radiusMeters)), withPadding: 24))
-            case .fit(let bounds):
-                map.animate(with: .fit(Self.gmsBounds(bounds), withPadding: 36))
-            case .moveTo(let coordinate):
-                map.animate(toLocation: CLLocationCoordinate2D(latitude: coordinate.lat, longitude: coordinate.lng))
-            case .ensureRadar(let center, let radiusMeters):
-                // The live radius slider: zoom out only once the radar outgrows what is visible.
-                guard MapCameraModel.radarOutgrows(center: center, radiusMeters: radiusMeters, visible: Self.visible(on: map)) else { return }
-                map.animate(with: .fit(Self.gmsBounds(GeoBounds(center: center, radiusMeters: radiusMeters)), withPadding: 24))
-            case .reveal(let coordinate, let bounds):
-                let visible = Self.visible(on: map)
-                guard MapCameraModel.needsReveal(coordinate, visible: visible) else { return }
-                map.animate(with: .fit(Self.gmsBounds(bounds), withPadding: 48))
-            }
-        }
-
-        /// `visibleRegion` already excludes the padded (covered) parts of the view.
-        private static func visible(on map: GMSMapView) -> GeoBounds {
-            let region = GMSCoordinateBounds(region: map.projection.visibleRegion())
-            return GeoBounds(
-                south: region.southWest.latitude, west: region.southWest.longitude,
-                north: region.northEast.latitude, east: region.northEast.longitude
-            )
-        }
-
-        private static func gmsBounds(_ bounds: GeoBounds) -> GMSCoordinateBounds {
-            GMSCoordinateBounds(
-                coordinate: CLLocationCoordinate2D(latitude: bounds.south, longitude: bounds.west),
-                coordinate: CLLocationCoordinate2D(latitude: bounds.north, longitude: bounds.east)
-            )
-        }
-
-        private var lastViewport: MapViewport?
-
-        /// `deferred` when called from a SwiftUI update pass, where state must not change.
-        private func reportViewport(on map: GMSMapView, deferred: Bool = false) {
-            var viewport: MapViewport?
-            if let scene = applied, let user = scene.user, map.bounds.width > 1 {
-                let position = CLLocationCoordinate2D(latitude: user.lat, longitude: user.lng)
-                viewport = MapViewport(
-                    userPoint: map.projection.point(for: position),
-                    // Mercator-correct at the user's latitude, so the radar's edge is the radius.
-                    radiusPoints: Double(map.projection.points(forMeters: scene.radiusMeters, at: position))
+            let room = view.free.forFitting(in: map.bounds.size)
+            let update = GMSCameraUpdate.fit(
+                GMSCoordinateBounds(
+                    coordinate: CLLocationCoordinate2D(latitude: target.south, longitude: target.west),
+                    coordinate: CLLocationCoordinate2D(latitude: target.north, longitude: target.east)
+                ),
+                // On top of the padding the map has already.
+                with: UIEdgeInsets(
+                    top: room.top - view.free.top, left: room.leading - view.free.leading,
+                    bottom: room.bottom - view.free.bottom, right: room.trailing - view.free.trailing
                 )
+            )
+            guard view.moves, !first else { return map.moveCamera(update) }
+            CATransaction.begin()
+            CATransaction.setValue(0.3, forKey: kCATransactionAnimationDuration)
+            map.animate(with: update)
+            CATransaction.commit()
+        }
+
+        /// `deferred` from within a SwiftUI update, where no state may change.
+        private func report(_ map: GMSMapView, deferred: Bool = false) {
+            var viewport: MapViewport?
+            if let ring = applied?.ring, map.bounds.width > 1 {
+                let at = CLLocationCoordinate2D(ring.center)
+                viewport = MapViewport(center: map.projection.point(for: at), radiusPoints: Double(map.projection.points(forMeters: ring.meters, at: at)))
             }
             guard viewport != lastViewport else { return }
             lastViewport = viewport
-            if deferred {
-                DispatchQueue.main.async { [weak self] in self?.onViewport(viewport) }
-            } else {
-                onViewport(viewport)
-            }
+            if deferred { DispatchQueue.main.async { [weak self] in self?.view.onViewport(viewport) } } else { view.onViewport(viewport) }
         }
 
-        /// The radius circle is geographic. The "you are here" pin itself is drawn by `MapCanvas`
-        /// (projected through `reportViewport`) so that it always sits above the radar layers.
-        private func updateUser(_ scene: MapScene, on map: GMSMapView) {
-            guard let user = scene.user else {
-                radiusCircle?.map = nil
-                radiusCircle = nil
+        // MARK: What is on it
+
+        private func drawRing(on map: GMSMapView) {
+            guard let next = applied?.ring else {
+                ring?.map = nil
+                ring = nil
                 return
             }
-            let circle = radiusCircle ?? {
-                let circle = GMSCircle()
-                circle.strokeColor = UIColor(Theme.accent).withAlphaComponent(0.45)
-                circle.fillColor = UIColor(Theme.accent).withAlphaComponent(0.05)
-                circle.strokeWidth = 1
-                circle.isTappable = false
-                radiusCircle = circle
-                return circle
-            }()
-            circle.position = CLLocationCoordinate2D(latitude: user.lat, longitude: user.lng)
-            circle.radius = scene.radiusMeters
+            let circle = ring ?? GMSCircle()
+            circle.position = CLLocationCoordinate2D(next.center)
+            circle.radius = next.meters
+            circle.strokeColor = UIColor(Theme.accent).withAlphaComponent(0.55)
+            circle.fillColor = UIColor(Theme.accent).withAlphaComponent(0.05)
+            circle.strokeWidth = 1
+            circle.isTappable = false
             circle.map = map
+            ring = circle
         }
 
-        private func updatePins(_ scene: MapScene, on map: GMSMapView) {
-            let wanted = Set(scene.pins.map(\.id))
-            for (id, marker) in markers where !wanted.contains(id) {
-                marker.map = nil
-                markers[id] = nil
-            }
-            for pin in scene.pins {
-                let marker = markers[pin.id] ?? GMSMarker()
-                marker.position = CLLocationCoordinate2D(latitude: pin.coordinate.lat, longitude: pin.coordinate.lng)
-                // Rendered once to an image: cheap for the map and no hosting-view lifetime issues.
-                marker.icon = Self.image(PinBadge(pin: pin).padding(Self.pinPadding))
-                marker.groundAnchor = CGPoint(x: 0.5, y: (Self.pinPadding + 40) / (Self.pinPadding * 2 + 40))
-                marker.tracksViewChanges = false
-                marker.userData = pin.id
-                marker.title = nil
-                marker.zIndex = pin.isSelected ? 4 : 2
-                marker.accessibilityLabel = "\(pin.name), pin \(pin.indexText)"
-                marker.map = map
-                markers[pin.id] = marker
-            }
-        }
-
-        /// The others in a group trip. Kept in their own dictionary so a member leaving removes
-        /// only their pin, and so a member id can never collide with a venue id.
-        private func updateMembers(_ scene: MapScene, on map: GMSMapView) {
-            let wanted = Set(scene.members.map(\.id))
-            for (id, marker) in memberMarkers where !wanted.contains(id) {
-                marker.map = nil
-                memberMarkers[id] = nil
-            }
-            for member in scene.members {
-                let marker = memberMarkers[member.id] ?? GMSMarker()
-                marker.position = CLLocationCoordinate2D(latitude: member.coordinate.lat, longitude: member.coordinate.lng)
-                marker.icon = Self.image(TripMemberPin(name: member.name, isHost: member.isHost).padding(Self.pinPadding))
-                marker.groundAnchor = CGPoint(x: 0.5, y: 1)
-                marker.tracksViewChanges = false
-                // Below the venue pins and the user: useful, not the point of the screen.
-                marker.zIndex = 1
-                marker.isTappable = false
-                marker.accessibilityLabel = member.isHost ? "\(member.name), host" : member.name
-                marker.map = map
-                memberMarkers[member.id] = marker
-            }
-        }
-
-        /// The accent route: a dashed line from the user to the selected venue, or — while a day
-        /// plan is shown — the planned loop as a solid line (decoded road geometry when the API
-        /// sent it). The marching-dash animation is placeholder-only; GMSPolyline cannot animate.
-        private func updateRoute(_ scene: MapScene, on map: GMSMapView) {
-            route?.map = nil
-            route = nil
-            let coordinates = scene.routeCoordinates
-            guard coordinates.count >= 2 else { return }
-
+        /// Solid along the roads of a day; dashed while it is only the straight line from place to place.
+        private func drawWay(on map: GMSMapView) {
+            way?.map = nil
+            way = nil
+            guard let scene = applied, let points = scene.path, points.count >= 2 else { return }
             let path = GMSMutablePath()
-            for coordinate in coordinates {
-                path.add(CLLocationCoordinate2D(latitude: coordinate.lat, longitude: coordinate.lng))
-            }
+            for point in points { path.add(CLLocationCoordinate2D(point)) }
             let line = GMSPolyline(path: path)
-            line.geodesic = false
             line.zIndex = 1
-            if scene.planRoute.isEmpty {
+            if scene.sketch {
                 line.strokeWidth = 2
-                let dash = max(8, GMSGeometryLength(path) / 40)
+                let dash = max(8, GMSGeometryLength(path) / 60)
                 let styles = [GMSStrokeStyle.solidColor(UIColor(Theme.accent)), GMSStrokeStyle.solidColor(.clear)]
                 line.spans = GMSStyleSpans(path, styles, [NSNumber(value: dash), NSNumber(value: dash)], .rhumb)
             } else {
@@ -250,15 +175,92 @@ struct GoogleMapView: UIViewRepresentable {
                 line.strokeColor = UIColor(Theme.accent)
             }
             line.map = map
-            route = line
+            way = line
         }
 
-        /// Room around the 30×40 badge so its glow is not clipped by the rendered image.
-        private static let pinPadding: CGFloat = 12
+        /// Again whenever the map has come to rest: which numbers and names fit depends on the zoom.
+        private func drawPins(on map: GMSMapView) {
+            guard let scene = applied, map.bounds.width > 1 else { return }
+            let placed = scene.placed(free: view.free, in: map.bounds.size, names: view.names) { map.projection.point(for: CLLocationCoordinate2D($0)) }
+            forget(&markers, but: Set(scene.pins.map(\.id)))
+            drawn = drawn.filter { markers[$0.key] != nil }
+            for pin in scene.pins {
+                let now = Drawn(pin: pin, placed: placed[pin.id] ?? PlacedPin(dot: false))
+                guard drawn[pin.id] != now else { continue }
+                drawn[pin.id] = now
+                let marker = markers[pin.id] ?? GMSMarker()
+                markers[pin.id] = marker
+                let icon = Self.image(PinView(pin: pin, placed: now.placed))
+                marker.icon = icon
+                marker.groundAnchor = Self.anchor(of: icon, up: now.placed.dot ? 7 : 0, left: now.placed.nameShift ?? 0)
+                marker.zIndex = Int32(20 - 2 * pin.rank.rawValue)
+                marker.accessibilityLabel = "\(pin.name), \(pin.status)"
+                place(marker, pin.id, at: pin.at, on: map)
+            }
+        }
 
-        private static func image<V: View>(_ view: V) -> UIImage? {
-            let renderer = ImageRenderer(content: view.environment(\.colorScheme, .dark))
-            renderer.scale = UIScreen.main.scale
+        private func drawPeople(on map: GMSMapView) {
+            guard let scene = applied else { return }
+            forget(&people, but: Set(scene.people.map(\.id)))
+            for person in scene.people {
+                let marker = people[person.id] ?? GMSMarker()
+                if people[person.id] == nil || marker.accessibilityLabel != person.name {
+                    marker.icon = Self.image(PersonView(name: person.name))
+                    marker.groundAnchor = Self.anchor(of: marker.icon, up: 5)
+                    marker.accessibilityLabel = person.name
+                }
+                // Between the pin that is open and the others; in front of all when asked for.
+                marker.zIndex = scene.shows(person) ? 21 : 19
+                people[person.id] = marker
+                place(marker, person.id, at: person.at, on: map)
+            }
+        }
+
+        private func drawMarks(on map: GMSMapView) {
+            guard let scene = applied else { return }
+            forget(&marks, but: Set(scene.marks.map(\.label)))
+            for mark in scene.marks {
+                let marker = marks[mark.label] ?? GMSMarker()
+                if marks[mark.label] == nil {
+                    // The label hangs below the dot, and the picture is only as large as the dot.
+                    marker.icon = Self.image(MarkView(label: mark.label).padding(.horizontal, 24).padding(.vertical, 34))
+                    marker.groundAnchor = CGPoint(x: 0.5, y: 0.5)
+                    marker.isTappable = false
+                    marker.zIndex = 3
+                    marker.accessibilityLabel = mark.label
+                }
+                marks[mark.label] = marker
+                place(marker, mark.label, at: mark.at, on: map)
+            }
+        }
+
+        private func place(_ marker: GMSMarker, _ id: String, at: Coordinate, on map: GMSMapView) {
+            marker.position = CLLocationCoordinate2D(at)
+            marker.tracksViewChanges = false
+            marker.userData = id
+            if marker.map == nil { marker.map = map }
+        }
+
+        private func forget(_ markers: inout [String: GMSMarker], but wanted: Set<String>) {
+            for (id, marker) in markers where !wanted.contains(id) {
+                marker.map = nil
+                markers[id] = nil
+            }
+        }
+
+        /// Around a pin, so that its glow is not cut off.
+        private static let room: CGFloat = 12
+
+        /// The point of the picture that stands on the place: its lower edge less `up`, its middle
+        /// less `left`.
+        private static func anchor(of image: UIImage?, up: CGFloat, left: CGFloat = 0) -> CGPoint {
+            guard let size = image?.size, size.width > 0, size.height > 0 else { return CGPoint(x: 0.5, y: 1) }
+            return CGPoint(x: (size.width / 2 - left) / size.width, y: (size.height - room - up) / size.height)
+        }
+
+        private static func image(_ view: some View) -> UIImage? {
+            let renderer = ImageRenderer(content: view.padding(room).environment(\.colorScheme, .dark))
+            renderer.scale = UITraitCollection.current.displayScale
             return renderer.uiImage
         }
 
@@ -267,25 +269,29 @@ struct GoogleMapView: UIViewRepresentable {
         // main-actor isolated under Swift 6.
 
         func mapView(_ mapView: GMSMapView, willMove gesture: Bool) {
-            guard gesture else { return }
-            // A finger moved the map: never fight it, just offer the re-centre button.
-            camera.userDidMoveMap()
+            // A finger moved the map: from here on it stays where it is put.
+            if gesture { view.camera.userDidMoveMap() }
         }
 
         func mapView(_ mapView: GMSMapView, didChange position: GMSCameraPosition) {
-            reportViewport(on: mapView)
+            report(mapView)
         }
 
         func mapView(_ mapView: GMSMapView, idleAt position: GMSCameraPosition) {
-            reportViewport(on: mapView)
+            drawPins(on: mapView)
+            report(mapView)
         }
 
         func mapView(_ mapView: GMSMapView, didTap marker: GMSMarker) -> Bool {
             guard let id = marker.userData as? String else { return false }
-            onSelect(id)
-            return true // handled: no info window, no automatic camera jump
+            view.onPress(id)
+            return true // no bubble, and no jump of the map
         }
     }
+}
+
+private extension CLLocationCoordinate2D {
+    init(_ at: Coordinate) { self.init(latitude: at.lat, longitude: at.lng) }
 }
 
 /// Dark style close to the canvas: #12141f land, slightly lighter roads, muted labels,
@@ -295,7 +301,7 @@ enum NocturneMapStyle {
     [
       {"elementType":"geometry","stylers":[{"color":"#12141f"}]},
       {"elementType":"labels.icon","stylers":[{"visibility":"off"}]},
-      {"elementType":"labels.text.fill","stylers":[{"color":"#75798c"}]},
+      {"elementType":"labels.text.fill","stylers":[{"color":"#9397ab"}]},
       {"elementType":"labels.text.stroke","stylers":[{"color":"#0f1019"}]},
       {"featureType":"administrative","elementType":"geometry","stylers":[{"color":"#292b31"}]},
       {"featureType":"administrative.locality","elementType":"labels.text.fill","stylers":[{"color":"#b2b6ca"}]},

@@ -1,707 +1,1055 @@
 import Foundation
 import Observation
 
-/// Continuous device fixes, for sharing your position inside a group trip.
-///
-/// Separate from `LocationProviding`, which is one-shot: this one keeps reporting, and the
-/// caller stops it. CoreLocation in the app, a fake in tests.
-public protocol LocationWatching: Sendable {
-    /// Starts reporting. Returns a handle; releasing or cancelling it stops the updates.
-    func watch(onFix: @escaping @Sendable (Coordinate, Int?) -> Void, onError: @escaping @Sendable (Error) -> Void) -> LocationWatch
+// Group trips: signing in, hosting, joining by link, and putting yourself on the map. The website's
+// `lib/groupTrip.ts` and `android/core`'s TripModel are the same machine, with the same test cases.
+//
+// Two behaviours here are promises rather than implementation details, and the privacy policy says
+// both out loud:
+//
+//  - Sharing only runs while Odyssey is on screen. `stopWatching` is called the moment it is not, so
+//    a phone in a pocket is not quietly reporting its position. Back on screen it goes on
+//    (`resumeSharing`), but only when the person turned it on since the app was started: starting
+//    Odyssey never starts it.
+//  - Switching sharing off erases the position on the server rather than just stopping the sends.
+
+/// What a trip needs to know from the planner, and tells it. `PlannerModel` in the app.
+@MainActor
+public protocol TripSurroundings: AnyObject {
+    /// Where this phone is, for the way to the group. Nil until there is a fix.
+    var here: Coordinate? { get }
+    /// On foot or by car: what a member starts with.
+    var mode: TravelMode { get }
+    var timeFormat: TimeFormat { get }
+    /// The one message strip of the app.
+    func tell(_ message: Message)
+    /// Signing out hands the phone to whoever is next: the day in it goes too.
+    func forgetDay()
 }
 
-public protocol LocationWatch: Sendable {
-    func stop()
+extension PlannerModel: TripSurroundings {}
+
+/// The switch "Show me on the map". Off, waiting for the first position, on, on without a signal,
+/// not allowed in Settings, and "I couldn't take you off".
+public enum SwitchState: Sendable { case off, waiting, on, paused, blocked, stuck }
+
+/// "Next stop for everyone": where, when, and how far that is for this person.
+public struct TripCard: Equatable, Sendable {
+    public var stop: TripStop
+    public var index: Int
+    public var isNext: Bool
+    /// "The group is there 2:21 – 3:06 PM."
+    public var time: String?
+    /// "12 min walk for you."
+    public var way: String?
+    public var directions: URL?
+
+    public var number: Int { index + 1 }
 }
 
-/// One trip pass per trip, so relaunching does not make you a second pin on the map.
-public protocol TripPassStoring: Sendable {
-    func pass(for code: String) -> String?
-    func setPass(_ pass: String?, for code: String)
-}
-
-/// A trip somebody left, kept so that leaving is not a dead end.
-public struct LeftTrip: Codable, Sendable, Equatable {
-    public let code: String
-    public let name: String
-
-    public init(code: String, name: String) {
-        self.code = code
-        self.name = name
-    }
-}
-
-/// Remembers the last trip this device left, so "you can rejoin later" is a button rather than
-/// a hope that somebody still has the link.
-/// A day plan someone wants to start a group trip from, kept while they sign in.
-public struct PendingTripPlan: Equatable, Sendable {
-    public let title: String
-    public let stops: [SharedPlanStop]
-}
-
-public protocol LeftTripStoring: Sendable {
-    func left() -> LeftTrip?
-    func remember(_ trip: LeftTrip?)
-}
-
-public final class UserDefaultsLeftTrip: LeftTripStoring, @unchecked Sendable {
-    private let defaults: UserDefaults
-    private let key = "odyssey.left-trip"
-
-    public init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-    }
-
-    public func left() -> LeftTrip? {
-        guard let data = defaults.data(forKey: key) else { return nil }
-        return try? JSONDecoder().decode(LeftTrip.self, from: data)
-    }
-
-    public func remember(_ trip: LeftTrip?) {
-        guard let trip, let data = try? JSONEncoder().encode(trip) else {
-            defaults.removeObject(forKey: key)
-            return
-        }
-        defaults.set(data, forKey: key)
-    }
-}
-
-public final class UserDefaultsTripPasses: TripPassStoring, @unchecked Sendable {
-    private let defaults: UserDefaults
-    private let prefix = "odyssey.trip."
-
-    public init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-    }
-
-    public func pass(for code: String) -> String? {
-        defaults.string(forKey: prefix + code)
-    }
-
-    public func setPass(_ pass: String?, for code: String) {
-        if let pass {
-            defaults.set(pass, forKey: prefix + code)
-        } else {
-            defaults.removeObject(forKey: prefix + code)
-        }
-    }
-}
-
-/// How often the app sends its own position, and how often it asks where everyone else is.
-public enum TripTiming {
-    public static let ping: Duration = .seconds(5)
-    public static let refresh: Duration = .seconds(5)
-    /// Permission can be granted and still produce no position — a phone indoors, or a
-    /// simulator with no location set. Without a deadline the switch would sit there claiming
-    /// to share while nothing was being sent.
-    public static let firstFix: Duration = .seconds(20)
-}
-
-/// Group trips on the phone: signing in, hosting, joining by link, and putting yourself on the
-/// map for the others.
-///
-/// Two behaviours here are promises the privacy policy makes out loud, not implementation
-/// details: sharing runs only while Odyssey is on screen, and switching it off erases the
-/// position on the server rather than merely ceasing to send.
 @MainActor
 @Observable
 public final class TripModel {
-    public private(set) var account: Account?
-    public private(set) var trip: Trip? {
-        didSet {
-            // A way to the group belongs to one shared plan: when that plan is taken off, or
-            // another takes its place, nobody may be sent along the old one.
-            if trip?.sharedPlan?.setAt != oldValue?.sharedPlan?.setAt { forgetRoute() }
-        }
+    /// How often we send our own position, and how often we ask where everyone else is.
+    public nonisolated static let pingInterval: Duration = .seconds(5)
+    public nonisolated static let refreshInterval: Duration = .seconds(5)
+    /// How long to wait for a first fix before giving up, once it is allowed. Being allowed is not
+    /// the same as having a position: indoors a phone can go without one for ever, and the switch
+    /// would sit there claiming to share.
+    public nonisolated static let firstFixDeadline: Duration = .seconds(20)
+    /// The server shows a position for this long after it was sent.
+    public nonisolated static let lostAfter: TimeInterval = 5 * 60
+    /// The way to the group is measured again once the person is this far from where it was measured.
+    nonisolated static let newRouteMeters = 100.0
+    nonisolated static let messageSeconds = 6
+
+    // Says what happened and what to do about it. It is no fault in Odyssey.
+    nonisolated static let noPositionInTime = "I couldn't find where you are, so nobody sees you. Check that location is switched on for this phone, then try again."
+
+    /// What went wrong, and what it was about: only the same thing working again makes it old news.
+    struct Trouble {
+        /// Something the person asked for; or a position or a route, which are also sent and asked
+        /// for by themselves.
+        enum About { case action, position, route }
+        var message: String
+        var about: About
+        /// Does again what failed. Nil when the same thing would only fail the same way.
+        var again: (@MainActor () async -> Void)?
     }
+
+    // MARK: State
+
+    public private(set) var account: Account?
+    public private(set) var trip: Trip? { didSet { if trip != oldValue { onChange?() } } }
     public private(set) var myTrips: [Trip] = []
+    /// This phone is sending where you are, or about to.
     public private(set) var sharing = false
-    /// Asked to share, but nothing has reached the server yet.
+    /// True between asking to share and a position actually reaching the server.
     public private(set) var awaitingFix = false
+    /// The person turned sharing on since the app was started, and has not turned it off.
+    public private(set) var wanted = false
+    /// Odyssey may not use the location: only Settings can change that.
+    public private(set) var blocked = false
+    /// Turned off, but the server has not taken the position away yet. Tried again until it has.
+    public private(set) var stuck = false
+    /// A position is being taken off the map right now.
+    public private(set) var switching = false
     public private(set) var busy = false
-    public private(set) var error: String?
-    /// What became of a trip that is no longer here, for the people who were in it.
-    ///
-    /// Kept apart from `error` because nothing failed: the request worked and the answer was
-    /// that the trip is over. It also has to outlive `close()`, since it is read after the map
-    /// has emptied rather than before.
-    public private(set) var notice: String?
-    /// This member's own way to where the group is going. Nil for the host, who has their own
-    /// plan on screen, and nil before anyone has shared one.
+    private(set) var trouble: Trouble?
+    /// A live invite was opened, and no name has been given yet.
+    public private(set) var joining: String?
+    /// The link that was opened leads nowhere (any more).
+    public private(set) var dead = false
+    /// A link is being looked into: who this is, and whether they are in the trip already.
+    public private(set) var opening = false
+    /// The trip's own screen is up. Leaving it leaves the trip running.
+    public private(set) var viewing = false { didSet { if viewing != oldValue { onChange?() } } }
+    /// Which sign-in providers this deployment can use; learned from the API at session time.
+    public private(set) var providers: [String] = []
+    /// This member's own way to the stop in the card.
     public private(set) var route: MemberRoute?
     public private(set) var routing = false
-    /// What the last `routeToStop` that failed asked for (nil: wherever the group is) and said.
-    private var failedRoute: (stopIndex: Int?, message: String)?
-    /// The last trip left on this device, offered back as "Rejoin". Leaving is a decision about
-    /// today, not a door that locks behind you.
+    /// The stop somebody tapped. Nil = the one that is next, whichever that is by now.
+    public private(set) var picked: Int?
+    /// How this person gets there, once they have said so.
+    private var ownMode: TravelMode?
     public private(set) var left: LeftTrip?
-    /// Set when a share link was opened and we do not yet know what to call the person.
-    public private(set) var joiningCode: String?
-    /// A plan waiting on the sign-in that "Start a group trip from this" asked for. The trip
-    /// starts the moment sign-in succeeds, so nobody has to go back and find the button again.
-    public private(set) var pendingPlan: PendingTripPlan?
-    /// Which sign-in buttons are worth showing at all.
-    public private(set) var providers: [String] = []
-    /// The panel is collapsed, but the trip is still open and still refreshing. These used to be
-    /// the same thing: "Hide" called close(), which cleared the trip — so everyone else's pins
-    /// vanished off the map, which is the opposite of what the button says it does.
-    public private(set) var panelHidden = false
-    /// Sharing stopped because the device refused location. Kept apart from `error` so the
-    /// screen can offer the one thing that fixes it, which is Settings, not "Try again".
-    public private(set) var sharingBlocked = false
-    /// The sign-in buttons could not be fetched: offline, or the API is down. Not the same as a
-    /// deployment with no sign-in at all, and the screen must not say that it is.
-    public private(set) var providersUnavailable = false
+    /// When a position of this phone last reached the server, and when the server last told us
+    /// anything.
+    private var reachedAt: Date?
+    private var heardAt = Date.distantPast
+    private var clock: Date
+    private var latest: DeviceFix?
+    /// What the route on screen was measured for.
+    private var routedTo: Int?
+    @ObservationIgnored private var routedFrom: Coordinate?
 
-    @ObservationIgnored private let api: APIClient
-    @ObservationIgnored private let watcher: LocationWatching
-    @ObservationIgnored private let passes: TripPassStoring
-    @ObservationIgnored private let leftTrips: LeftTripStoring
+    // MARK: Bookkeeping
+
+    @ObservationIgnored private let api: any TripAPI
+    @ObservationIgnored private let location: any DeviceLocation
+    @ObservationIgnored private let passes: any TripPassStoring
+    @ObservationIgnored private let leftTrips: any LeftTripStoring
+    @ObservationIgnored private let timers: any Timers
+    @ObservationIgnored private let surroundings: any TripSurroundings
+    @ObservationIgnored private let deviceTimeZone: TimeZone
 
     @ObservationIgnored private var pass: String?
     @ObservationIgnored private var watch: LocationWatch?
-    @ObservationIgnored private var refreshTask: Task<Void, Never>?
-    @ObservationIgnored private var pingTask: Task<Void, Never>?
-    @ObservationIgnored private var deadlineTask: Task<Void, Never>?
-    @ObservationIgnored private var latest: (Coordinate, Int?)?
-
-    /// How long between asking where everyone is. Injectable only so a test can prove what the
-    /// loop does: whether an ended trip reaches the panel depends on the loop, not just on
-    /// `refresh()`, and five real seconds per assertion is not a test anybody runs.
-    @ObservationIgnored private let refreshInterval: Duration
+    @ObservationIgnored private var refreshTimer: Waiting?
+    @ObservationIgnored private var pingTimer: Waiting?
+    @ObservationIgnored private var fixDeadline: Waiting?
+    /// Odyssey is not on screen: whatever answer still comes in, nothing starts now.
+    @ObservationIgnored private var away = false
+    /// The position on its way to the server. One at a time.
+    @ObservationIgnored private var sending: Task<Void, Never>?
+    /// Counts what this phone changed in the trip: a picture asked for before that is out of date.
+    @ObservationIgnored private var changes = 0
+    /// Counts the people at this phone: an answer meant for the one before is dropped.
+    @ObservationIgnored private var person = 0
+    /// Only the last route asked for counts.
+    @ObservationIgnored private var routeSeq = 0
+    @ObservationIgnored private var providersAsked: Task<Void, Never>?
+    @ObservationIgnored private var accountAsked: Task<Void, Error>?
+    /// The trip or its screen came or went: what the planner wants to know.
+    @ObservationIgnored var onChange: (@MainActor () -> Void)?
 
     public init(
-        api: APIClient,
-        watcher: LocationWatching,
-        passes: TripPassStoring = UserDefaultsTripPasses(),
-        leftTrips: LeftTripStoring = UserDefaultsLeftTrip(),
-        refreshInterval: Duration = TripTiming.refresh,
+        api: any TripAPI, location: any DeviceLocation, surroundings: any TripSurroundings,
+        passes: any TripPassStoring = UserDefaultsTripPasses(), leftTrips: any LeftTripStoring = UserDefaultsLeftTrip(),
+        timers: any Timers = SystemTimers(), deviceTimeZone: TimeZone = .autoupdatingCurrent
     ) {
         self.api = api
-        self.watcher = watcher
+        self.location = location
+        self.surroundings = surroundings
         self.passes = passes
         self.leftTrips = leftTrips
-        self.refreshInterval = refreshInterval
-        left = leftTrips.left()
+        self.timers = timers
+        self.deviceTimeZone = deviceTimeZone
+        clock = timers.now
     }
 
+    // MARK: What the screens show
+
+    public var error: String? { trouble?.message }
+    /// `retry()` can help with what `error` says.
+    public var canRetry: Bool { trouble?.again != nil }
+
     public var isSignedIn: Bool { account != nil }
-    /// Everyone with something worth drawing. The map shows nothing for the rest.
-    public var pins: [TripMember] { trip?.pins ?? [] }
     public var members: [TripMember] { trip?.members ?? [] }
+    /// Everyone with something worth drawing: the map shows nothing for the rest.
+    public var pins: [TripMember] { trip?.pins ?? [] }
+    public var you: TripMember? { members.first(where: \.isYou) }
+    /// What the name field of an invite starts with.
+    public var inviteName: String { account?.displayName ?? "" }
+    /// Every trip there is something to open of: the ones this account started, and the open one.
+    public var trips: [Trip] {
+        guard let trip, !myTrips.contains(where: { $0.code == trip.code }) else { return myTrips }
+        return [trip] + myTrips
+    }
+
+    /// What the switch shows is what the server says, not what this phone would like: "You're on
+    /// the map" only while its last answer has the position in it, and is not so old that it no
+    /// longer has.
+    public var switchState: SwitchState {
+        if stuck { return .stuck }
+        if you?.position != nil, clock.timeIntervalSince(heardAt) < Self.lostAfter { return .on }
+        if wanted { return reachedAt == nil ? .waiting : .paused }
+        return blocked ? .blocked : .off
+    }
+
+    // The plan, by the clock at its place.
+
+    public var plan: TripPlan? { trip?.sharedPlan?.plan }
+
+    private func localTime(_ moment: Date, of plan: TripPlan) -> WallClock {
+        WallClock(date: moment, in: plan.timeZone.flatMap(TimeZone.init(identifier:)) ?? deviceTimeZone)
+    }
+
+    /// The stop the group is at, or due at next. Nil = no plan, or all of it is over.
+    public var nextIndex: Int? {
+        plan.flatMap { DayPlanning.nextStopIndex($0.stops, date: $0.date, at: localTime(clock, of: $0)) }
+    }
+    public var cardIndex: Int? {
+        if let picked, let plan, plan.stops.indices.contains(picked) { return picked }
+        return nextIndex
+    }
+    public var dayDone: Bool { plan != nil && cardIndex == nil }
+    public var mode: TravelMode { ownMode ?? surroundings.mode }
+
+    public var stopRows: [SharedStopRow] {
+        let next = nextIndex, card = cardIndex
+        return (plan?.stops ?? []).enumerated().map { index, stop in
+            SharedStopRow(
+                stop: stop, index: index, time: stop.arrive.map { Format.clock($0, surroundings.timeFormat) },
+                state: next.map { index < $0 ? .done : index == $0 ? .next : .later } ?? .done,
+                shown: index == card
+            )
+        }
+    }
+
+    public var card: TripCard? {
+        guard let index = cardIndex, let stop = plan?.stops[index] else { return nil }
+        let way = route?.stop.index == index && routedTo == index ? route : nil
+        var time: String?
+        if let arrive = stop.arrive, let depart = stop.depart {
+            time = "The group is there \(Format.clockRange(arrive, depart, surroundings.timeFormat))."
+        }
+        return TripCard(
+            stop: stop, index: index, isNext: index == nextIndex, time: time,
+            way: way.map { "\(Format.travel(minutes: $0.minutes, mode: mode)) for you." },
+            directions: Format.directionsURL(to: MapPlace(stop.coordinate), mode: mode)
+        )
+    }
+
+    /// The host, and whoever put it there. Anybody else would be taking something from the group.
+    public var canTakeOff: Bool {
+        guard let trip, let shared = trip.sharedPlan else { return false }
+        return trip.youAreHost || shared.setBy == you?.displayName
+    }
+
+    /// The line to draw: this member's own way there. The trip's plan is a loop from whoever made
+    /// it, and its roads would be a path they are not on. When the router returned no geometry, a
+    /// straight line from them to the stop is the honest fallback.
+    public var routePath: [Coordinate]? {
+        guard let route, let here = hereNow, route.stop.index == cardIndex else { return nil }
+        if let line = route.encodedPolyline, case let road = Polyline.decode(line), road.count >= 2 { return road }
+        return [here, route.stop.coordinate]
+    }
+
+    private var hereNow: Coordinate? { latest?.coordinate ?? surroundings.here }
+
+    // MARK: Messages
+
+    /// What failed by itself, in the background, does not talk over a message about something else.
+    private func fail(_ error: Error, _ about: Trouble.About, _ again: (@MainActor () async -> Void)? = nil) {
+        if about != .action, let trouble, trouble.about != about { return }
+        let canHelp = (error as? APIError)?.canRetry ?? false
+        trouble = Trouble(message: APIError.describe(error), about: about, again: canHelp ? again : nil)
+    }
+
+    /// It works again, so the message about it can go. Any other message stays.
+    private func works(_ about: Trouble.About) {
+        if trouble?.about == about { trouble = nil }
+    }
+
+    /// "Try again" on the message.
+    public func retry() async {
+        let again = trouble?.again
+        trouble = nil
+        await again?()
+    }
+
+    public func dismissError() {
+        trouble = nil
+    }
+
+    /// News, on the app's one message strip.
+    private func tell(_ text: String) {
+        surroundings.tell(Message(text: text, seconds: Self.messageSeconds))
+    }
+
+    private static func isEnded(_ error: Error) -> Bool { (error as? APIError)?.code == "trip_ended" }
+    /// The pass opens nothing any more: the trip is gone, or this person is no longer in it.
+    private static func isOut(_ error: Error) -> Bool {
+        ["trip_not_found", "not_a_member"].contains((error as? APIError)?.code)
+    }
+
+    /// Everything the person asks for goes through here. `again` is the whole of it, with what they
+    /// gave the first time; `code` is the trip it is about. Nil means it did not happen, and that
+    /// whatever there was to say about it has been said.
+    private func attempt<T: Sendable>(
+        about code: String? = nil, again: @escaping @MainActor () async -> Void, _ run: @MainActor () async throws -> T
+    ) async -> T? {
+        let asker = person
+        busy = true
+        trouble = nil
+        defer { busy = false }
+        do {
+            let result = try await run()
+            return asker == person ? result : nil
+        } catch {
+            guard asker == person else { return nil }
+            // An ended trip is news, not a failed request, wherever it surfaces: reopening it from
+            // the menu, sending a position, or the five-second refresh.
+            if Self.isEnded(error) {
+                noteEnded(code ?? trip?.code)
+                return nil
+            }
+            // The client has let go of a sign-in the server no longer takes, so the screen does too.
+            if (error as? APIError)?.code == "sign_in_required", await !api.isSignedIn, asker == person { account = nil }
+            guard asker == person else { return nil }
+            fail(error, .action, again)
+            return nil
+        }
+    }
+
+    /// Every answer that carries the trip comes through here, whatever was asked, so a plan that was
+    /// changed or taken off is noticed no matter which request heard of it first. `asOf` is what
+    /// `changes` was when it was asked. `mine` = it is what this person just did, so it is no news.
+    private func show(_ next: Trip, _ held: String, asOf: Int, mine: Bool = false) {
+        // Closed or signed out meanwhile, or asked before something we have changed since.
+        guard pass == held, asOf == changes else { return }
+        let before = trip
+        trip = next
+        heard()
+
+        // Sharing is on and the others have lost you all the same: say that it is looking again.
+        if sharing, you?.position == nil { awaitingFix = true }
+        // It has gone by itself, or on another device: there is nothing left to take off.
+        if you?.position == nil { stuck = false }
+
+        if let before, !mine {
+            for member in next.members where !member.isYou && !before.members.contains(where: { $0.id == member.id }) {
+                tell("\(member.displayName) joined the trip.")
+            }
+        }
+
+        // The plan changed under us: the old route goes to the wrong place, or to no place at all.
+        if next.sharedPlan?.setAt != before?.sharedPlan?.setAt {
+            picked = nil
+            dropRoute()
+            if !mine, before != nil {
+                tell(next.sharedPlan.map { "\($0.setBy) changed the day." } ?? "The day was taken off the trip.")
+            }
+        }
+        keepRoute()
+    }
+
+    private func heard() {
+        clock = timers.now
+        heardAt = clock
+    }
 
     // MARK: Account
 
-    public func restore() async {
-        // The provider list comes with an anonymous session. A launch that starts signed in never
-        // asks for one by itself, so it is asked for here: otherwise signing out would find the
-        // list empty and the screen would say that signing in is not set up.
-        await reloadProviders()
-
-        guard await api.isSignedIn else { return }
-        do {
-            account = try await api.me()
+    public func signIn(provider: String, idToken: String, name: String? = nil) async {
+        let asker = person
+        _ = await attempt(again: { [weak self] in await self?.signIn(provider: provider, idToken: idToken, name: name) }) {
+            let account = try await api.signIn(provider: provider, idToken: idToken, name: name)
+            guard asker == person else { return }
+            self.account = account
             await loadMyTrips()
-        } catch {
-            // A stored token the server no longer honours simply means signed out.
-            account = nil
         }
     }
 
-    public func signIn(provider: String, idToken: String, name: String?) async {
-        await guarded {
-            self.account = try await self.api.signIn(provider: provider, idToken: idToken, name: name)
-            await self.loadMyTrips()
+    /// Picks up a sign-in kept from before, quietly: a failure just means signed out. Several
+    /// screens call this as they appear; what is known is not asked for again.
+    public func restore() async {
+        if left == nil { left = leftTrips.left() }
+        async let providers: Void = loadProviders()
+        async let account: Void = loadAccount()
+        _ = await (providers, account)
+    }
+
+    /// The provider list comes with an anonymous session. A launch that starts signed in never asks
+    /// for one by itself, so it is asked for here: otherwise signing out would find the list empty
+    /// and the screen would say that signing in is not set up.
+    private func loadProviders() async {
+        let asked = providersAsked ?? Task {
+            if let known = try? await api.loadSignInProviders() {
+                providers = known
+            } else {
+                // The API cannot be reached: no buttons for now, which is the honest answer.
+                providersAsked = nil
+            }
         }
-        if isSignedIn, let pending = pendingPlan {
-            pendingPlan = nil
-            await createAround(title: pending.title, stops: pending.stops)
-        }
+        providersAsked = asked
+        await asked.value
     }
 
-    /// "Start a group trip from this": now when signed in, otherwise straight after signing in.
-    public func startTrip(title: String, stops: [SharedPlanStop]) async {
-        if isSignedIn {
-            pendingPlan = nil
-            await createAround(title: title, stops: stops)
-        } else {
-            pendingPlan = PendingTripPlan(title: title, stops: stops)
-        }
-    }
-
-    /// The trip screen closed without signing in: the person changed their mind, and a trip
-    /// they did not ask for again must not appear the next time they sign in.
-    public func forgetPendingPlan() {
-        pendingPlan = nil
-    }
-
-    /// A sign-in that never got as far as the API — a cancelled sheet is handled by the caller,
-    /// but a misconfigured client or a sheet that failed to open has to say something.
-    public func reportSignInProblem(_ message: String = "Could not sign in with Google. Try again.") {
-        error = message
-    }
-
-    public func signOut() async {
-        await api.signOut()
-        account = nil
-        pendingPlan = nil
-        myTrips = []
-        // The buttons are about to be shown again: take what the client knows by now.
-        await reloadProviders()
-    }
-
-    /// Asks again which sign-in buttons to show. "Try again" after a launch with no connection.
-    public func reloadProviders() async {
+    private func loadAccount() async {
+        guard account == nil else { return }
         do {
-            providers = try await api.loadSignInProviders()
-            providersUnavailable = false
+            try await knowAccount()
+            if account != nil { await loadMyTrips() }
         } catch {
-            providersUnavailable = true
+            // Not reachable. Still signed in as far as anyone knows; the next question asks again.
+        }
+    }
+
+    /// Who is signed in, asked once however many need to know. Throws only when it could not be
+    /// asked: a sign-in that has run out is an answer, and the answer is nobody.
+    private func knowAccount() async throws {
+        guard account == nil, await api.isSignedIn, account == nil else { return }
+        let asker = person
+        let asked = accountAsked ?? Task {
+            defer { accountAsked = nil }
+            do {
+                let me = try await api.me()
+                if asker == person { account = me }
+            } catch let error as APIError where !error.canRetry {
+                return
+            }
+        }
+        accountAsked = asked
+        try await asked.value
+    }
+
+    /// Signing out hands this phone to whoever is next, so nothing that opens a trip stays on it:
+    /// not the open trip, and not a pass that would let them see everyone in it, or end it. Nor does
+    /// the day that was being put together.
+    public func signOut() async {
+        let code = trip?.code, held = pass
+        let seen = sharing || sending != nil || you?.position != nil
+        let last = sending
+        forgetPerson()
+        surroundings.forgetDay()
+        let asker = person
+        await api.signOut()
+        // The buttons are about to be shown again: take what the client knows by now.
+        let known = await api.signInProviders
+        if asker == person { providers = known }
+        // Off the map while the pass is still in hand. If it does not get through, the position goes
+        // by itself in a few minutes, as it does for an app that was closed.
+        if let code, let held, seen {
+            await last?.value
+            _ = try? await api.stopSharing(code: code, pass: held)
         }
     }
 
     public func deleteAccount() async {
-        await guarded {
-            try await self.api.deleteAccount()
-            self.stopWatching()
-            self.account = nil
-            self.myTrips = []
-            self.trip = nil
-            self.pass = nil
-            // Said once, plainly, because the only other sign is that the buttons came back.
-            self.notice = "Your account is deleted, with the trips you started and everyone's positions in them."
+        let deleted: Bool? = await attempt(again: { [weak self] in await self?.deleteAccount() }) {
+            try await api.deleteAccount()
+            return true
         }
+        guard deleted == true else { return }
+        forgetPerson()
+        surroundings.forgetDay()
+        await api.signOut()
+    }
+
+    /// Whoever was here is gone.
+    private func forgetPerson() {
+        person += 1
+        account = nil
+        myTrips = []
+        close()
+        passes.clear()
+        remember(nil)
+        trouble = nil
+        joining = nil
+        dead = false
+        viewing = false
+        ownMode = nil
     }
 
     private func loadMyTrips() async {
-        myTrips = (try? await api.myTrips()) ?? []
+        let asker = person
+        // Signed out, or not reachable: nothing to list.
+        let mine = (try? await api.myTrips()) ?? []
+        if asker == person { myTrips = mine }
     }
 
     // MARK: Hosting and joining
 
     public func create(name: String) async {
-        await guarded {
-            let created = try await self.api.createTrip(name: name)
-            self.adopt(created.trip, pass: created.tripToken)
-            await self.loadMyTrips()
-        }
-    }
-
-    /// Starts a trip around a day plan: the thing most people actually want after planning one.
-    ///
-    /// Creating and attaching in one step rather than making someone start a trip, find it, and
-    /// then go back for the plan. The trip takes the plan's name, because "Museums · Mon 5 Oct"
-    /// is what the group is being invited to.
-    public func createAround(title: String, stops: [SharedPlanStop]) async {
-        await guarded {
-            let created = try await self.api.createTrip(name: title)
-            self.adopt(created.trip, pass: created.tripToken)
-            self.trip = try await self.api.sharePlan(
-                code: created.trip.code, pass: created.tripToken, title: title, stops: stops,
-            )
-            await self.loadMyTrips()
-        }
-    }
-
-    /// Opening a share link, or reopening one of your own trips.
-    ///
-    /// A pass held on this device rejoins silently. Without one, someone signed in is rejoined
-    /// under their account name — the API hands a signed-in person their existing membership
-    /// back — so a host is never asked to join their own trip and a second device does not add
-    /// a second pin. Only a guest with no account has to say what to call them.
-    public func open(code: String) async {
-        notice = nil
-
-        if let existing = passes.pass(for: code) {
-            do {
-                adopt(try await api.trip(code: code, pass: existing), pass: existing)
-                return
-            } catch let api as APIError where Self.hasEnded(api) {
-                // Ended means ended: there is nothing to rejoin, and trying would replace a clear
-                // explanation with "that trip link is not valid any more".
-                noteEnded(code)
-                return
-            } catch {
-                passes.setPass(nil, for: code)
-            }
-        }
-
-        if let name = account?.displayName {
-            await join(code: code, displayName: name)
-            return
-        }
-
-        joiningCode = code
-    }
-
-    /// "Not now" on an invite: nothing was joined, so there is nothing to undo.
-    public func cancelJoining() {
-        joiningCode = nil
-    }
-
-    public func join(code: String, displayName: String) async {
-        await guarded {
-            let joined = try await self.api.joinTrip(code: code, displayName: displayName)
-            self.adopt(joined.trip, pass: joined.tripToken)
-            self.joiningCode = nil
-        }
-    }
-
-    private func adopt(_ next: Trip, pass token: String) {
-        notice = nil
-        error = nil
-        forgetRoute()
-        if next.code == left?.code { remember(nil) }
-        trip = next
-        pass = token
-        passes.setPass(token, for: next.code)
-        sharing = next.you?.sharing ?? false
-        startRefreshing()
-    }
-
-    public func leave() async {
-        guard let code = trip?.code, let pass else { return }
-        let name = trip?.name ?? code
-        await guarded { try await self.api.leaveTrip(code: code, pass: pass) }
-        passes.setPass(nil, for: code)
-        // Remembered so leaving is reversible from the app rather than only from whoever still
-        // has the link. The row and the position are gone from the server either way.
-        remember(LeftTrip(code: code, name: name))
-        close()
-    }
-
-    /// Back into a trip this device left. A fresh join: the old row and position went when they
-    /// left, so this is a new membership under the same name.
-    public func rejoin(displayName: String) async {
-        guard let code = left?.code else { return }
-        await join(code: code, displayName: displayName)
-        if trip != nil { remember(nil) }
-    }
-
-    public func forgetLeftTrip() {
-        remember(nil)
-    }
-
-    private func remember(_ trip: LeftTrip?) {
-        left = trip
-        leftTrips.remember(trip)
-    }
-
-    public func end() async {
-        guard let code = trip?.code, let pass else { return }
-        await guarded { try await self.api.endTrip(code: code, pass: pass) }
-        passes.setPass(nil, for: code)
-        close()
+        let created = await attempt(again: { [weak self] in await self?.create(name: name) }) { try await api.createTrip(name: name) }
+        guard let created else { return }
+        adopt(created.trip, created.tripToken)
+        viewing = true
         await loadMyTrips()
     }
 
-    /// You are on somebody else's trip: the planner is not yours, and the map should show your
-    /// way to the group rather than the host's loop.
-    public var isMember: Bool { trip != nil && trip?.youAreHost == false }
+    /// Opening a share link, or one of the trips in the menu.
+    ///
+    /// Whoever is in it already goes straight in: with the pass this phone holds, or because they
+    /// started it. Everybody else sees the invitation, but only once it is known to lead somewhere:
+    /// nobody types a name for a trip that is over, and none is asked for because a request failed.
+    public func open(code: String) async {
+        viewing = true
+        if trip?.code == code { return await refresh() }
+        opening = true
+        defer { opening = false }
+        await enter(code)
+    }
 
-    public var sharedStops: [SharedPlanStop] { trip?.sharedPlan?.plan.stops ?? [] }
+    private enum Looked { case mine, open, dead }
 
-    /**
-     Asks for your own way to where the group is going.
+    private func enter(_ code: String) async {
+        joining = nil
+        dead = false
+        let again: @MainActor () async -> Void = { [weak self] in await self?.open(code: code) }
 
-     `stopIndex` is what tapping a stop in the itinerary sends; without it the server reads the
-     plan's timetable, so three clients cannot each decide where the group is.
-     */
-    public func routeToStop(_ stopIndex: Int? = nil, from origin: Coordinate?, mode: TravelMode, localTime: String) async {
-        guard let code = trip?.code, let pass, isMember, let plan = trip?.sharedPlan, let origin else {
-            // Nowhere to go, or nowhere to route from. Not a failure: there is no plan, or the
-            // device has not said where it is yet. Either way the old directions are over.
-            forgetRoute()
-            return
+        if let existing = passes.pass(for: code) {
+            let opened = await attempt(about: code, again: again) { () async throws -> Trip? in
+                do {
+                    return try await api.trip(code: code, pass: existing)
+                } catch where Self.isOut(error) {
+                    passes.setPass(nil, for: code)
+                    return nil
+                }
+            }
+            // Over, or not reachable: said, and nothing to be invited to.
+            guard let opened else { return }
+            if let trip = opened { return adopt(trip, existing) }
         }
 
-        routing = true
-        defer { routing = false }
-        do {
-            let answer = try await api.memberRoute(
-                code: code, pass: pass, origin: origin, mode: mode, localTime: localTime, stopIndex: stopIndex,
-            )
-            // The plan was taken off or swapped while this was on its way: it leads nowhere now.
-            guard trip?.sharedPlan?.setAt == plan.setAt else { return }
-            route = answer
-            failedRoute = nil
-            error = nil
-        } catch let api as APIError where Self.hasEnded(api) {
-            noteEnded(code)
-        } catch is CancellationError {
-            // Asked again from another place, or the other way round: the newer answer counts.
-        } catch {
-            guard trip?.sharedPlan?.setAt == plan.setAt else { return }
-            // A route that failed is not worth throwing somebody out of a trip for: the stops
-            // are still on the map and trying again is a tap away.
-            let message = Self.describe(error)
-            self.error = message
-            failedRoute = (stopIndex, message)
+        // Who this is comes first: the host does not get invited to their own trip, and a name that
+        // is known is filled in.
+        let looked: Looked? = await attempt(about: code, again: again) {
+            try await knowAccount()
+            if account != nil, myTrips.isEmpty { await loadMyTrips() }
+            if account != nil, myTrips.contains(where: { $0.code == code }) { return .mine }
+            return try await api.tripIsOpen(code: code) ? .open : .dead
+        }
+        switch looked {
+        case .mine: await join(code: code, displayName: account?.displayName ?? "")
+        case .open: joining = code
+        case .dead: noteGone(code)
+        case nil: break
         }
     }
 
-    /// The last `routeToStop` failed, its message is still up, and "Try again" can ask for the
-    /// same stop.
-    public var canRetryRoute: Bool { failedRoute != nil && failedRoute?.message == error }
-
-    /// "Try again" after a failed `routeToStop`: the stop is the one that was asked for, everything
-    /// else is as it is now.
-    public func retryRoute(from origin: Coordinate?, mode: TravelMode, localTime: String) async {
-        guard canRetryRoute, let failedRoute else { return }
-        await routeToStop(failedRoute.stopIndex, from: origin, mode: mode, localTime: localTime)
+    /// Whether an invite still leads anywhere.
+    public func isOpen(code: String) async throws -> Bool {
+        try await api.tripIsOpen(code: code)
     }
 
-    private func forgetRoute() {
-        // Not finding the way to a plan that is gone is no longer a problem either.
-        if canRetryRoute { error = nil }
-        route = nil
-        failedRoute = nil
-    }
-
-    /// The line to draw: their own way there, or a straight one when no geometry came back.
-    public func routePath(from origin: Coordinate?) -> [Coordinate] {
-        guard let route, let origin else { return [] }
-
-        let road = route.encodedPolyline.map { Polyline.decode($0) } ?? []
-        return road.count > 1 ? road : [origin, route.stop.coordinate]
-    }
-
-    /// Hands the day plan to the group. One plan per trip, so this replaces whatever was there.
-    public func sharePlan(title: String, stops: [SharedPlanStop]) async {
-        guard let code = trip?.code, let pass else { return }
-        await guarded {
-            self.trip = try await self.api.sharePlan(code: code, pass: pass, title: title, stops: stops)
+    /// False = no name was given.
+    @discardableResult
+    public func join(code: String, displayName: String) async -> Bool {
+        let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else {
+            trouble = Trouble(message: "Type a name first. A nickname is fine.", about: .action)
+            return false
         }
+        let again: @MainActor () async -> Void = { [weak self] in await self?.join(code: code, displayName: name) }
+        let joined = await attempt(about: code, again: again) { () async throws -> TripResponse? in
+            do {
+                return try await api.joinTrip(code: code, displayName: name)
+            } catch where Self.isOut(error) {
+                // It ended while they were typing.
+                return nil
+            }
+        }
+        guard let joined else { return true }
+        joining = nil
+        if let joined { adopt(joined.trip, joined.tripToken) } else { noteGone(code) }
+        return true
+    }
+
+    private func adopt(_ next: Trip, _ token: String) {
+        // Sharing was turned on for the people in the other trip, not for these.
+        if next.code != trip?.code {
+            wanted = false
+            stopWatching()
+            reachedAt = nil
+            stuck = false
+            picked = nil
+        }
+        dead = false
+        dropRoute()
+        pass = token
+        trip = next
+        heard()
+        passes.setPass(token, for: next.code)
+        if next.code == left?.code { remember(nil) }
+        startRefreshing()
+        // Opening somebody else's trip, the first question is "where am I supposed to be?", so it is
+        // answered without waiting for a refresh or a tap.
+        askRoute()
+    }
+
+    public func leave() async {
+        guard let trip, let held = pass else { return }
+        let code = trip.code, name = trip.name
+        let me = you?.displayName ?? inviteName
+        // Still in it as long as the server has not heard: closing the trip here and dropping the
+        // pass would leave them on everyone's map with nothing to leave by.
+        guard await unlessOut(code, again: { [weak self] in await self?.leave() }, { try await api.leaveTrip(code: code, pass: held) }) else { return }
+        passes.setPass(nil, for: code)
+        // Remembered so leaving is reversible from the app rather than only from whoever still has
+        // the link. The row and the position are gone from the server either way.
+        remember(LeftTrip(code: code, name: name))
+        close()
+        viewing = false
+        surroundings.tell(Message(
+            text: "You left the trip. The same link lets you back in.",
+            action: Message.Action(label: "Join again") { [weak self] in Task { await self?.rejoin(displayName: me) } }
+        ))
+    }
+
+    /// Already out of it: what was asked for is so, whoever did it.
+    private func unlessOut(_ code: String, again: @escaping @MainActor () async -> Void, _ run: @MainActor () async throws -> Void) async -> Bool {
+        let done: Bool? = await attempt(about: code, again: again) {
+            do { try await run() } catch where Self.isOut(error) {}
+            return true
+        }
+        return done == true
+    }
+
+    /// Back into a trip this phone left. A fresh join: the old row and position went when they left,
+    /// so this is a new membership under the same name.
+    public func rejoin(displayName: String) async {
+        guard let code = left?.code else { return }
+        await join(code: code, displayName: displayName)
+        guard trip?.code == code else { return }
+        remember(nil)
+        viewing = true
+    }
+
+    private func remember(_ next: LeftTrip?) {
+        left = next
+        leftTrips.remember(next)
+    }
+
+    public func end() async {
+        guard let code = trip?.code, let held = pass else { return }
+        guard await unlessOut(code, again: { [weak self] in await self?.end() }, { try await api.endTrip(code: code, pass: held) }) else { return }
+        forgetTrip(code)
+        viewing = false
+        tell("The trip has ended for everyone.")
+        await loadMyTrips()
+    }
+
+    /// Starts a trip around a day: the thing most people want after planning one.
+    ///
+    /// Created and filled in one step rather than making someone start a trip, find it, and come
+    /// back for the plan. True = the trip is there, and its screen is up.
+    @discardableResult
+    public func createAround(name: String, title: String, plan: TripPlan) async -> Bool {
+        let created = await attempt(again: { [weak self] in _ = await self?.createAround(name: name, title: title, plan: plan) }) {
+            try await api.createTrip(name: name)
+        }
+        guard let created else { return false }
+        adopt(created.trip, created.tripToken)
+        viewing = true
+        await loadMyTrips()
+        await sharePlan(title: title, plan: plan)
+        return true
+    }
+
+    /// Puts the day on the trip. One day per trip: adding another replaces it, which is the same
+    /// thing the API does, so the screen never has to reconcile two.
+    public func sharePlan(title: String, plan: TripPlan) async {
+        let first = trip?.sharedPlan == nil
+        let done = await change(again: { [weak self] in await self?.sharePlan(title: title, plan: plan) }) { code, held in
+            try await api.sharePlan(code: code, pass: held, title: title, plan: plan)
+        }
+        if done, !first { tell("The group sees this day now.") }
     }
 
     public func unsharePlan() async {
-        guard let code = trip?.code, let pass else { return }
-        await guarded {
-            self.trip = try await self.api.unsharePlan(code: code, pass: pass)
+        let done = await change(again: { [weak self] in await self?.unsharePlan() }) { code, held in
+            try await api.unsharePlan(code: code, pass: held)
+        }
+        if done { tell("The day was taken off the trip.") }
+    }
+
+    /// Something the person changes in the open trip. The answer is the trip as it is now.
+    private func change(again: @escaping @MainActor () async -> Void, _ ask: @MainActor (String, String) async throws -> Trip) async -> Bool {
+        guard let code = trip?.code, let held = pass else { return false }
+        guard let changed = await attempt(about: code, again: again, { try await ask(code, held) }) else { return false }
+        changes += 1
+        show(changed, held, asOf: changes, mine: true)
+        return true
+    }
+
+    // MARK: The way to the group
+
+    /// Tapping a stop makes it the one in the card; tapping the next one follows the clock again.
+    public func showStop(_ index: Int) async {
+        guard let plan, plan.stops.indices.contains(index) else { return }
+        picked = index == nextIndex ? nil : index
+        await askRoute()?.value
+    }
+
+    /// "Go by car" / "Go on foot": this person's way only.
+    public func setMode(_ next: TravelMode) async {
+        guard next != mode else { return }
+        ownMode = next
+        dropRoute()
+        await askRoute()?.value
+    }
+
+    /// Asks again when the answer on screen is about another stop than the card (the group has moved
+    /// on), or about somewhere this person no longer is. Called often, asks seldom: each is paid for.
+    public func keepRoute() {
+        guard let from = hereNow, let to = cardIndex, !routing else { return }
+        if let routedFrom, routedTo == to, routedFrom.distance(to: from) < Self.newRouteMeters { return }
+        askRoute()
+    }
+
+    @discardableResult
+    private func askRoute() -> Task<Void, Never>? {
+        guard let code = trip?.code, let pass else { return nil }
+        guard let from = hereNow, let to = cardIndex, let plan else {
+            // Nowhere to route from, or to. Not an error: the phone simply has not said where it is
+            // yet, or the group has no plan, or has done it.
+            dropRoute()
+            return nil
+        }
+
+        routeSeq += 1
+        let seq = routeSeq
+        routedFrom = from
+        routedTo = to
+        routing = true
+        let time = localTime(timers.now, of: plan).localTimeString, mode = mode
+        return Task {
+            defer { if seq == routeSeq { routing = false } }
+            do {
+                // The stop is always named: the way has to be the way to the one in the card.
+                let next = try await api.memberRoute(code: code, pass: pass, origin: from, mode: mode, localTime: time, stopIndex: to)
+                guard seq == routeSeq else { return }
+                route = next
+                works(.route)
+            } catch {
+                guard seq == routeSeq else { return }
+                if Self.isEnded(error) { return noteEnded(code) }
+                // Taken off a moment ago, and we have not heard yet. Nothing went wrong.
+                if (error as? APIError)?.code == "no_shared_plan" {
+                    dropRoute()
+                    return await refresh()
+                }
+                // A route that failed is not worth throwing someone out of a trip for; the stops are
+                // still on the map and the next attempt is a tap away.
+                fail(error, .route, routeAgain)
+            }
         }
     }
 
-    /// Collapses the panel. The trip stays open and the pins keep moving.
-    public func hidePanel() {
-        panelHidden = true
+    private var routeAgain: @MainActor () async -> Void {
+        { [weak self] in await self?.askRoute()?.value }
     }
 
-    public func showPanel() {
-        panelHidden = false
-        // Worth a request: the app may have been in the background with the refresh suspended.
-        Task { await refresh() }
+    /// There is nothing to go to any more, so neither is there a way to it, or a complaint about it.
+    private func dropRoute() {
+        routeSeq += 1
+        route = nil
+        routedFrom = nil
+        routedTo = nil
+        routing = false
+        works(.route)
     }
 
-    /// Leaves the trip *view*: used when the trip is gone, or after leaving or ending it. This
-    /// does stop the pins, because there is no longer a trip to draw.
-    public func close() {
+    // MARK: The trip's screen, and the end of a trip
+
+    /// Leaves the trip's screen only: the trip goes on, everyone stays on the map, and so do you.
+    public func leaveView() {
+        viewing = false
+        joining = nil
+        dead = false
+        trouble = nil
+    }
+
+    /// There is no trip here any more: after leaving or ending it, or because it is gone.
+    private func close() {
+        wanted = false
         stopWatching()
-        refreshTask?.cancel()
-        refreshTask = nil
-        trip = nil
+        stopRefreshing()
+        dropRoute()
         pass = nil
-        sharing = false
-        panelHidden = false
+        trip = nil
+        picked = nil
+        reachedAt = nil
+        stuck = false
+        blocked = false
+    }
+
+    /// A trip that is over is forgotten: no pass, no line in the menu, no "join again".
+    private func forgetTrip(_ code: String) {
+        passes.setPass(nil, for: code)
+        if left?.code == code { remember(nil) }
+        myTrips = myTrips.filter { $0.code != code }
+        if trip?.code == code { close() }
+    }
+
+    /// The trip was ended while we were in it, or since we last looked.
+    private func noteEnded(_ code: String?) {
+        let wasOpen = trip != nil && trip?.code == code
+        if let code { forgetTrip(code) }
+        trouble = nil
+        // Its screen has nothing else to show; anywhere else the message is enough.
+        dead = viewing
+        if wasOpen || !viewing { surroundings.tell(Message(text: "The host ended this trip.")) }
+    }
+
+    /// The link leads nowhere any more, and nobody can say why.
+    private func noteGone(_ code: String) {
+        forgetTrip(code)
+        dead = viewing
+        if !viewing { tell("Your group trip is over.") }
     }
 
     // MARK: Sharing where you are
 
     public func startSharing() {
         guard trip != nil, pass != nil, watch == nil else { return }
+        trouble = nil
+        wanted = true
+        blocked = false
+        stuck = false
+        reachedAt = nil
+        startWatching()
+    }
+
+    /// Back on screen: goes on with what the person turned on, and never with anything else. The
+    /// switch may have been on before the app was started, or on another device; that is not this
+    /// phone's to start again.
+    public func resumeSharing() {
+        guard wanted, trip != nil, pass != nil, watch == nil else { return }
+        startWatching()
+    }
+
+    private func startWatching() {
+        // Then `backOnScreen` does it: `wanted` says that it is to.
+        guard !away else { return }
         sharing = true
         awaitingFix = true
-        error = nil
-        sharingBlocked = false
-
-        watch = watcher.watch(
-            onFix: { [weak self] coordinate, accuracy in
-                Task { @MainActor in
-                    guard let self else { return }
-                    self.latest = (coordinate, accuracy)
-                    // Send the first one at once: five seconds of nothing reads as broken.
-                    if self.awaitingFix { await self.flush() }
-                }
+        watch = location.watch(
+            onFix: { [weak self] fix in
+                guard let self else { return }
+                latest = fix
+                // Send the first one at once rather than waiting out the interval: the point of
+                // turning this on is appearing on the map, and five seconds of nothing reads as
+                // broken.
+                if awaitingFix { Task { await self.flush() } }
+                keepRoute()
             },
-            onError: { [weak self] failure in
-                Task { @MainActor in
-                    guard let self else { return }
-                    await self.stopSharing()
-                    // Turning location off for Odyssey is the usual reason, and the switch
-                    // flicking back to off with no word said reads as a bug.
-                    if (failure as? LocationError) == .denied {
-                        self.sharingBlocked = true
-                        self.error = "Location access is off for Odyssey, so nothing was shared. Allow it in Settings, then switch this on again."
-                    }
+            onError: { [weak self] error in
+                guard let self else { return }
+                switch error {
+                case .unavailable:
+                    // "Cannot tell right now": a tunnel, a lift, a phone between masts. The watch
+                    // carries on, but the last fix is no longer one to keep sending as though it
+                    // were current.
+                    latest = nil
+                case .denied:
+                    // Nothing more will come, so say which. It is no fault in Odyssey, and
+                    // "something went wrong" would send the person round the same loop.
+                    blocked = true
+                    Task { await self.withdraw() }
                 }
             }
         )
 
-        pingTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: TripTiming.ping)
-                guard let self, !Task.isCancelled else { return }
-                await self.flush()
-            }
-        }
+        // Sent on a timer rather than on every fix: a phone can report many times a second, and the
+        // map does not move meaningfully between them.
+        pingTimer = timers.every(Self.pingInterval) { [weak self] in Task { await self?.flush() } }
 
-        deadlineTask = Task { [weak self] in
-            try? await Task.sleep(for: TripTiming.firstFix)
-            guard let self, !Task.isCancelled, self.awaitingFix else { return }
-            self.stopWatching()
-            self.error = "Could not get a position from this device, so nothing was shared."
+        // While the phone is still asking, nothing runs out: `permissionChanged` starts it.
+        if location.permission == .granted { startDeadline() }
+    }
+
+    /// Being allowed with no position forthcoming is silent by design, so it needs its own deadline:
+    /// otherwise the switch lies.
+    private func startDeadline() {
+        guard fixDeadline == nil else { return }
+        fixDeadline = timers.after(Self.firstFixDeadline) { [weak self] in
+            guard let self else { return }
+            fixDeadline = nil
+            // With a position in hand it is the connection that is in the way, and `flush` says so.
+            guard awaitingFix, latest == nil else { return }
+            // It was on before: that is "no signal", which the switch says, and it keeps looking.
+            guard reachedAt == nil else { return }
+            trouble = Trouble(message: Self.noPositionInTime, about: .position) { [weak self] in self?.startSharing() }
+            // "Nobody sees you" has to be so: an older position may still be on everyone's map.
+            if you?.position != nil {
+                Task { await self.withdraw() }
+                return
+            }
+            wanted = false
+            stopWatching()
         }
+    }
+
+    /// The person answered the question, or changed it in Settings.
+    public func permissionChanged(_ state: LocationPermission) {
+        if state != .denied { blocked = false }
+        if state == .granted, sharing, awaitingFix, latest == nil { startDeadline() }
     }
 
     private func flush() async {
-        guard let code = trip?.code, let pass, let (coordinate, accuracy) = latest else { return }
+        guard let code = trip?.code, let held = pass, let latest, sending == nil else { return }
+        let request = Task {
+            await send(code, held, latest)
+            sending = nil
+        }
+        sending = request
+        await request.value
+    }
+
+    private func send(_ code: String, _ held: String, _ fix: DeviceFix) async {
+        let asOf = changes
         do {
-            trip = try await api.putPosition(code: code, pass: pass, lat: coordinate.lat, lng: coordinate.lng, accuracyM: accuracy)
+            let answer = try await api.putPosition(
+                code: code, pass: held, lat: fix.coordinate.lat, lng: fix.coordinate.lng, accuracyM: fix.accuracy
+            )
+            guard pass == held else { return }
+            show(answer, held, asOf: asOf)
+            changes += 1
+            // Turned off, refused or hidden while this was on its way: what is said now is about
+            // that.
+            guard sharing else { return }
+            works(.position)
+            reachedAt = timers.now
             awaitingFix = false
-            deadlineTask?.cancel()
-            deadlineTask = nil
-            clearBackgroundError()
-        } catch let api as APIError where Self.hasEnded(api) {
-            noteEnded(code)
+            clearDeadline()
         } catch {
-            self.error = Self.describe(error)
-            backgroundError = self.error
+            guard pass == held else { return }
+            if Self.isEnded(error) { return noteEnded(code) }
+            if sharing { fail(error, .position) { [weak self] in await self?.flush() } }
         }
     }
 
-    /// The message the background send last put up, which a later success may take down.
-    private var backgroundError: String?
-
-    private func clearBackgroundError() {
-        if let error, error == backgroundError { self.error = nil }
-        backgroundError = nil
+    private func clearDeadline() {
+        fixDeadline?.cancel()
+        fixDeadline = nil
     }
 
-    private static func hasEnded(_ error: APIError) -> Bool {
-        if case .tripEnded = error { return true }
-        return false
-    }
-
-    /// Withdrawing consent. The coordinates are erased on the server, not merely no longer sent.
+    /// Withdrawing consent: the position is erased on the server, not merely no longer sent.
     public func stopSharing() async {
-        let code = trip?.code
-        let heldPass = pass
+        trouble = nil
+        await withdraw()
+    }
+
+    private func withdraw() async {
+        wanted = false
+        reachedAt = nil
         stopWatching()
-        guard let code, let heldPass else { return }
+        guard let code = trip?.code, let held = pass, !switching else { return }
+        switching = true
+        defer { switching = false }
         do {
-            trip = try await api.stopSharing(code: code, pass: heldPass)
-            error = nil
+            // A position still on its way would arrive after the erasing and put them back.
+            await sending?.value
+            let answer = try await api.stopSharing(code: code, pass: held)
+            guard pass == held else { return }
+            changes += 1
+            stuck = false
+            show(answer, held, asOf: changes)
         } catch {
-            self.error = Self.describe(error)
+            guard pass == held else { return }
+            // Said by the switch itself, and tried again with the next look at the trip. Unless they
+            // have turned it on again meanwhile.
+            if Self.isEnded(error) { noteEnded(code) } else { stuck = !wanted }
         }
     }
 
-    /// Stops the device reporting without touching what the server holds. This is what
-    /// backgrounding the app calls: closing Odyssey is not the same as withdrawing consent,
-    /// and the position already sent ages out by itself within a few minutes.
+    /// Stops the phone reporting, without touching what the server holds. This is what leaving the
+    /// screen calls: closing the app is not the same as withdrawing consent, and the position we
+    /// already sent ages out by itself within a few minutes.
     public func stopWatching() {
         watch?.stop()
         watch = nil
         latest = nil
         sharing = false
         awaitingFix = false
-        pingTask?.cancel()
-        pingTask = nil
-        deadlineTask?.cancel()
-        deadlineTask = nil
+        clearDeadline()
+        pingTimer?.cancel()
+        pingTimer = nil
     }
 
     // MARK: Seeing everyone else
 
     private func startRefreshing() {
-        refreshTask?.cancel()
-        let interval = refreshInterval
-        refreshTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: interval)
-                guard let self, !Task.isCancelled else { return }
-                await self.refresh()
-            }
-        }
+        stopRefreshing()
+        guard !away else { return }
+        // No immediate call: `adopt` has just been handed the current trip by the create or join
+        // response, so one here would be a request that learns nothing.
+        refreshTimer = timers.every(Self.refreshInterval) { [weak self] in Task { await self?.refresh() } }
+    }
+
+    private func stopRefreshing() {
+        refreshTimer?.cancel()
+        refreshTimer = nil
+    }
+
+    /// Off screen nobody looks, so nobody asks either. `backOnScreen` goes on.
+    func offScreen() {
+        away = true
+        stopWatching()
+        stopRefreshing()
+    }
+
+    func backOnScreen() async {
+        away = false
+        resumeSharing()
+        guard trip != nil else { return }
+        startRefreshing()
+        await refresh()
     }
 
     public func refresh() async {
-        guard let code = trip?.code, let pass else { return }
+        guard let code = trip?.code, let held = pass else { return }
+        clock = timers.now
+        if stuck { return await withdraw() }
+        let asOf = changes
         do {
-            trip = try await api.trip(code: code, pass: pass)
-            // A refresh that works clears the complaint of a background send that did not, and
-            // only that one: a message about something the person did (no position found,
-            // location refused, a failed share) stays until they act or dismiss it, not five
-            // seconds.
-            clearBackgroundError()
-        } catch let api as APIError {
-            if case .tripEnded = api {
-                noteEnded(code)
-                return
-            }
-
-            // Only a trip that is genuinely gone closes the view. A blip, a cold start, a 503 is
-            // transient, and the next tick five seconds from now sorts it out — closing on any
-            // failure threw someone out of a live trip and deleted the pass that would have let
-            // them back in without rejoining. The web client learned this first.
-            guard Self.isGone(api) else { return }
-
-            passes.setPass(nil, for: code)
-            close()
-            // Last: closing takes down what was said about the route, which can be the same words.
-            error = api.userMessage
+            show(try await api.trip(code: code, pass: held), held, asOf: asOf)
+            // Whatever the message on screen is about, it is not this: a refresh that works says
+            // nothing about a location that is blocked or a plan that could not be shared.
         } catch {
-            // Not an API answer at all — no signal about the trip, so nothing is closed.
+            guard pass == held else { return }
+            // Only a trip that is genuinely gone closes the view. Everything else (a blip, a cold
+            // start, a 500) is transient, and the next look in five seconds will sort it out.
+            if Self.isEnded(error) { return noteEnded(code) }
+            if Self.isOut(error) { noteGone(code) }
         }
     }
 
-    /// Whether an error means this trip no longer exists for us, as opposed to a bad moment.
-    private static func isGone(_ error: APIError) -> Bool {
-        switch error {
-        case .notFound(let code, _):
-            return code == "trip_not_found"
-        case .unauthenticated:
-            return true
-        default:
-            return false
+    // MARK: The map
+
+    /// The trip on the map: everyone who is on it, the stops, and this person's own way to the one
+    /// in the card. Nil = no trip is open, or there is nothing in it to show.
+    public var mapScene: MapScene? {
+        guard let trip else { return nil }
+        let rows = stopRows, card = cardIndex, others = pins.filter { !$0.isYou }
+        let you = hereNow ?? you?.position?.coordinate
+        var scene = MapScene(step: "trip \(trip.code) \(trip.sharedPlan?.setAt ?? "")")
+        scene.pins = rows.map {
+            ScenePin(
+                id: "stop-\($0.index)", at: $0.stop.coordinate, label: String($0.number), name: $0.stop.name, status: "Stop \($0.number)",
+                rank: $0.shown ? .open : $0.state == .done ? .other : .picked, picked: $0.state != .done
+            )
         }
-    }
-
-    /// The trip was ended while we were in it. Named, because "this trip has ended" on its own is
-    /// thin when someone is holding a phone that was showing a map a second ago.
-    private func noteEnded(_ code: String) {
-        if let name = trip?.name {
-            notice = "“\(name)” has ended. The host closed it, and everyone’s pins are gone."
-        } else {
-            notice = "That trip has ended. The host closed it, and everyone’s pins are gone."
-        }
-        error = nil
-        passes.setPass(nil, for: code)
-        close()
-        Task { await loadMyTrips() }
-    }
-
-    public func dismissNotice() {
-        notice = nil
-    }
-
-    // MARK: Helpers
-
-    private func guarded(_ run: @escaping () async throws -> Void) async {
-        busy = true
-        error = nil
-        do {
-            try await run()
-        } catch let api as APIError where Self.hasEnded(api) {
-            // Wherever it surfaces, an ended trip is news rather than a failed request.
-            if let code = trip?.code { noteEnded(code) }
-        } catch {
-            self.error = Self.describe(error)
-        }
-        busy = false
-    }
-
-    private static func describe(_ error: Error) -> String {
-        if let api = error as? APIError { return api.userMessage }
-        return "Something went wrong. Try again."
+        scene.people = others.compactMap { member in member.position.map { ScenePerson(id: member.id, at: $0.coordinate, name: member.displayName) } }
+        scene.marks = you.map { [MapScene.Mark(label: "You", at: $0)] } ?? []
+        scene.fit = scene.pins.map(\.at) + scene.people.map(\.at) + scene.marks.map(\.at)
+        scene.focus = picked.flatMap { _ in card.map { "stop-\($0)" } }
+        scene.path = routePath
+        return scene.fit.isEmpty ? nil : scene
     }
 }

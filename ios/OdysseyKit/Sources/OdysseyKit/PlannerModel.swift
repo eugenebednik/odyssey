@@ -1,1109 +1,960 @@
 import Foundation
 import Observation
 
-// MARK: - Seams
+// The app's state machine: Say it, Pick places, Your day. The website's `lib/planner.ts` and
+// `android/core`'s PlannerModel are the same machine, with the same names and the same test cases.
+//
+// Two rules hold everywhere. Nothing a person has (a list, their picks, a day) is taken away before
+// what replaces it is there. And an answer that comes late, to a question nobody is asking any more,
+// is dropped.
+//
+// This file: what it knows, the way back, the place, and settings. `PlannerModel+Search`, `+Day` and
+// `+Texts` hold the rest.
 
-public enum LocationError: Error, Equatable, Sendable {
-    case denied
-    case unavailable
-    case timedOut
-}
-
-/// Device location. `CoreLocationProvider` in the app, a fake in tests.
-public protocol LocationProviding: Sendable {
-    func currentLocation() async throws -> Coordinate
-}
-
-/// Preferences only (radius + unit) — never locations, prompts or results.
-public protocol PreferencesStoring: Sendable {
-    func loadRadius() -> Radius?
-    func saveRadius(_ radius: Radius)
-    func loadTravelMode() -> TravelMode?
-    func saveTravelMode(_ mode: TravelMode)
-    func loadTimeFormat() -> TimeFormat?
-    func saveTimeFormat(_ format: TimeFormat)
-    func loadTemperatureUnit() -> TemperatureUnit?
-    func saveTemperatureUnit(_ unit: TemperatureUnit)
-}
-
-public final class UserDefaultsPreferences: PreferencesStoring, @unchecked Sendable {
-    private let defaults: UserDefaults
-    private let valueKey = "odyssey.radius.value"
-    private let unitKey = "odyssey.radius.unit"
-    private let modeKey = "odyssey.travel.mode"
-    private let timeFormatKey = "odyssey.time.format"
-    private let temperatureKey = "odyssey.temperature.unit"
-
-    public init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-    }
-
-    public func loadRadius() -> Radius? {
-        guard defaults.object(forKey: valueKey) != nil,
-              let unit = defaults.string(forKey: unitKey).flatMap(DistanceUnit.init(rawValue:))
-        else { return nil }
-        let radius = Radius(value: defaults.double(forKey: valueKey), unit: unit)
-        return radius.isValid ? radius : nil
-    }
-
-    public func saveRadius(_ radius: Radius) {
-        defaults.set(radius.value, forKey: valueKey)
-        defaults.set(radius.unit.rawValue, forKey: unitKey)
-    }
-
-    public func loadTravelMode() -> TravelMode? {
-        defaults.string(forKey: modeKey).flatMap(TravelMode.init(rawValue:))
-    }
-
-    public func saveTravelMode(_ mode: TravelMode) {
-        defaults.set(mode.rawValue, forKey: modeKey)
-    }
-
-    // Stores written before these keys existed simply return nil → locale defaults apply.
-    public func loadTimeFormat() -> TimeFormat? {
-        defaults.string(forKey: timeFormatKey).flatMap(TimeFormat.init(rawValue:))
-    }
-
-    public func saveTimeFormat(_ format: TimeFormat) {
-        defaults.set(format.rawValue, forKey: timeFormatKey)
-    }
-
-    public func loadTemperatureUnit() -> TemperatureUnit? {
-        defaults.string(forKey: temperatureKey).flatMap(TemperatureUnit.init(rawValue:))
-    }
-
-    public func saveTemperatureUnit(_ unit: TemperatureUnit) {
-        defaults.set(unit.rawValue, forKey: temperatureKey)
-    }
-}
-
-// MARK: - State types
-
-public enum LocationSource: Sendable, Equatable {
-    case device
-    /// Typed or picked by the user — shown in the warning tint wherever it appears.
-    case manual
-
-    /// True when the value came from the user rather than the device. Views tint anything
-    /// edited amber instead of captioning it: the words cost width the pills do not have.
-    public var isEdited: Bool { self == .manual }
-}
-
-public struct PlannerLocation: Sendable, Equatable {
-    public static let unnamedPlace = "Current location"
-
-    public var label: String
-    /// Nearest town / city from the API, when it could name the place.
-    public var city: String?
-    /// What the user typed or picked, for a manual location.
-    public var typedText: String?
-    public var coordinate: Coordinate
-    public var source: LocationSource
-    /// A device fix whose name is still on its way. The place is usable without it.
-    public var isNaming: Bool
-
-    public init(
-        label: String, city: String? = nil, typedText: String? = nil, coordinate: Coordinate, source: LocationSource,
-        isNaming: Bool = false
-    ) {
-        self.label = label
-        self.city = city
-        self.typedText = typedText
-        self.coordinate = coordinate
-        self.source = source
-        self.isNaming = isNaming
-    }
-
-    /// The label is only the coordinate fallback — no place name is known.
-    public var isCoordinateOnly: Bool {
-        label.trimmingCharacters(in: .whitespaces).isEmpty || Format.isCoordinateLabel(label)
-    }
-
-    /// TOP pill: the place name, or labelled coordinates in mono when there is none. While the
-    /// name is on its way it says so in words: a second of raw coordinates explains nothing.
-    public var pillText: String {
-        guard isCoordinateOnly else { return label }
-        return isNaming ? Self.unnamedPlace : Format.pillCoordinates(coordinate)
-    }
-
-    /// BOTTOM sheet, results header and the "Locating you · …" step: the nearest town / city for
-    /// a device fix; for a manual location what the user picked (label → city → typed text).
-    /// Never raw coordinates.
-    public var placeName: String {
-        let candidates: [String?]
-        switch source {
-        case .device: candidates = [city, isCoordinateOnly ? nil : label]
-        case .manual: candidates = [isCoordinateOnly ? nil : label, city, typedText]
-        }
-        let name = candidates
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first { !$0.isEmpty && !Format.isCoordinateLabel($0) }
-        return name ?? Self.unnamedPlace
-    }
-}
-
-public enum TimeSource: Sendable, Equatable {
-    case device
-    case manual
-
-    /// See LocationSource.isEdited.
-    public var isEdited: Bool { self == .manual }
-}
-
-public enum SheetDetent: Sendable, Equatable {
-    case half, full
-}
-
-/// A short message over the map. Only a `.problem` is drawn in the warning colour.
-public struct Toast: Sendable, Equatable {
-    public enum Kind: Sendable {
-        /// Something the person asked for was done ("Address copied").
-        case confirmation
-        /// Something failed. It goes when a later request works.
-        case problem
-    }
-
-    public var message: String
-    public var kind: Kind
-
-    public init(_ message: String, kind: Kind) {
-        self.message = message
-        self.kind = kind
-    }
-
-    public var isProblem: Bool { kind == .problem }
-}
-
-/// The inputs a plan depends on besides the stops. The live clock ticking does not count —
-/// only the user moving the time setter does, or learning that the clock was the wrong one.
-public struct PlanBasis: Sendable, Equatable {
-    public var mode: TravelMode
-    public var timeOverride: WallClock?
-    /// How far the clock that "now" was read on is from GMT, in seconds; nil for a chosen time.
-    public var clockOffset: Int?
-}
-
-public enum PlannerPhase: Sendable, Equatable {
-    case needsLocation, locating, idle, thinking, results
-    /// "Plan my day": waiting for the plan, then showing it.
-    case planning, plan
-}
-
-public struct PlannerStep: Sendable, Equatable, Identifiable {
-    public var id: Int
-    public var text: String
-    /// Active steps get the accent ring + glow; pending ones are muted.
-    public var isActive: Bool
-}
-
-/// A venue plus everything the row / pin / detail card renders, derived for the planning time.
-public struct VenuePresentation: Sendable, Equatable, Identifiable {
-    public var venue: Venue
-    public var indexText: String
-    public var hours: DerivedHours
-    public var barSegments: [HoursBarSegment]
-    public var distanceText: String
-    /// Straight-line walking estimate from the search response.
-    public var walkText: String
-    /// Time for the chosen travel mode: routed minutes once known (`7 min`, `≈7 min` when
-    /// estimated); until then `≈6 min` for walking or `…` for driving.
-    public var travelText: String
-    public var travelMode: TravelMode
-    public var isSelected: Bool
-    /// Ticked for "Plan my day".
-    public var isInDay: Bool = false
-    /// Visiting order while a plan is shown.
-    public var planOrder: Int?
-    /// A plan is shown and this venue is not part of it.
-    public var isDimmed: Bool = false
-
-    public var id: String { venue.id }
-    /// What the map badge prints: the visiting order in a plan, the list index otherwise.
-    public var badgeText: String { planOrder.map(Format.index) ?? indexText }
-}
-
-// MARK: - Model
-
-/// The single state machine behind every screen (design README § State):
-/// needsLocation → locating → idle → thinking → results.
 @MainActor
 @Observable
 public final class PlannerModel {
-    /// Design 2b's heights. `idle` is the one deviation: the mockup's 150 predates the weather
-    /// chip and the About · Legal footer, which do not fit in it.
-    public static let sheetHeights = (idle: 210.0, thinking: 170.0, results: 320.0, selected: 440.0, full: 640.0)
-    public static let quickPrompts: [(chip: String, prompt: String)] = [
-        ("Bike", "I want to bike today"),
-        ("Museums", "I want to go see museums today"),
-        ("Eat now", "I'm here and I want to eat"),
-        ("Explore", "I'm travelling — what's around me?"),
-    ]
-    public static let quickLocations = ["Lisbon", "Porto", "Barcelona"]
-    public static let maxDayStops = 8
-    public static let minDayStops = 2
+    /// A day holds at most this many stops (API limit).
+    public nonisolated static let maxStops = 8
+    public nonisolated static let minStops = 2
+    /// Tapping one searches with exactly these words.
+    public nonisolated static let allIdeas = ["Museums", "Food", "A bike ride", "Just explore"]
+    /// How many lists stay in memory, each one step back.
+    nonisolated static let keptLists = 5
+    /// Taps on a stop are gathered for this long, then sent as one.
+    public nonisolated static let editWait: Duration = .milliseconds(500)
+    /// From this moment on "Still looking" is the honest thing to say.
+    public nonisolated static let slowAfter: Duration = .seconds(6)
+    /// How long the phone may take once it is allowed to look.
+    public nonisolated static let fixDeadline: Duration = .seconds(12)
+    /// The longest a search or a plan waits to learn what time it is at a typed place.
+    public nonisolated static let zoneWait: Duration = .seconds(3)
+    /// Within this distance the time zone and the weather are the same.
+    nonisolated static let sameContextMeters = 10_000.0
+    nonisolated static let contextMaxAge: TimeInterval = 30 * 60
+    /// A search from "where I am" starts anew from there once the person is this far from it.
+    nonisolated static let movedOnMeters = 500.0
+    /// GPS jitters by a few metres on the spot, and a pin that twitches reads as a fault.
+    nonisolated static let minMoveMeters = 15.0
+    nonisolated static let stayStep = 15
+    nonisolated static let stayRange = 15...480
+    /// This long after "Leave", a day for now that nobody has started is late.
+    nonisolated static let lateMinutes = 20
+    /// From this long before leaving, the way to the first stop is what a person on the street wants.
+    nonisolated static let soonMinutes = 120
+    /// Longer after the last stop than this, nobody is still on the way back.
+    nonisolated static let homewardMinutes = 12 * 60
+    nonisolated static let plainMessageSeconds = 6
+    /// A 429 without a `Retry-After`.
+    nonisolated static let defaultRetrySeconds: TimeInterval = 30
 
-    // Inputs
-    public var prompt = ""
-    public var locationText = ""
+    // MARK: State
 
-    // State
-    public private(set) var location: PlannerLocation?
-    public private(set) var isLocating = false
-    /// Toast copy for State B: a GPS fix, or a typed place being looked up.
-    public private(set) var locatingMessage = "Finding where you are…"
-    public private(set) var isThinking = false
-    public private(set) var result: VenueSearchResponse?
-    public private(set) var selectedVenueID: String?
-    public private(set) var sheet: SheetDetent = .half
-    public private(set) var context: ContextResponse?
-    public private(set) var locationError: String?
-    /// The last try at the device location was refused. iOS asks only once, so from then on the
-    /// button that helps is "Open Settings", not another try that silently does nothing.
-    public private(set) var locationDenied = false
-    public private(set) var searchError: String?
-    public private(set) var radius: Radius
-    public private(set) var travelMode: TravelMode
-    public private(set) var timeFormat: TimeFormat
-    /// Independent of KM · MI.
-    public private(set) var temperatureUnit: TemperatureUnit
-    /// Routed times for the current result set and mode, by venue id.
-    public private(set) var travelTimes: [String: TravelTime] = [:]
-    /// The current moment. What a clock shows at it depends on whose clock is asked.
-    private var now: Date
-    /// The zone this phone's clock is set to.
-    public private(set) var deviceTimeZone: TimeZone
-    /// The zone of the place being planned, once the API has said which; nil until then.
-    public private(set) var placeTimeZone: TimeZone?
-    /// A day and time the user chose. Always the clock at the place, whatever zone that is.
-    public private(set) var timeOverride: WallClock?
+    /// False until `start()`: what is kept on this phone has not been looked at yet.
+    public internal(set) var ready = false
+    public internal(set) var screen: Screen = .say { didSet { searchingMayHaveChanged() } }
+    public internal(set) var sheet: Sheet?
 
-    // Plan my day
-    /// Venue ids ticked for the day, in the order they were picked.
-    public private(set) var daySelection: [String] = []
-    public private(set) var isPlanning = false
-    public private(set) var plan: DayPlan?
-    /// What the shown plan was made with; see `isPlanStale`.
-    public private(set) var planBasis: PlanBasis?
-    /// Making the link "Share plan" hands to the share sheet.
-    public private(set) var isSharingPlan = false
-    /// The change-location sheet is open over an existing location. Nothing is reset until a
-    /// new location actually resolves.
-    public private(set) var isChangingLocation = false
-    /// Quiet toast: plan / sharing errors, a failed device retry while a location exists, "Address copied".
-    public private(set) var toast: Toast?
+    public internal(set) var place: LocationResult? { didSet { if place != oldValue { changed() } } }
+    public internal(set) var placeSource: PlaceSource = .device
+    /// The place's time zone. Nil = not known (yet): the phone's clock stands in.
+    public internal(set) var zone: String? { didSet { if zone != oldValue { changed() } } }
 
-    /// Camera rules for the (always freely pannable) map: framing, re-centre, reveal.
-    public let camera = MapCameraModel()
+    public enum Locating: Sendable { case no, asking, finding }
+    public internal(set) var locating: Locating = .no
+    public internal(set) var locationBlocked = false
+    /// Nil until `start()`.
+    public internal(set) var permission: LocationPermission?
+    public internal(set) var choices: [LocationResult]?
+    public internal(set) var placeError: PlaceError?
+    public internal(set) var placeBusy = false
+    /// What was typed as a place.
+    public internal(set) var typed = ""
+    /// Said before a place was known.
+    public internal(set) var pendingWords: String? { didSet { searchingMayHaveChanged() } }
+    /// A far place, waiting for yes or no.
+    public internal(set) var pendingPlace: LocationResult?
+    /// Where the phone is right now. The place itself never moves with it.
+    public internal(set) var here: Coordinate? { didSet { if here != oldValue { onHere?() } } }
 
-    @ObservationIgnored private let api: OdysseyAPI
-    @ObservationIgnored private let locator: LocationProviding
-    @ObservationIgnored private let preferences: PreferencesStoring
-    /// `dateKey` is the day the hours were asked for; nil while a search still waits to be sent.
-    @ObservationIgnored private var lastSearch: (prompt: String, dateKey: String?)?
-    @ObservationIgnored private var lastSearchRadiusMeters: Double?
-    @ObservationIgnored private var lastRunRadiusMeters: Double?
-    // Bumped whenever in-flight work becomes stale, so late responses are dropped.
-    @ObservationIgnored private var searchGeneration = 0
-    @ObservationIgnored private var locationGeneration = 0
-    @ObservationIgnored private var radiusGeneration = 0
-    @ObservationIgnored private var travelGeneration = 0
-    @ObservationIgnored private var planGeneration = 0
-    @ObservationIgnored private var contextGeneration = 0
-    @ObservationIgnored private let radiusDebounce: Duration
-    /// The first answer about the place, its time zone included, is on its way.
-    @ObservationIgnored private var isPlaceClockPending = false
-    /// One timer for each search or plan waiting for that answer; it ends them early.
-    @ObservationIgnored private var placeClockWaits: [Task<Void, Never>] = []
-    @ObservationIgnored private let placeClockWait: Duration
+    public internal(set) var when: When = .now { didSet { if when != oldValue { changed() } } }
+    public internal(set) var reach: Reach = .default { didSet { if reach != oldValue { changed() } } }
+    /// How to get around on the day; nil = as in "How far".
+    public internal(set) var dayMode: TravelMode? { didSet { if dayMode != oldValue { changed() } } }
 
-    /// How long a search waits to learn what time it is in a typed place.
-    public nonisolated static let placeClockWait: Duration = .seconds(3)
+    public internal(set) var searches: [Search] = [] { didSet { searchingMayHaveChanged() } }
+    /// The one on screen, -1 = none.
+    public internal(set) var n = -1 { didSet { searchingMayHaveChanged() } }
+    /// The last words said. In memory only.
+    public internal(set) var lastWords = ""
+    /// Whole places, in the order they were added.
+    public internal(set) var picks: [Venue] = [] { didSet { if picks != oldValue { changed() } } }
+    public internal(set) var openVenueID: String?
+    public internal(set) var editStopID: String?
+
+    public internal(set) var day: Day? { didSet { if day != oldValue { changed() } } }
+    public internal(set) var draft: Draft?
+    public enum DayWork: Sendable { case none, making, measuring }
+    public internal(set) var dayWork: DayWork = .none { didSet { if dayWork != oldValue { changed() } } }
+    public internal(set) var dayError: ApiFailure?
+
+    /// The day the group of a trip sees, for whoever started that trip. Told by `AppModel`.
+    public enum GroupPlan: Equatable, Sendable {
+        case noTrip
+        case hosting(TripPlan?)
+    }
+    public internal(set) var groupPlan: GroupPlan = .noTrip
+
+    public internal(set) var message: Message?
+    /// For VoiceOver, politely.
+    public internal(set) var announcement = ""
+    /// A search or a plan is taking its time.
+    public internal(set) var slow = false
+    public internal(set) var linking = false
+    public internal(set) var exporting = false
+    /// A link or a file is ready: show the system's share menu, then call `handedOver`.
+    public internal(set) var handOver: HandOver?
+    /// What is in the store right now, as far as this model put it there.
+    public internal(set) var kept: StoredDay?
+
+    public internal(set) var context: ContextResponse?
+    public internal(set) var units: UnitSystem
+    public internal(set) var timeFormat: TimeFormat
+    public internal(set) var temperatureUnit: TemperatureUnit
+    public internal(set) var clock: Date
+    /// Advances each second while somebody waits for "try again".
+    var countdown = Date.distantPast
+    /// The list was last put in order for this time. It does not shuffle under somebody's finger as
+    /// the clock moves on.
+    var orderAt = WallClock(year: 1970, month: 1, day: 1, hour: 0, minute: 0)
+
+    // MARK: Bookkeeping: what is under way, and what it may still change
+
+    @ObservationIgnored let api: any OdysseyAPI
+    /// The way back. `MemoryTrail` in the app.
+    public let trail: any Trail
+    @ObservationIgnored let location: any DeviceLocation
+    @ObservationIgnored let timers: any Timers
+    @ObservationIgnored let preferences: any PreferencesStoring
+    @ObservationIgnored let dayStore: any DayStore
+    @ObservationIgnored let deviceTimeZone: TimeZone
+    /// Which launch this is: an entry of another one has nothing to show.
+    @ObservationIgnored let run: Int
+
+    @ObservationIgnored var lastSearchID = 0
+    @ObservationIgnored var placeSeq = 0
+    @ObservationIgnored var contextSeq = 0
+    @ObservationIgnored var locateSeq = 0
+    @ObservationIgnored var pendingSource: PlaceSource = .typed
+    @ObservationIgnored var searchAbort: Abort?
+    @ObservationIgnored var planAbort: Abort?
+    @ObservationIgnored var planFrom: PlanFrom = .day
+    @ObservationIgnored var editAbort: Abort?
+    @ObservationIgnored var editTimer: Waiting?
+    /// The day and the picks before the first tap that is not answered yet.
+    @ObservationIgnored var editBase: Before?
+    @ObservationIgnored var placeAbort: Abort?
+    @ObservationIgnored var fixTimer: Waiting?
+    @ObservationIgnored var slowTimer: Waiting?
+    @ObservationIgnored var messageTimer: Waiting?
+    @ObservationIgnored var countdownTimer: Waiting?
+    @ObservationIgnored var locationWatch: LocationWatch?
+    /// Odyssey is not on screen.
+    @ObservationIgnored private var away = false
+    /// Of the last few places, so that going back to one asks for nothing.
+    @ObservationIgnored var contexts: [(at: Coordinate, answer: ContextResponse, since: Date)] = []
+    @ObservationIgnored var contextRequest: Task<Void, Never>?
+    /// The same day gets the same link.
+    @ObservationIgnored var link: (link: DayLink, of: DayPlan)?
+    /// Which row and which stop were open last.
+    @ObservationIgnored var lastRow: String?
+    @ObservationIgnored var lastStop: String?
+    @ObservationIgnored private var wasSearching = false
+    @ObservationIgnored private var keepPlanned = false
+    /// The last attempt to keep the day did not work: tried again when Odyssey is next on screen.
+    @ObservationIgnored private var keepFailed = false
+    /// A step back that was asked for here, rather than by the person's own Back.
+    @ObservationIgnored private var step: Step?
+
+    /// The person moved, or may be looked for now: what a group trip wants to know.
+    @ObservationIgnored var onHere: (@MainActor () -> Void)?
+    @ObservationIgnored var onPermissionChange: (@MainActor (LocationPermission) -> Void)?
+
+    enum PlanFrom { case list, day }
+
+    struct Before {
+        var day: Day?
+        var picks: [Venue]
+    }
+
+    struct Step {
+        /// The screen shows it already.
+        var applied: Bool
+        var then: (@MainActor () -> Void)?
+    }
 
     public init(
-        api: OdysseyAPI,
-        locator: LocationProviding,
-        preferences: PreferencesStoring = UserDefaultsPreferences(),
-        now: Date = Date(),
-        deviceTimeZone: TimeZone = .current,
-        defaultUnits: UnitSystem = .default(),
-        defaultTimeFormat: TimeFormat = .default(),
-        defaultTemperature: TemperatureUnit = .default(),
-        radiusDebounce: Duration = .milliseconds(400),
-        placeClockWait: Duration = PlannerModel.placeClockWait
+        api: any OdysseyAPI,
+        location: any DeviceLocation,
+        trail: any Trail = MemoryTrail(),
+        timers: any Timers = SystemTimers(),
+        preferences: any PreferencesStoring = UserDefaultsPreferences(),
+        dayStore: any DayStore = FileDayStore(),
+        locale: Locale = .autoupdatingCurrent,
+        deviceTimeZone: TimeZone = .autoupdatingCurrent,
+        run: Int = .random(in: 1...999_999)
     ) {
         self.api = api
-        self.locator = locator
+        self.location = location
+        self.trail = trail
+        self.timers = timers
         self.preferences = preferences
-        self.now = now
+        self.dayStore = dayStore
         self.deviceTimeZone = deviceTimeZone
-        self.radiusDebounce = radiusDebounce
-        self.placeClockWait = placeClockWait
-        self.travelMode = preferences.loadTravelMode() ?? .walk
-        self.timeFormat = preferences.loadTimeFormat() ?? defaultTimeFormat
-        // Never inferred from a stored "mi": older stores fall back to the locale.
-        self.temperatureUnit = preferences.loadTemperatureUnit() ?? defaultTemperature
-        // First run: units follow the locale (US / UK → miles); afterwards the saved choice wins.
-        self.radius = preferences.loadRadius()?.snapped() ?? defaultUnits.defaultRadius
+        self.run = run
+        let saved = preferences.load()
+        units = saved.units ?? .default(for: locale)
+        timeFormat = saved.timeFormat ?? .default(for: locale)
+        temperatureUnit = saved.temperatureUnit ?? .default(for: locale)
+        clock = timers.now
+        reach = saved.reach ?? .default
     }
 
-    // MARK: Derived
+    // MARK: Beginning
 
-    public var phase: PlannerPhase {
-        if location == nil { return isLocating ? .locating : .needsLocation }
-        if isThinking { return .thinking }
-        if isPlanning { return .planning }
-        if plan != nil { return .plan }
-        return result == nil ? .idle : .results
-    }
+    /// Once, when the app's window is first on screen (while the phone is unlocked: what is kept
+    /// cannot be read before): what is kept on this phone, before anything is shown. It asks for no
+    /// location and no search.
+    public func start() {
+        guard !ready else { return }
+        tick()
+        if let stored = dayStore.load() {
+            if stored.isOver(at: timers.now, device: deviceTimeZone) { dayStore.clear() } else { restore(stored) }
+        }
+        orderAt = chosen
+        wasSearching = searching
+        ready = true
 
-    public var needsLocation: Bool { phase == .needsLocation }
-    public var hasLocation: Bool { location != nil }
-    public var isIdle: Bool { phase == .idle }
-    /// Results exist (they stay underneath while a plan is made or shown).
-    public var hasResults: Bool { result != nil && !isThinking }
-    public var isShowingPlan: Bool { phase == .plan }
-    public var hasSelection: Bool { selectedVenue != nil }
-    /// The map is dimmed and blurred until a location is known.
-    public var isMapDimmed: Bool { location == nil }
+        // "Say it" lies under everything, so that Back from a restored day goes there and not away.
+        let present = screen
+        screen = .say
+        trail.replace(entry())
+        if present != .say { go(present) }
 
-    /// The "KM · MI" choice. Distances, radius, radar label and weather all follow it.
-    public var unitSystem: UnitSystem { UnitSystem(radius.unit) }
-    public var temperatureText: String { Format.temperature(context?.weather, unit: temperatureUnit) }
-    /// `16° · Cloudy` for the idle sheet's weather chip; nil without a reading.
-    public var weatherChipText: String? {
-        guard let weather = context?.weather else { return nil }
-        return "\(Format.temperature(weather, unit: temperatureUnit)) · \(weather.condition)"
-    }
-    /// `14:20` / `2:20 PM`
-    public var planningClockText: String { planningTime.clockText(timeFormat) }
-    public var sunsetText: String? { context?.daylight.map { Format.clock($0.sunset, timeFormat) } }
-
-    public func setTimeFormat(_ format: TimeFormat) {
-        guard format != timeFormat else { return }
-        timeFormat = format
-        preferences.saveTimeFormat(format)
-    }
-
-    public func setTemperatureUnit(_ unit: TemperatureUnit) {
-        guard unit != temperatureUnit else { return }
-        temperatureUnit = unit
-        preferences.saveTemperatureUnit(unit)
-    }
-
-    /// What this phone's own clock reads. For anything about the place, use `placeTime`.
-    public var deviceTime: WallClock { WallClock(date: now, in: deviceTimeZone) }
-    /// Now, on the clocks at the place: opening hours, "today" and daylight are about the place,
-    /// not about where the phone is. Until the zone is known, the phone's own clock stands in.
-    public var placeTime: WallClock { WallClock(date: now, in: placeTimeZone ?? deviceTimeZone) }
-    public var planningTime: WallClock { timeOverride ?? placeTime }
-
-    /// The clocks at the place read something else than this phone at the planning time, so a time
-    /// on screen needs its place beside it. Two zones with the same clock do not count.
-    public var placeClockDiffers: Bool {
-        guard let placeTimeZone else { return false }
-        let moment = planningTime.date(in: placeTimeZone) ?? now
-        return placeTimeZone.secondsFromGMT(for: moment) != deviceTimeZone.secondsFromGMT(for: moment)
-    }
-
-    /// `3:06 PM in Lisbon` when `placeClockDiffers`, otherwise nil: at home it goes without saying.
-    public var placeClockText: String? {
-        guard placeClockDiffers, let location else { return nil }
-        let place = location.city?.isEmpty == false ? location.city! : location.placeName
-        return place == PlannerLocation.unnamedPlace ? "\(planningClockText) local time" : "\(planningClockText) in \(place)"
-    }
-
-    public var timeSource: TimeSource { timeOverride == nil ? .device : .manual }
-
-    public var selectedVenue: VenuePresentation? {
-        venues.first { $0.isSelected }
-    }
-
-    public var venues: [VenuePresentation] {
-        guard let result, hasResults else { return [] }
-        let now = planningTime.minutesOfDay
-        let shownPlan = phase == .plan ? plan : nil
-        return result.venues.enumerated().map { offset, venue in
-            let walkMinutes = venue.walkMinutes > 0 ? venue.walkMinutes : Format.walkMinutes(forMeters: venue.distanceMeters)
-            let routed = travelTimes[venue.id]
-            let travelText: String
-            if let routed {
-                travelText = Format.travel(minutes: routed.minutes, estimated: routed.estimated)
-            } else {
-                travelText = travelMode == .walk ? Format.travel(minutes: walkMinutes, estimated: true) : "…"
-            }
-            let order = shownPlan?.stops.firstIndex { $0.id == venue.id }.map { shownPlan?.stops[$0].order ?? $0 + 1 }
-            return VenuePresentation(
-                venue: venue,
-                indexText: Format.index(offset + 1),
-                hours: HoursLogic.derive(venue.hours, at: now, timeFormat: timeFormat),
-                barSegments: HoursLogic.barSegments(venue.hours),
-                // The travelled distance for the mode once routed, straight-line until then.
-                distanceText: Format.distance(meters: routed?.distanceMeters ?? venue.distanceMeters, unit: radius.unit),
-                walkText: Format.walk(minutes: walkMinutes),
-                travelText: travelText,
-                travelMode: travelMode,
-                isSelected: venue.id == selectedVenueID,
-                isInDay: daySelection.contains(venue.id),
-                planOrder: order.map { $0 > 0 ? $0 : 1 },
-                isDimmed: shownPlan != nil && order == nil
-            )
+        trail.listen { [weak self] in self?.show($0) }
+        location.watchPermission { [weak self] in self?.permissionChanged($0) }
+        let api = api
+        Task { await api.warmUp() }
+        if let place {
+            if Format.isCoordinateLabel(place.label) { askName(place) }
+            loadContext()
         }
     }
 
-    /// Map padding for the current sheet height, so framed pins are never under the chrome.
-    public var mapPadding: MapPadding { camera.padding(forSheetHeight: sheetHeight) }
-
-    public var nowMarker: Double { HoursLogic.nowMarker(at: planningTime.minutesOfDay) }
-
-    /// Sheet heights from the design: idle 150 · thinking 170 · results 320 · +selected 440 · full 640.
-    public var sheetHeight: Double {
-        switch phase {
-        case .needsLocation, .locating: return 0
-        case .thinking, .planning: return Self.sheetHeights.thinking
-        case .idle: return sheet == .full ? Self.sheetHeights.full : Self.sheetHeights.idle
-        case .plan:
-            return sheet == .full ? Self.sheetHeights.full : Self.sheetHeights.results
-        case .results:
-            if sheet == .full { return Self.sheetHeights.full }
-            return hasSelection ? Self.sheetHeights.selected : Self.sheetHeights.results
-        }
-    }
-
-    public var steps: [PlannerStep] {
-        if isPlanning {
-            return [
-                PlannerStep(id: 0, text: "Measuring the roads between your picks", isActive: true),
-                PlannerStep(id: 1, text: "Working out how long each deserves", isActive: true),
-                PlannerStep(id: 2, text: "Closing the loop back to you", isActive: false),
-            ]
-        }
-        guard isThinking else { return [] }
-        return [
-            PlannerStep(id: 0, text: "Understanding “\(lastSearch?.prompt ?? prompt)”", isActive: true),
-            PlannerStep(id: 1, text: "Locating you · \(location?.placeName ?? PlannerLocation.unnamedPlace)", isActive: true),
-            PlannerStep(id: 2, text: "Checking today’s hours across nearby venues", isActive: false),
-        ]
-    }
-
-    /// Minutes of daylight left at the planning time, re-derived locally as the time setter moves.
-    public var daylightRemainingMinutes: Int? {
-        guard let daylight = context?.daylight, let sunset = HoursLogic.minutes(daylight.sunset) else { return nil }
-        return max(0, sunset - planningTime.minutesOfDay)
-    }
-
-    // MARK: Location
-
-    /// State A → B → C. Called on launch, from "Allow location access", and from the
-    /// change-location sheet — where a failure keeps everything and only shows a toast.
-    ///
-    /// The position is all a search needs, so the place is usable as soon as the phone knows it.
-    /// Its name, time zone and weather follow, side by side, and hold nothing up.
-    public func useDeviceLocation() async {
-        guard !isLocating else { return }
-        locationGeneration += 1
-        let generation = locationGeneration
-        isLocating = true
-        locatingMessage = "Finding where you are…"
-        locationError = nil
-        locationDenied = false
-
-        let coordinate: Coordinate
-        do {
-            coordinate = try await locator.currentLocation()
-        } catch {
-            guard generation == locationGeneration else { return }
-            isLocating = false
-            locationDenied = (error as? LocationError) == .denied
-            if location != nil {
-                toast = Toast(Self.message(forLocation: error), kind: .problem)
-            } else {
-                locationError = Self.message(forLocation: error)
-            }
-            return
-        }
-        guard generation == locationGeneration else { return }
-        isLocating = false
-        setLocation(PlannerLocation(
-            label: Format.coordinateLabel(coordinate), coordinate: coordinate, source: .device, isNaming: true
-        ))
-        async let name: Void = nameLocation(coordinate)
-        async let context: Void = refreshContext()
-        _ = await (name, context)
-    }
-
-    /// Best-effort: the coordinates are what matters. Never through `setLocation`, which would
-    /// clear a search somebody has already made from here.
-    private func nameLocation(_ coordinate: Coordinate) async {
-        let named = try? await api.reverseGeocode(coordinate)
-        // Another place was chosen meanwhile: it has a name of its own.
-        guard var current = location, current.isNaming, current.coordinate == coordinate else { return }
-        current.label = named?.label ?? current.label
-        current.city = named?.city
-        current.isNaming = false
-        location = current
-    }
-
-    /// "Set" in the location gate, or Return in its field.
-    public func submitLocationText() async {
-        await resolveLocation(locationText)
-    }
-
-    /// Location chips submit immediately.
-    public func pickLocation(_ name: String) async {
-        locationText = name
-        await resolveLocation(name)
-    }
-
-    private func resolveLocation(_ text: String) async {
-        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty, !isLocating else { return }
-        locationGeneration += 1
-        let generation = locationGeneration
-        isLocating = true
-        locatingMessage = "Finding \(query)…"
-        locationError = nil
-
-        do {
-            let matches = try await api.searchLocations(query: query)
-            guard generation == locationGeneration else { return }
-            isLocating = false
-            guard let best = matches.first else {
-                locationError = APIError.notFound(code: "location_not_found", message: "").userMessage
-                return
-            }
-            setLocation(PlannerLocation(label: best.label, city: best.city, typedText: query, coordinate: best.coordinate, source: .manual))
-            await refreshContext()
-        } catch {
-            guard generation == locationGeneration else { return }
-            isLocating = false
-            locationError = Self.message(for: error)
-        }
-    }
-
-    /// Only a successfully resolved location gets here — the one place where results, the day
-    /// selection and the plan are cleared and the map recentres. What is learned about the same
-    /// place afterwards (its name, zone, weather) must not come through here again. Callers ask
-    /// for the context next.
-    private func setLocation(_ new: PlannerLocation) {
-        if location != nil { clearForNewLocation() }
-        location = new
-        locationText = ""
-        isChangingLocation = false
-        placeTimeZone = nil
-        isPlaceClockPending = true
-        clearProblem()
-        camera.setUser(new.coordinate, radiusMeters: radius.meters)
-    }
-
-    private func clearForNewLocation() {
-        searchGeneration += 1
-        invalidateTravelTimes()
-        invalidatePlan()
-        isThinking = false
-        result = nil
-        selectedVenueID = nil
-        daySelection = []
-        context = nil
-        lastSearch = nil
-        searchError = nil
-        sheet = .half
-    }
-
-    /// The location pill / "Change": opens the change-location sheet. Nothing is reset.
-    public func beginChangeLocation() {
-        guard location != nil else { return }
-        locationText = ""
-        locationError = nil
-        isChangingLocation = true
-    }
-
-    /// Cancel or swipe-down: closes the sheet with no state change. A lookup still in flight is
-    /// abandoned.
-    public func cancelChangeLocation() {
-        guard isChangingLocation else { return }
-        isChangingLocation = false
-        if isLocating {
-            locationGeneration += 1
-            isLocating = false
-        }
-        locationText = ""
-        locationError = nil
-    }
-
-    /// Quiet confirmations from the UI ("Address copied").
-    public func showToast(_ message: String) {
-        toast = Toast(message, kind: .confirmation)
-    }
-
-    public func dismissToast() {
-        toast = nil
-    }
-
-    /// Something the person asked for worked, so what went wrong before it is over.
-    private func clearProblem() {
-        if toast?.isProblem == true { toast = nil }
-    }
-
-    // MARK: Search
-
-    /// Enter / arrow button. An empty prompt does nothing.
-    public func submit() async {
-        await run(prompt, keepingDaySelection: false)
-    }
-
-    /// Suggestion chips fill the prompt and submit immediately.
-    public func runQuick(_ text: String) async {
-        await run(text, keepingDaySelection: false)
-    }
-
-    /// The last search failed and "Try again" can repeat it as it was asked.
-    public var canRetrySearch: Bool { searchError != nil && lastSearch != nil }
-
-    /// "Try again" after a failed search: the same question (whatever has been typed since), where
-    /// and when it now applies, with the ticks kept.
-    public func retrySearch() async {
-        guard canRetrySearch, let lastSearch else { return }
-        await run(lastSearch.prompt)
-    }
-
-    /// A user-initiated search starts a new day selection. Internal re-runs of the same query
-    /// (another date, another radius) keep the ticks of venues that are still in the results.
-    private func run(_ text: String, keepingDaySelection: Bool = true) async {
-        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty, location != nil else { return }
-
-        searchGeneration += 1
-        let generation = searchGeneration
-        prompt = query
-        lastSearch = (query, nil)
-        isThinking = true
-        result = nil
-        selectedVenueID = nil
-        searchError = nil
-        invalidateTravelTimes()
-        invalidatePlan()
-        if !keepingDaySelection { daySelection = [] }
-
-        await waitForPlaceClock()
-        guard generation == searchGeneration, let location else { return }
-        let time = planningTime
-        lastSearch = (query, time.dateKey)
-        lastSearchRadiusMeters = radius.meters
-        let radiusChanged = lastRunRadiusMeters.map { $0 != radius.meters } ?? false
-        lastRunRadiusMeters = radius.meters
-
-        let request = VenueSearchRequest(
-            // A coordinate-only label tells the LLM nothing the lat / lng do not.
-            location: SearchLocation(
-                lat: location.coordinate.lat, lng: location.coordinate.lng,
-                label: location.isCoordinateOnly ? nil : String(location.label.prefix(120))
-            ),
-            localTime: time.localTimeString,
-            radius: radius,
-            query: String(query.prefix(200)),
-            timeFormat: timeFormat
-        )
-
-        do {
-            let response = try await api.searchVenues(request)
-            guard generation == searchGeneration else { return }
-            clearProblem()
-            result = response
-            sheet = .half
-            let ids = Set(response.venues.map(\.id))
-            daySelection.removeAll { !ids.contains($0) }
-            camera.showResults(response.venues.map(\.location), includingRadar: radiusChanged)
-        } catch is CancellationError {
-            guard generation == searchGeneration else { return }
-        } catch {
-            guard generation == searchGeneration else { return }
-            searchError = Self.message(for: error)
-        }
-        isThinking = false
-        if result != nil { await refreshTravelTimes() }
-    }
-
-    // MARK: Plan my day
-
-    /// Travel mode or planning time changed since the plan was made, or it was made before we
-    /// knew what time it is at the place: amber "Plan is out of date" + "Re-plan". Never
-    /// refetched automatically; switching back clears it.
-    public var isPlanStale: Bool {
-        guard plan != nil, let planBasis else { return false }
-        return planBasis != currentBasis
-    }
-
-    /// The offset and not the zone: at home the zone often arrives a moment after a plan, and one
-    /// that reads the same as the phone changes nothing.
-    private var currentBasis: PlanBasis {
-        PlanBasis(
-            mode: travelMode, timeOverride: timeOverride,
-            clockOffset: timeOverride == nil ? (placeTimeZone ?? deviceTimeZone).secondsFromGMT(for: now) : nil
-        )
-    }
-
-    public func isInDay(_ venueID: String) -> Bool { daySelection.contains(venueID) }
-    public var dayLimitReached: Bool { daySelection.count >= Self.maxDayStops }
-    public var canPlanDay: Bool { daySelection.count >= Self.minDayStops && !isPlanning }
-    /// `Plan my day`, or `Plan my day · 3` once it is enabled.
-    public var planButtonTitle: String {
-        daySelection.count >= Self.minDayStops ? "Plan my day · \(daySelection.count)" : "Plan my day"
-    }
-    /// Mono hint under the list once the limit is hit.
-    public var dayLimitHint: String? { dayLimitReached ? "\(Self.maxDayStops) stops max" : nil }
-
-    /// The row checkbox and the detail card's "Add to day" toggle. Independent of focusing a
-    /// row. Returns false when the 8-stop limit refused the tick.
-    @discardableResult
-    public func toggleDaySelection(_ venueID: String) -> Bool {
-        if let index = daySelection.firstIndex(of: venueID) {
-            daySelection.remove(at: index)
-            return true
-        }
-        guard result?.venues.contains(where: { $0.id == venueID }) == true, !dayLimitReached else { return false }
-        daySelection.append(venueID)
-        return true
-    }
-
-    /// What goes to POST /v1/plans, or nil when fewer than two stops are ticked.
-    public var planRequest: PlanRequest? {
-        guard let location, let result else { return nil }
-        let stops = daySelection.compactMap { id in result.venues.first { $0.id == id } }
-        guard stops.count >= Self.minDayStops else { return nil }
-        let label = location.placeName == PlannerLocation.unnamedPlace ? nil : String(location.placeName.prefix(120))
-        return PlanRequest(
-            origin: PlanOrigin(lat: location.coordinate.lat, lng: location.coordinate.lng, label: label),
-            localTime: planningTime.localTimeString,
-            mode: travelMode,
-            timeFormat: timeFormat,
-            stops: stops.prefix(Self.maxDayStops).map(PlanRequestStop.init(venue:))
-        )
-    }
-
-    /// "Plan my day" and "Re-plan". Errors surface as the quiet toast; stale answers are dropped.
-    public func planDay() async {
-        guard !isPlanning, planRequest != nil else { return }
-        planGeneration += 1
-        let generation = planGeneration
-        isPlanning = true
-        toast = nil
-
-        await waitForPlaceClock()
-        guard generation == planGeneration else { return }
-        guard let request = planRequest, let origin = location?.coordinate else {
-            isPlanning = false
-            return
-        }
-        let basis = currentBasis
-
-        do {
-            let answer = try await api.plan(request)
-            guard generation == planGeneration else { return }
-            plan = answer.plan
-            planBasis = basis
-            selectedVenueID = nil
-            sheet = .full
-            camera.showPlan(route: answer.plan.route(from: origin))
-        } catch {
-            guard generation == planGeneration else { return }
-            // A failed re-plan keeps the (stale) plan on screen, and the ticks for another try.
-            if !(error is CancellationError) { toast = Toast(Self.message(for: error), kind: .problem) }
-        }
-        isPlanning = false
-    }
-
-    /// "Back to results": the plan goes, the ticks stay.
-    public func backToResults() {
-        guard plan != nil || isPlanning else { return }
-        invalidatePlan()
-        selectedVenueID = nil
-        sheet = .half
-        camera.showResultsAgain()
-    }
-
-    /// Tapping a stop card focuses it on the map.
-    public func focusPlanStop(_ stopID: String) {
-        guard let stop = plan?.stops.first(where: { $0.id == stopID }) else { return }
-        selectedVenueID = selectedVenueID == stopID ? nil : stopID
-        if selectedVenueID != nil { camera.reveal(stop.location) }
-    }
-
-    /// The loop drawn on the map while a plan is shown.
-    public var planRoute: [Coordinate] {
-        guard phase == .plan, let plan, let origin = location?.coordinate else { return [] }
-        return plan.route(from: origin)
-    }
-
-    public var planPresentation: PlanPresentation? {
-        guard phase == .plan, let plan else { return nil }
-        return PlanPresentation(plan: plan, unit: radius.unit, timeFormat: timeFormat, focusedStopID: selectedVenueID)
-    }
-
-    /// What the plan is called wherever it is sent: what was asked for and which day, the
-    /// two things anyone deciding whether to follow it needs. "Museums · Sat 19 Dec".
-    public var planTitle: String {
-        let day = Format.planDate(plan?.date ?? "")
-        let intent = result?.intent.label ?? ""
-        return intent.isEmpty ? day : "\(intent) · \(day)"
-    }
-
-    /// Makes the link "Share plan" hands to the share sheet. Returns nil (and shows the toast)
-    /// on failure. Sends the stops and their times only: the plan's origin, which is where this
-    /// person is standing, stays on the phone.
-    public func sharePlanLink() async -> URL? {
-        guard !isSharingPlan, let plan else { return nil }
-        isSharingPlan = true
-        defer { isSharingPlan = false }
-        do {
-            let created = try await api.createPlanLink(title: planTitle, plan: PlanLinkPlan(plan))
-            guard let url = URL(string: created.shareUrl) else {
-                toast = Toast(APIError.decoding(message: "No link came back.").userMessage, kind: .problem)
-                return nil
-            }
-            clearProblem()
-            return url
-        } catch {
-            if !(error is CancellationError) { toast = Toast(Self.message(for: error), kind: .problem) }
-            return nil
-        }
-    }
-
-    private func invalidatePlan() {
-        planGeneration += 1
-        plan = nil
-        planBasis = nil
-        isPlanning = false
-    }
-
-    // MARK: Travel times
-
-    /// WALK / DRIVE. Re-times the venues on screen; the search itself is not re-run.
-    public func setTravelMode(_ mode: TravelMode) async {
-        guard mode != travelMode else { return }
-        travelMode = mode
-        preferences.saveTravelMode(mode)
-        invalidateTravelTimes()
-        await refreshTravelTimes()
-    }
-
-    /// Routed times from the user's real position to every venue shown. Stale answers (another
-    /// mode, another result set, another position) are dropped; on error the fallback text stays.
-    public func refreshTravelTimes() async {
-        guard let origin = location?.coordinate, let venues = result?.venues, !venues.isEmpty else { return }
-        travelGeneration += 1
-        let generation = travelGeneration
-        let mode = travelMode
-        let request = TravelTimesRequest(
-            origin: origin, mode: mode,
-            destinations: venues.prefix(25).map { TravelDestination(id: $0.id, lat: $0.location.lat, lng: $0.location.lng) }
-        )
-
-        guard let response = try? await api.travelTimes(request),
-              generation == travelGeneration, response.mode == travelMode
-        else { return }
-        travelTimes = Dictionary(response.results.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    }
-
-    private func invalidateTravelTimes() {
-        travelGeneration += 1
-        travelTimes = [:]
-    }
-
-    /// Google Maps directions from the user's position to a venue, for the chosen mode.
-    public func directionsURL(for venue: Venue) -> URL? {
-        guard let origin = location?.coordinate else { return URL(string: venue.googleMapsUrl) }
-        return Format.directionsURL(origin: origin, venue: venue, mode: travelMode)
-    }
-
-    /// "New request": clears prompt and results, keeps the location.
-    public func newRequest() {
-        searchGeneration += 1
-        invalidateTravelTimes()
-        invalidatePlan()
-        daySelection = []
-        prompt = ""
-        result = nil
-        isThinking = false
-        selectedVenueID = nil
-        searchError = nil
-        lastSearch = nil
-        sheet = .half
-        camera.clearResults()
-    }
-
-    // MARK: Selection & sheet
-
-    /// Row tap and pin tap both toggle; selecting always returns the sheet to half.
-    public func toggleSelection(_ venueID: String) {
-        guard result?.venues.contains(where: { $0.id == venueID }) == true else { return }
-        selectedVenueID = selectedVenueID == venueID ? nil : venueID
-        sheet = .half
-        // Off-screen selections (the user may have panned away) are animated into view.
-        if let selected = result?.venues.first(where: { $0.id == selectedVenueID }) {
-            camera.reveal(selected.location)
-        }
-    }
-
-    /// The glass re-centre button, shown once the user has panned away.
-    public func recenterMap() {
-        camera.recenter()
-    }
-
-    /// The sheet can be pulled up with results, and on the idle screen too: what is under the
-    /// prompt grows (somebody else's trip, larger text) and a height that cannot move hides
-    /// whatever does not fit.
-    public var canResizeSheet: Bool {
-        (hasResults || phase == .idle) && !isPlanning
-    }
-
-    public func toggleSheet() {
-        guard canResizeSheet else { return }
-        sheet = sheet == .full ? .half : .full
-    }
-
-    public func setSheet(_ detent: SheetDetent) {
-        guard canResizeSheet else { return }
-        sheet = detent
-    }
-
-    // MARK: Time setter
-
-    /// Statuses re-derive locally; only a different *date* needs new opening hours.
-    public func setTime(_ time: WallClock) async {
-        timeOverride = time
-        await planningTimeDidChange()
-    }
-
-    /// "Now": back to the live clock at the place.
-    public func resetTimeToNow() async {
-        timeOverride = nil
-        await planningTimeDidChange()
-    }
-
-    /// Minute tick from the app, with the zone the phone is in by then: people land. Ignored for
-    /// planning while a manual time is set.
-    public func tick(_ now: Date, in deviceTimeZone: TimeZone = .current) async {
-        guard WallClock(date: now, in: deviceTimeZone) != deviceTime || deviceTimeZone != self.deviceTimeZone else { return }
-        self.now = now
-        self.deviceTimeZone = deviceTimeZone
-        if timeOverride == nil { await planningTimeDidChange() }
-    }
-
-    private func planningTimeDidChange() async {
-        // A shown plan is never refetched (or wiped by a re-search) behind the user's back.
-        guard plan == nil, !isPlanning else { return }
-        // A search that has not been sent yet reads the clock when it is.
-        guard let lastSearch, let dateKey = lastSearch.dateKey, dateKey != planningTime.dateKey, result != nil || isThinking else { return }
-        await refreshContext()
-        await run(lastSearch.prompt)
-    }
-
-    // MARK: Radius
-
-    /// Sets a radius at once (accessibility steps, tests): persists and re-runs the last search.
-    public func setRadius(_ new: Radius) async {
-        let snapped = new.snapped()
-        guard snapped != radius else { return }
-        radiusGeneration += 1
-        radius = snapped
-        preferences.saveRadius(snapped)
-        camera.setRadius(snapped.meters)
-        if let lastSearch, result != nil || isThinking {
-            await run(lastSearch.prompt)
-        }
-    }
-
-    /// While the slider moves: the radar resizes live, nothing is searched or saved yet.
-    public func previewRadius(_ new: Radius) {
-        let snapped = new.snapped()
-        guard snapped != radius else { return }
-        radius = snapped
-        camera.setRadius(snapped.meters, reframe: false)
-    }
-
-    /// Slider released: save, then — debounced, so quick successive nudges cost one request —
-    /// re-run the current query if results are showing, or just re-frame the radar when idle.
-    public func commitRadius() async {
-        radiusGeneration += 1
-        let generation = radiusGeneration
-        preferences.saveRadius(radius)
-
-        try? await Task.sleep(for: radiusDebounce)
-        guard generation == radiusGeneration else { return }
-
-        if let lastSearch, result != nil || isThinking {
-            guard lastSearchRadiusMeters != radius.meters else { return }
-            await run(lastSearch.prompt)
-        } else {
-            camera.setRadius(radius.meters)
-        }
-    }
-
-    /// km ↔ mi converts the radius to the nearest sensible step and only reformats — results
-    /// stay, no new search.
-    public func setUnitSystem(_ units: UnitSystem) {
-        guard units != unitSystem else { return }
-        radius = radius.converted(to: units.distanceUnit)
-        preferences.saveRadius(radius)
-        camera.setRadius(radius.meters, reframe: false)
-    }
-
-    public func setUnit(_ unit: DistanceUnit) {
-        setUnitSystem(UnitSystem(unit))
-    }
-
-    // MARK: Context tiles
-
-    public func refreshContext() async {
-        guard let location else { return }
-        let coordinate = location.coordinate
-        contextGeneration += 1
-        let generation = contextGeneration
-        let fetched = try? await api.context(location: coordinate, localTime: planningTime.localTimeString)
-        guard self.location?.coordinate == coordinate else { return }
-        // Tiles are decorative: failures just render "—".
-        if generation == contextGeneration { context = fetched }
-
-        // The zone is not: once known it stays, and an answer without one takes nothing away.
-        // Whatever came of it, there is nothing more to wait for.
-        let zone = fetched?.timeZone.flatMap(TimeZone.init(identifier:))
-        let isNews = zone != nil && zone != placeTimeZone
-        if isNews { placeTimeZone = zone }
-        isPlaceClockPending = false
-        placeClockWaits.forEach { $0.cancel() }
-        placeClockWaits = []
-        // Every status follows the new clock by itself. Only another *day* there needs new hours.
-        if isNews, timeOverride == nil { await planningTimeDidChange() }
-    }
-
-    /// Before a search or a plan in a typed place asks about "now": the zone usually arrives a
-    /// moment after the place, and asking with this phone's clock would call open places closed.
-    /// Short, because an answer by the wrong clock beats none. Not needed for a time the user
-    /// chose, nor where the phone itself is.
-    private func waitForPlaceClock() async {
-        guard placeTimeZone == nil, timeOverride == nil, location?.source == .manual else { return }
-        if !isPlaceClockPending {
-            // Answered without a zone (the call failed, say): one more try for this request.
-            isPlaceClockPending = true
-            Task { await refreshContext() }
-        }
-        let limit = placeClockWait
-        let wait = Task { _ = try? await Task.sleep(for: limit) }
-        placeClockWaits.append(wait)
-        await wait.value
+    /// The clock moves on. Texts follow it; the day does not.
+    public func tick() {
+        clock = timers.now
+        if keepFailed { changed() }
     }
 
     // MARK: Messages
 
-    static func message(for error: Error) -> String {
-        (error as? APIError)?.userMessage ?? "Something went wrong. Try again."
+    public func tell(_ next: Message) {
+        messageTimer?.cancel()
+        message = next
+        announcement = next.text
+        guard let seconds = next.seconds else { return }
+        messageTimer = timers.after(.seconds(seconds)) { [weak self] in
+            if self?.message?.id == next.id { self?.message = nil }
+        }
     }
 
-    static func message(forLocation error: Error) -> String {
-        switch error as? LocationError {
-        case .denied: return "Location access is off for Odyssey. Type where you are, or turn it on in Settings."
-        case .timedOut: return "I couldn’t find where you are in time. Type where you are instead."
-        case .unavailable, nil: return "I couldn’t get your location. Tell me where you are."
+    func tellPlain(_ text: String) {
+        tell(Message(text: text, seconds: Self.plainMessageSeconds))
+    }
+
+    public func dismissMessage() {
+        messageTimer?.cancel()
+        message = nil
+    }
+
+    public func undo() {
+        message?.undo?()
+    }
+
+    func failure(of error: Error) -> ApiFailure {
+        guard let error = error as? APIError else { return ApiFailure(kind: .server) }
+        if error.code == "network_error" { return ApiFailure(kind: .offline) }
+        if error.code == "timeout" { return ApiFailure(kind: .timeout) }
+        guard error.status == 429 else { return ApiFailure(kind: .server) }
+        let retryAt = timers.now.addingTimeInterval(error.retryAfter ?? Self.defaultRetrySeconds)
+        countDown(to: retryAt)
+        return ApiFailure(kind: .tooMany, retryAt: retryAt)
+    }
+
+    private func countDown(to moment: Date) {
+        countdownTimer?.cancel()
+        countdown = timers.now
+        countdownTimer = timers.every(.seconds(1)) { [weak self] in
+            guard let self else { return }
+            countdown = timers.now
+            if countdown >= moment { countdownTimer?.cancel() }
         }
+    }
+
+    func startSlow() {
+        slowTimer?.cancel()
+        slow = false
+        slowTimer = timers.after(Self.slowAfter) { [weak self] in self?.slow = true }
+    }
+
+    func endSlow() {
+        slowTimer?.cancel()
+        slow = false
+    }
+
+    // MARK: The way back
+
+    func entry() -> Entry {
+        Entry(run: run, screen: screen, n: current?.id ?? 0, open: openVenueID != nil, edit: editStopID != nil, sheet: sheet)
+    }
+
+    var hasLayer: Bool { sheet != nil || openVenueID != nil || editStopID != nil }
+
+    /// Whatever lies over the screen: an open row, an open stop or a sheet. One at a time.
+    func closeLayers() {
+        if sheet == .where { leavePlaceForm() }
+        if sheet == .newDay {
+            pendingPlace = nil
+            pendingWords = nil
+        }
+        sheet = nil
+        openVenueID = nil
+        editStopID = nil
+    }
+
+    /// Shows a screen. What lies over the present one is replaced, so that Back does not come back
+    /// to it.
+    func go(_ next: Screen, replace: Bool = false) {
+        let replace = replace || hasLayer
+        closeLayers()
+        screen = next
+        put(replace: replace)
+    }
+
+    private func openLayer(_ open: () -> Void) {
+        let replace = hasLayer
+        closeLayers()
+        open()
+        put(replace: replace)
+    }
+
+    private func put(replace: Bool) {
+        if replace { trail.replace(entry()) } else { trail.push(entry()) }
+    }
+
+    /// Whether `back()` would do anything. False = Back leaves Odyssey.
+    public var canGoBack: Bool {
+        hasLayer || isBusy || trail.entries.dropLast().contains { canShow($0) && !isRepeat($0) }
+    }
+
+    /// Back, however the person asked for it. False = there is nothing to go back to.
+    @discardableResult
+    public func back() -> Bool {
+        canGoBack && trail.back()
+    }
+
+    func goBack(applied: Bool, then: (@MainActor () -> Void)? = nil) {
+        step = Step(applied: applied, then: then)
+        if trail.back() { return }
+        step = nil
+        if !applied { cancelWork() }
+        then?()
+    }
+
+    /// Closes what lies over the screen, at once.
+    func closeLayer(then: (@MainActor () -> Void)? = nil) {
+        guard hasLayer else {
+            then?()
+            return
+        }
+        closeLayers()
+        goBack(applied: true, then: then)
+    }
+
+    /// An entry of an earlier launch, a list that is not kept any more, the question about a place
+    /// that is known by now.
+    private func canShow(_ e: Entry) -> Bool {
+        guard e.run == run else { return false }
+        switch e.screen {
+        case .say: return true
+        case .where: return place == nil
+        case .day: return day != nil
+        case .pick: return searches.contains { $0.id == e.n && $0.state != .busy && isNear($0.place.coordinate) }
+        }
+    }
+
+    /// It is what is on screen already: going there would look as if Back did nothing.
+    private func isRepeat(_ e: Entry) -> Bool {
+        !hasLayer && !e.open && !e.edit && e.sheet == nil && e.screen == screen && (e.screen != .pick || e.n == current?.id)
+    }
+
+    /// The trail has arrived somewhere.
+    public func show(_ e: Entry?) {
+        let own = step
+        if let e, !canShow(e) || (own == nil && isRepeat(e) && !isBusy) {
+            // Nothing to show there: one more step. Without another one, "Say it" always has something.
+            if !trail.back(), !canShow(e) {
+                step = nil
+                cancelWork()
+                closeLayers()
+                n = -1
+                screen = .say
+                trail.replace(entry())
+            }
+            return
+        }
+        step = nil
+        if own?.applied != true { apply(e) }
+        own?.then?()
+    }
+
+    var isBusy: Bool { searching || dayWork == .making }
+
+    private func apply(_ e: Entry?) {
+        guard let e else { return closeLayers() }
+        let moved = e.screen != screen || (e.screen == .pick && e.n != current?.id) || isBusy
+        if moved {
+            cancelWork()
+            dismissMessage()
+            dayError = nil
+        }
+        closeLayers()
+        screen = e.screen
+        if moved {
+            n = searches.firstIndex { $0.id == e.n } ?? -1
+            if e.screen == .pick, let list = current { readyToRead(list) }
+        }
+        // As far as it is still there.
+        if e.open, let lastRow, rows.contains(where: { $0.id == lastRow }) { openVenueID = lastRow }
+        if e.edit, let lastStop, day?.response.stops.contains(where: { $0.id == lastStop }) == true { editStopID = lastStop }
+        if let sheet = e.sheet, Self.reopened.contains(sheet) { self.sheet = sheet }
+    }
+
+    /// Its own words, place and distance; not the time, which has nothing to do with that list.
+    private func readyToRead(_ list: Search) {
+        reach = list.reach
+        if place?.coordinate != list.place.coordinate { changePlace(list.place, list.placeSource) }
+        orderAt = chosen
+    }
+
+    /// Sheets that need nothing but themselves. A question to answer does not come back by itself.
+    private static let reopened: Set<Sheet> = [.where, .when, .reach, .mode, .share, .menu]
+
+    /// The step bar.
+    public func goTo(_ next: Screen) {
+        if next == .day { return openDay() }
+        if next == screen { return closeLayer() }
+        if next == .pick {
+            if shown == nil {
+                guard let last = searches.lastIndex(where: { $0.state == .ok && isNear($0.place.coordinate) }) else { return }
+                n = last
+            }
+            guard let list = current else { return }
+            readyToRead(list)
+        }
+        cancelWork()
+        dismissMessage()
+        dayError = nil
+        go(next)
+    }
+
+    public func openSheet(_ name: Sheet) {
+        openLayer { sheet = name }
+    }
+
+    public func closeSheet() {
+        if sheet != nil { closeLayer() }
+    }
+
+    /// Escape on a keyboard: closes what is open. False = nothing was.
+    @discardableResult
+    public func escape() -> Bool {
+        guard hasLayer else { return false }
+        closeLayer()
+        return true
+    }
+
+    /// The same row again closes it.
+    public func openRow(_ id: String) {
+        if openVenueID == id { return closeLayer() }
+        lastRow = id
+        openLayer { openVenueID = id }
+    }
+
+    public func openStop(_ id: String) {
+        if editStopID == id { return closeLayer() }
+        lastStop = id
+        openLayer { editStopID = id }
+    }
+
+    // MARK: The place
+
+    private func permissionChanged(_ state: LocationPermission) {
+        permission = state
+        defer { onPermissionChange?(state) }
+        if state == .granted, locating == .asking {
+            locating = .finding
+            startFixDeadline()
+        }
+        if state == .denied, locating != .no { return noPlace(blocked: true) }
+        if state != .denied, locationBlocked {
+            locationBlocked = false
+            // Allowed in Settings: that is the answer to the question still on screen.
+            if state == .granted, screen == .where || sheet == .where { useDevice() }
+        }
+    }
+
+    private func startFixDeadline() {
+        fixTimer?.cancel()
+        fixTimer = timers.after(Self.fixDeadline) { [weak self] in self?.noPlace(blocked: false) }
+    }
+
+    /// "Use my location". Nothing runs out while the phone is still asking whether it may.
+    public func useDevice() {
+        guard locating == .no else { return }
+        placeError = nil
+        choices = nil
+        if permission == .denied { return noPlace(blocked: true) }
+        locateSeq += 1
+        let seq = locateSeq
+        locating = permission == .granted ? .finding : .asking
+        if locating == .finding { startFixDeadline() }
+        Task {
+            do {
+                let at = try await location.currentPosition()
+                guard seq == locateSeq else { return }
+                locationBlocked = false
+                here = at
+                // Everything works from here on: what the place is called is not worth waiting for.
+                setPlace(.unnamed(at), source: .device)
+            } catch {
+                guard seq == locateSeq else { return }
+                noPlace(blocked: error as? LocationError == .denied)
+            }
+        }
+    }
+
+    private func noPlace(blocked: Bool) {
+        let onTheWay = findingOnTheWay
+        stopFinding()
+        if blocked { locationBlocked = true } else { placeError = PlaceError(kind: .noFix) }
+        if onTheWay { go(.where, replace: true) }
+    }
+
+    /// "Type a place instead".
+    public func stopFinding() {
+        locateSeq += 1
+        fixTimer?.cancel()
+        locating = .no
+    }
+
+    func leavePlaceForm() {
+        stopFinding()
+        placeAbort?.abort()
+        placeAbort = nil
+        placeBusy = false
+        placeError = nil
+        choices = nil
+    }
+
+    public func typePlace(_ text: String) {
+        let query = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
+        leavePlaceForm()
+        typed = query
+        guard !query.isEmpty else {
+            placeError = PlaceError(kind: .empty)
+            return
+        }
+        let abort = Abort()
+        placeAbort = abort
+        placeBusy = true
+        abort.task = Task {
+            var results: [LocationResult] = []
+            do {
+                results = try await api.searchLocations(query: query)
+            } catch {
+                if abort.aborted { return }
+                if (error as? APIError)?.code != "location_not_found" {
+                    placeBusy = false
+                    placeError = PlaceError(kind: .failed, typed: query, failure: failure(of: error))
+                    return
+                }
+            }
+            if abort.aborted { return }
+            placeBusy = false
+            if results.isEmpty { placeError = PlaceError(kind: .missing, typed: query) }
+            else if results.count == 1 { setPlace(results[0]) }
+            else { choices = results }
+        }
+    }
+
+    /// "Type another place", under several with the same name.
+    public func typeAnother() {
+        choices = nil
+    }
+
+    public func setPlace(_ next: LocationResult, source: PlaceSource = .typed) {
+        leavePlaceForm()
+        // A day can only be in one area, and what is picked is not thrown away without asking.
+        guard isNear(next.coordinate) else {
+            let words = pendingWords
+            openLayer {
+                sheet = .newDay
+                pendingPlace = next
+                pendingSource = source
+                pendingWords = words
+            }
+            return
+        }
+        usePlace(next, source)
+    }
+
+    func usePlace(_ next: LocationResult, _ source: PlaceSource) {
+        let words = pendingWords ?? (screen == .pick ? current?.words : nil)
+        // Before `pendingWords` goes: a layer that closes takes its own words with it.
+        pendingWords = nil
+        changePlace(next, source)
+        if let words { search(words) }
+        else if screen == .where { go(.say, replace: true) }
+        else { closeLayer() }
+    }
+
+    /// Only the place, and what is known about it. Nobody's list, picks or day.
+    func changePlace(_ next: LocationResult, _ source: PlaceSource) {
+        placeSeq += 1
+        place = next
+        placeSource = source
+        // The clock and the weather belong to the place that was left.
+        context = nil
+        zone = nil
+        if source == .device {
+            if here == nil { here = next.coordinate }
+            follow()
+            if Format.isCoordinateLabel(next.label) { askName(next) }
+        } else {
+            unfollow()
+        }
+        loadContext()
+    }
+
+    private func askName(_ at: LocationResult) {
+        let id = placeSeq
+        Task {
+            // Without one, "Near you" is a name too; the position itself is good.
+            if let name = try? await api.reverseGeocode(at.coordinate) { namePlace(id, name) }
+        }
+    }
+
+    /// The name comes after the search has begun, so it changes the label and nothing else.
+    func namePlace(_ id: Int, _ name: LocationResult) {
+        guard id == placeSeq, let old = place else { return }
+        var named = old
+        named.label = name.label
+        named.city = name.city
+        place = named
+        searches = searches.map { search in
+            guard search.place == old else { return search }
+            var search = search
+            search.place = named
+            return search
+        }
+    }
+
+    public func startNewDay() {
+        guard let next = pendingPlace else { return }
+        let words = pendingWords ?? current?.words
+        stopRequests()
+        picks = []
+        day = nil
+        dayMode = nil
+        searches = []
+        n = -1
+        pendingWords = words
+        usePlace(next, pendingSource)
+    }
+
+    public func keepDay() {
+        // They have travelled on and mean to stay with this area: from here on it is a place like a
+        // typed one.
+        if pendingSource == .device, placeSource == .device {
+            placeSource = .typed
+            unfollow()
+        }
+        closeSheet()
+    }
+
+    // MARK: Weather, daylight and the clock at the place
+
+    func loadContext() {
+        guard let at = place?.coordinate else { return }
+        contextSeq += 1
+        let seq = contextSeq
+        let now = timers.now
+        if let known = contexts.first(where: { $0.at.distance(to: at) <= Self.sameContextMeters && now.timeIntervalSince($0.since) < Self.contextMaxAge }) {
+            contextRequest = nil
+            use(known.answer)
+            return
+        }
+        let time = localNow.localTimeString
+        contextRequest = Task {
+            // A line that is not there interrupts nobody.
+            if let answer = try? await api.context(location: at, localTime: time) {
+                contexts = contexts.suffix(4) + [(at: at, answer: answer, since: now)]
+                if seq == contextSeq { use(answer) }
+            }
+            if seq == contextSeq { contextRequest = nil }
+        }
+    }
+
+    private func use(_ answer: ContextResponse) {
+        context = answer
+        let next = answer.timeZone.flatMap { TimeZone(identifier: $0) == nil ? nil : $0 }
+        guard next != zone else { return }
+        let before = localNow
+        zone = next
+        // Nobody has had time to read the list by the wrong clock.
+        if localNow != before { orderAt = chosen }
+    }
+
+    /// Waits, briefly, until we know what time it is at the place. Asking "what is open" by the
+    /// clock in the visitor's hand gets a certain-looking wrong answer: at 7 AM in Los Angeles every
+    /// museum in Lisbon was "closed" at 3 in the afternoon. A time the person picked needs no zone,
+    /// and the phone's own clock is right for where the phone is.
+    func zoneReady() async {
+        guard when == .now, placeSource == .typed, zone == nil else { return }
+        // Nothing under way: the last attempt failed, so this is also the moment to ask again.
+        if contextRequest == nil { loadContext() }
+        guard let request = contextRequest else { return }
+        await withCheckedContinuation { continuation in
+            var waiting: CheckedContinuation<Void, Never>? = continuation
+            func goOn() {
+                waiting?.resume()
+                waiting = nil
+            }
+            let patience = timers.after(Self.zoneWait) { goOn() }
+            Task {
+                await request.value
+                patience.cancel()
+                goOn()
+            }
+        }
+    }
+
+    /// A chosen day that is over: what is asked for next is asked for now.
+    func dropPastTime() {
+        if case .at(let time) = when, time.dateKey < today { when = .now }
+    }
+
+    // MARK: The choices behind the cells
+
+    /// False = that time is over.
+    @discardableResult
+    public func setWhen(_ next: When) -> Bool {
+        if case .at(let time) = next, time.hasPassed(at: localNow) { return false }
+        let again = when == next && !startLate
+        when = next
+        orderAt = chosen
+        closeLayer()
+        if screen == .day, day != nil, !again || dayChanged { plan(from: .day) }
+        return true
+    }
+
+    public func setReach(_ next: Reach) {
+        let before = Search.Settings(reach: reach, dayMode: dayMode)
+        if next == reach { return closeLayer() }
+        reach = next
+        dayMode = nil
+        savePreferences()
+        if screen == .pick, let words = current?.words { startSearch(words, before: before) } else { closeLayer() }
+    }
+
+    public func setDayMode(_ next: TravelMode) {
+        closeLayer()
+        if next == mode, !dayChanged { return }
+        dayMode = next == reach.mode ? nil : next
+        if day != nil { plan(from: .day) }
+    }
+
+    // MARK: Settings
+
+    func savePreferences() {
+        preferences.save(Preferences(units: units, timeFormat: timeFormat, temperatureUnit: temperatureUnit, reach: reach))
+    }
+
+    public func setUnits(_ next: UnitSystem) {
+        units = next
+        savePreferences()
+    }
+
+    public func setTimeFormat(_ next: TimeFormat) {
+        timeFormat = next
+        savePreferences()
+    }
+
+    public func setTemperatureUnit(_ next: TemperatureUnit) {
+        temperatureUnit = next
+        savePreferences()
+    }
+
+    // MARK: The person's own pin
+
+    /// Follows the phone while Odyssey is on screen. Only the pin moves: a walk is not a new request.
+    func follow() {
+        guard !away, locationWatch == nil, permission != .denied else { return }
+        locationWatch = location.watch(
+            onFix: { [weak self] fix in
+                guard let self else { return }
+                if let here, here.distance(to: fix.coordinate) < Self.minMoveMeters { return }
+                here = fix.coordinate
+            },
+            onError: { [weak self] error in
+                if error == .denied { self?.unfollow() }
+            }
+        )
+    }
+
+    func unfollow() {
+        locationWatch?.stop()
+        locationWatch = nil
+    }
+
+    /// Nobody sees the pin, so nothing asks where it is: not even a place that becomes known now.
+    func offScreen() {
+        away = true
+        unfollow()
+    }
+
+    func backOnScreen() {
+        away = false
+        tick()
+        if placeSource == .device, here != nil { follow() }
+    }
+
+    // MARK: The day kept on this phone
+
+    /// Gathered: one event can change several of the things that are kept.
+    private func changed() {
+        guard ready, !keepPlanned else { return }
+        keepPlanned = true
+        Task {
+            keepPlanned = false
+            keep()
+        }
+    }
+
+    private func searchingMayHaveChanged() {
+        guard ready, searching != wasSearching else { return }
+        wasSearching.toggle()
+        changed()
+    }
+
+    private func keep() {
+        // Only what is certain: a search or a plan under way, or a tap that is not confirmed, is not.
+        guard !searching, dayWork == .none else { return }
+        keepFailed = false
+        guard let place, !picks.isEmpty else {
+            if kept != nil { dayStore.clear() }
+            kept = nil
+            return
+        }
+        let stored = StoredDay(
+            changedAt: timers.now, picks: picks, day: day, place: place, placeSource: placeSource,
+            zone: zone, when: when, reach: reach, dayMode: dayMode
+        )
+        keepFailed = !dayStore.save(stored)
+        kept = keepFailed ? nil : stored
+    }
+
+    private func restore(_ stored: StoredDay) {
+        place = stored.place
+        placeSource = stored.placeSource
+        zone = stored.zone.flatMap { TimeZone(identifier: $0) == nil ? nil : $0 }
+        when = stored.when
+        reach = stored.reach
+        dayMode = stored.dayMode
+        picks = stored.picks
+        day = stored.day
+        kept = stored
+        screen = stored.day != nil && !dayChanged ? .day : .say
+    }
+
+    /// "Clear my day". Undo brings it back as long as the message is there.
+    public func clearDay() {
+        let base = editBase ?? Before(day: day, picks: picks)
+        if base.picks.isEmpty, base.day == nil { return }
+        let before = (when: when, dayMode: dayMode)
+        stopRequests()
+        picks = []
+        day = nil
+        dayMode = nil
+        when = .now
+        dayError = nil
+        link = nil
+        go(.say, replace: true)
+        tell(Message(text: "Your day is cleared.", undo: { [weak self] in
+            self?.when = before.when
+            self?.dayMode = before.dayMode
+            self?.putBack(base, showIt: true)
+        }))
+    }
+
+    /// Somebody signed out: this phone may be somebody else's next. Nothing of the day stays, here
+    /// or in storage.
+    public func forgetDay() {
+        stopRequests()
+        leavePlaceForm()
+        unfollow()
+        dismissMessage()
+        placeSeq += 1
+        contextSeq += 1
+        closeLayers()
+        picks = []
+        day = nil
+        dayMode = nil
+        when = .now
+        place = nil
+        here = nil
+        zone = nil
+        context = nil
+        contexts = []
+        contextRequest = nil
+        searches = []
+        n = -1
+        lastWords = ""
+        typed = ""
+        pendingWords = nil
+        pendingPlace = nil
+        dayError = nil
+        link = nil
+        handOver = nil
+        announcement = ""
+        lastRow = nil
+        lastStop = nil
+        dayStore.clear()
+        kept = nil
+        screen = .say
+        trail.replace(entry())
+    }
+
+    func stopRequests() {
+        cancelSearch()
+        planAbort?.abort()
+        planAbort = nil
+        cancelEditRequest()
+        editBase = nil
+        draft = nil
+        dayWork = .none
+        endSlow()
     }
 }

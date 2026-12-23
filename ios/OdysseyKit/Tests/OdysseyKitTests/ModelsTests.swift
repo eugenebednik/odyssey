@@ -2,6 +2,42 @@ import Foundation
 import Testing
 @testable import OdysseyKit
 
+extension Fixtures {
+    /// The venue-search example from docs/api-contract.md, verbatim.
+    static let contractSearchJSON = """
+    {
+      "intent": { "key": "museums", "label": "Museums · today" },
+      "summary": "Four museums within a 20-minute walk. The Museum of Design stays open late tonight.",
+      "venues": [
+        {
+          "id": "ChIJ…",
+          "name": "City Museum of Art",
+          "kind": "Art museum",
+          "blurb": "Free entry after 16:00 today. Allow 90 minutes.",
+          "knownFor": "Impressionist collection and rooftop view",
+          "tryThis": [ { "name": "Water Lilies room", "source": "reviews" } ],
+          "location": { "lat": 38.7139, "lng": -9.1334 },
+          "address": "R. Example 1, Lisboa",
+          "distanceMeters": 450,
+          "walkMinutes": 6,
+          "rating": 4.6,
+          "ratingCount": 1832,
+          "priceLevel": 2,
+          "hours": {
+            "status": "open",
+            "statusText": "Open until 18:00",
+            "alwaysOpen": false,
+            "today": [ { "open": "10:00", "close": "18:00" } ]
+          },
+          "googleMapsUrl": "https://maps.google.com/?cid=…",
+          "websiteUrl": null
+        }
+      ],
+      "meta": { "radiusMeters": 2000, "candidatesChecked": 38, "providers": { "llm": "gemini", "places": "google" } }
+    }
+    """
+}
+
 @Suite("Wire models match docs/api-contract.md")
 struct ModelsTests {
     private func json(_ value: some Encodable) throws -> [String: Any] {
@@ -66,7 +102,6 @@ struct ModelsTests {
         let empty = try APIClient.decode(Venue.self, from: Data(explicitNulls.utf8))
         #expect(empty.knownFor == nil)
         #expect(empty.tryThis.isEmpty)
-        #expect(empty.tryThis.provenanceText == nil)
 
         let both = """
         {"id":"x","name":"N","kind":"K","blurb":"B","knownFor":"Pastéis de nata",
@@ -84,18 +119,6 @@ struct ModelsTests {
         #expect(future[0].source == .wellKnown)
         let encoded = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode([TryThis(name: "X", source: .wellKnown)])) as? [[String: String]])
         #expect(encoded == [["name": "X", "source": "well_known"]])
-    }
-
-    @Test func provenanceLine() {
-        let reviews = TryThis(name: "A", source: .reviews)
-        let known = TryThis(name: "B", source: .wellKnown)
-        #expect([TryThis]().provenanceText == nil)
-        #expect([reviews].provenanceText == "Praised in visitor reviews")
-        #expect([known].provenanceText == "Widely known")
-        // Mixed: reviews win.
-        #expect([known, reviews].provenanceText == "Praised in visitor reviews")
-        #expect([reviews, known].provenanceText == "Praised in visitor reviews")
-        #expect([known, known].provenanceText == "Widely known")
     }
 
     @Test(arguments: [
@@ -169,7 +192,7 @@ struct ModelsTests {
 
     @Test func locationResponses() throws {
         let search = try APIClient.decode(LocationSearchResponse.self, from: Data(#"{"results":[{"label":"Alfama · Lisbon","lat":38.7118,"lng":-9.13}]}"#.utf8))
-        #expect(search.results == [Fixtures.lisbon])
+        #expect(search.results == [LocationResult(label: "Alfama · Lisbon", lat: 38.7118, lng: -9.13)])
         #expect(search.results[0].coordinate == Coordinate(lat: 38.7118, lng: -9.13))
 
         let reverse = try APIClient.decode(ReverseGeocodeResponse.self, from: Data(#"{"location":{"label":"38.7118, -9.1300","lat":38.7118,"lng":-9.13}}"#.utf8))

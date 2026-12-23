@@ -1,69 +1,41 @@
+import OdysseyKit
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
-// MARK: - Glass
+// What more than one screen is made of. What only one screen has is with that screen.
 
-/// `.ody-glass`: rgba(22,24,38,.72) over a blur, 1px hairline, deep shadow, inner top highlight.
-private struct Glass<S: InsettableShape>: ViewModifier {
+// MARK: - Panels
+
+private struct PanelBack<S: InsettableShape>: ViewModifier {
     let shape: S
-    var tintOpacity: Double = 0.72
+    let edges: Edge.Set
 
     func body(content: Content) -> some View {
-        content
-            .background {
-                shape.fill(.ultraThinMaterial)
-                shape.fill(Theme.glassTint.opacity(tintOpacity))
+        content.background {
+            ZStack {
+                shape.fill(Theme.panel).shadow(color: .black.opacity(0.45), radius: 18, y: 10)
+                shape.strokeBorder(Theme.hairline(), lineWidth: 1)
             }
-            .overlay {
-                // inset 0 1px 0 rgba(233,233,237,.06)
-                shape.strokeBorder(
-                    LinearGradient(colors: [Theme.hairline(0.16), Theme.hairline(0.10)], startPoint: .top, endPoint: .bottom),
-                    lineWidth: 1
-                )
-            }
-            .clipShape(shape)
-            .shadow(color: .black.opacity(0.6), radius: 20, x: 0, y: 16)
+            .ignoresSafeArea(edges: edges)
+        }
     }
 }
 
 extension View {
-    func glass<S: InsettableShape>(_ shape: S, tintOpacity: Double = 0.72) -> some View {
-        modifier(Glass(shape: shape, tintOpacity: tintOpacity))
+    /// `reaches`: edges of the screen the panel runs under.
+    func odyPanel(_ shape: some InsettableShape, reaches edges: Edge.Set = []) -> some View {
+        modifier(PanelBack(shape: shape, edges: edges))
     }
 
-    func glass(cornerRadius: CGFloat) -> some View {
-        glass(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-    }
-}
-
-/// Top corners only — the mobile sheets.
-struct SheetShape: InsettableShape {
-    var radius: CGFloat = Theme.Radius.sheet
-    var inset: CGFloat = 0
-
-    func path(in rect: CGRect) -> Path {
-        let r = rect.insetBy(dx: inset, dy: 0)
-        let top = r.minY + inset
-        let corner = max(0, radius - inset)
-        var path = Path()
-        path.move(to: CGPoint(x: r.minX, y: r.maxY))
-        path.addLine(to: CGPoint(x: r.minX, y: top + corner))
-        path.addQuadCurve(to: CGPoint(x: r.minX + corner, y: top), control: CGPoint(x: r.minX, y: top))
-        path.addLine(to: CGPoint(x: r.maxX - corner, y: top))
-        path.addQuadCurve(to: CGPoint(x: r.maxX, y: top + corner), control: CGPoint(x: r.maxX, y: top))
-        path.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
-        path.closeSubpath()
-        return path
-    }
-
-    func inset(by amount: CGFloat) -> SheetShape {
-        SheetShape(radius: radius, inset: inset + amount)
+    func odyPanel(radius: CGFloat) -> some View {
+        odyPanel(RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
 }
 
-/// `.ody-hair`: accent hairline that fades out at both ends.
+/// The line of light on the upper edge of a panel. It fades out at both ends.
 struct AccentHairline: View {
-    var opacity: Double = 1
-
     var body: some View {
         LinearGradient(
             stops: [
@@ -73,241 +45,344 @@ struct AccentHairline: View {
             startPoint: .leading, endPoint: .trailing
         )
         .frame(height: 1)
-        .opacity(opacity)
         .accessibilityHidden(true)
+    }
+}
+
+/// As high as what is in it, and scrolled when there is less room than that.
+struct FittingScroll<Content: View>: View {
+    @ViewBuilder let content: Content
+    @State private var height: CGFloat = 0
+
+    var body: some View {
+        ScrollView {
+            content.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: height)
+    }
+}
+
+/// Side by side while there is room, else under each other.
+struct SideBySide<Content: View>: View {
+    var stacked: Bool
+    var spacing: CGFloat = 8
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let layout = stacked ? AnyLayout(VStackLayout(spacing: spacing)) : AnyLayout(HStackLayout(spacing: spacing))
+        layout { content }
     }
 }
 
 // MARK: - Buttons
 
-/// "Glow button": outlined accent with a soft halo.
-struct GlowButtonStyle: ButtonStyle {
-    var cornerRadius: CGFloat = Theme.Radius.button
-    var horizontalPadding: CGFloat = 16
-    var verticalPadding: CGFloat = 8
+/// Every full button. One on a screen glows: the next thing to do.
+struct OdyButtonStyle: ButtonStyle {
+    enum Look { case plain, glow, danger, quiet }
+
+    var look = Look.plain
+    var minHeight: CGFloat = 50
+    var fills = true
     @Environment(\.isEnabled) private var isEnabled
 
-    func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        configuration.label
-            .odyFont(14, .medium)
-            .foregroundStyle(Theme.accent)
-            .padding(.horizontal, horizontalPadding)
-            .padding(.vertical, verticalPadding)
-            .background(shape.fill(Theme.accent(configuration.isPressed ? 0.28 : 0.08)))
-            .overlay(shape.strokeBorder(Theme.accent, lineWidth: 1))
-            .shadow(color: Theme.accent(configuration.isPressed ? 0.45 : 0.28), radius: 9)
-            .opacity(isEnabled ? 1 : 0.45)
-            .contentShape(shape)
+    init(_ look: Look = .plain, minHeight: CGFloat = 50, fills: Bool = true) {
+        self.look = look
+        self.minHeight = minHeight
+        self.fills = fills
     }
-}
 
-/// Nocturne `.btn-secondary`: transparent with a divider-coloured outline.
-struct SecondaryButtonStyle: ButtonStyle {
-    var cornerRadius: CGFloat = 12
-    @Environment(\.isEnabled) private var isEnabled
+    private var ink: Color {
+        switch look {
+        case .plain: Theme.text
+        case .glow: Theme.accentText
+        case .danger: Theme.warning
+        case .quiet: Theme.textSecondary
+        }
+    }
+
+    private var line: Color {
+        switch look {
+        case .plain: Theme.hairline(0.16)
+        case .glow: Theme.accent
+        case .danger: Theme.warning.opacity(0.5)
+        case .quiet: .clear
+        }
+    }
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+        let glows = look == .glow && isEnabled
         configuration.label
-            .odyFont(14, .medium)
-            .foregroundStyle(Theme.text)
+            .odyFont(15.5, .medium)
+            .multilineTextAlignment(.center)
+            .foregroundStyle(ink)
             .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(shape.fill(Theme.text.opacity(configuration.isPressed ? 0.14 : 0)))
-            .overlay(shape.strokeBorder(Theme.hairline(0.16), lineWidth: 1))
-            .opacity(isEnabled ? 1 : 0.45)
+            .padding(.vertical, 6)
+            .frame(maxWidth: fills ? .infinity : nil, minHeight: minHeight)
+            .background {
+                shape.fill(glows ? Theme.accent(configuration.isPressed ? 0.26 : 0.12) : Theme.text.opacity(configuration.isPressed ? 0.12 : look == .quiet ? 0 : 0.03))
+            }
+            .overlay { shape.strokeBorder(glows ? line : look == .glow ? Theme.hairline(0.16) : line, lineWidth: 1) }
+            .shadow(color: glows ? Theme.accent(0.35) : .clear, radius: 9)
+            .opacity(isEnabled ? 1 : 0.6)
             .contentShape(shape)
     }
 }
 
-/// Nocturne `.btn-ghost`: accent text, no border.
-struct GhostButtonStyle: ButtonStyle {
-    var color: Color = Theme.accent
+/// A word to press. It is as high as a finger needs without pushing its neighbours away.
+struct LinkButtonStyle: ButtonStyle {
+    var color = Theme.accentTextStrong
+    var size: CGFloat = 14.5
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         configuration.label
-            .odyFont(12, .medium)
+            .odyFont(size, .medium)
             .foregroundStyle(color)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 6)
-            .background(shape.fill(Theme.accent(configuration.isPressed ? 0.18 : 0)))
-            .contentShape(shape)
+            .opacity(!isEnabled ? 0.5 : configuration.isPressed ? 0.6 : 1)
+            .frame(minWidth: Theme.hitTarget, minHeight: Theme.hitTarget, alignment: .leading)
+            .contentShape(Rectangle())
     }
 }
 
-/// `.ody-chip2`: accent-outlined pill. The visual stays 30pt tall; the hit area is 44pt.
-struct ChipButton: View {
+/// A sentence with something to press at its end, on the same line when it fits there.
+struct SentenceWithLink: View {
+    let text: String
+    let link: String
+    var color = Theme.muted
+    var size: CGFloat = 13
+    var isEnabled = true
+    let action: () -> Void
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                sentence.fixedSize()
+                button.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                sentence.fixedSize(horizontal: false, vertical: true)
+                button.padding(.top, -6)
+            }
+        }
+        .padding(.vertical, -8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var sentence: some View { Text(text).odyFont(size).lineSpacing(2).foregroundStyle(color) }
+    private var button: some View { Button(link, action: action).buttonStyle(LinkButtonStyle(size: size)).disabled(!isEnabled) }
+}
+
+/// One of a few answers in a sheet. One tap gives it and closes the sheet.
+struct OptionButton: View {
+    let label: String
+    var detail: String?
+    var symbol: String?
+    var chosen = false
+    var centered = false
+    let action: () -> Void
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+        Button(action: action) {
+            HStack(spacing: 10) {
+                if let symbol { Image(systemName: symbol).odyFont(16).foregroundStyle(Theme.accentTextStrong).accessibilityHidden(true) }
+                VStack(alignment: centered ? .center : .leading, spacing: 1) {
+                    Text(label).odyFont(15, .medium).foregroundStyle(chosen ? Theme.accentText : Theme.text)
+                    if let detail { Text(detail).odyFont(12.5).foregroundStyle(Theme.textTertiary) }
+                }
+                .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
+                if chosen, !centered { Image(systemName: "checkmark").odyFont(13, .medium).foregroundStyle(Theme.accentTextStrong).accessibilityHidden(true) }
+            }
+            .padding(.horizontal, centered ? 4 : 14)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background { shape.fill(chosen ? Theme.accent(0.14) : Theme.text.opacity(0.02)) }
+            .overlay { shape.strokeBorder(chosen ? Theme.accent : Theme.hairline(0.14), lineWidth: 1) }
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+/// A line of a list that leads somewhere.
+struct ListRow: View {
+    var symbol: String?
     let title: String
-    var solid = false
+    var detail: String?
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Text(title)
-                .odyFont(12)
-                .foregroundStyle(Theme.accentText)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Capsule().fill(solid ? Theme.glassTint.opacity(0.85) : Theme.accent(0.06)))
-                .overlay(Capsule().strokeBorder(Theme.accent(0.35), lineWidth: 1))
-                .frame(minHeight: Theme.hitTarget)
-                .contentShape(Rectangle())
+            HStack(spacing: 12) {
+                if let symbol { Image(systemName: symbol).odyFont(16).foregroundStyle(Theme.accentTextStrong).frame(minWidth: 28).accessibilityHidden(true) }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).odyFont(15, .medium).foregroundStyle(Theme.text)
+                    if let detail { Text(detail).odyQuiet() }
+                }
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right").odyFont(12, .medium).foregroundStyle(Theme.muted).accessibilityHidden(true)
+            }
+            .padding(.vertical, 9)
+            .frame(minHeight: 47)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(ChipPressStyle())
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
     }
 }
 
-private struct ChipPressStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .shadow(color: Theme.accent(configuration.isPressed ? 0.35 : 0), radius: 8)
-            .brightness(configuration.isPressed ? 0.08 : 0)
-    }
+struct Divider1: View {
+    var body: some View { Rectangle().fill(Theme.hairline(0.09)).frame(height: 1).accessibilityHidden(true) }
 }
 
-/// Compact Nocturne segmented control: mono labels (optionally with a glyph), an accent hairline
-/// under the active side, 30pt tall visually with a 44pt hit target per segment.
-struct OdySegmentedControl<Value: Hashable>: View {
-    struct Segment: Identifiable {
-        let value: Value
-        let label: String
-        var symbol: String?
-        let accessibilityName: String
-        var id: String { accessibilityName }
-    }
+// MARK: - Fields
 
-    let segments: [Segment]
-    let selection: Value
-    var solid = false
-    let onSelect: (Value) -> Void
+/// A field with its button inside, or under it when the text is large.
+struct AskField: View {
+    let label: String
+    let placeholder: String
+    let button: String
+    @Binding var text: String
+    var glows = false
+    var submitLabel = SubmitLabel.search
+    let isFocused: FocusState<Bool>.Binding
+    let submit: () -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(segments) { segment in
-                let active = segment.value == selection
-                Button {
-                    onSelect(segment.value)
-                } label: {
-                    HStack(spacing: 4) {
-                        if let symbol = segment.symbol {
-                            Image(systemName: symbol).font(.system(size: 10, weight: .medium))
-                        }
-                        Text(segment.label).odyMono(active ? Theme.accentText : Theme.mutedDim, size: 10, tracking: 1)
-                    }
-                    .foregroundStyle(active ? Theme.accentText : Theme.mutedDim)
-                    .padding(.horizontal, 9)
-                    .frame(height: 30)
-                    .overlay(alignment: .bottom) {
-                        AccentHairline(opacity: active ? 1 : 0).padding(.horizontal, 5).padding(.bottom, 4)
-                    }
-                    .frame(minHeight: Theme.hitTarget)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(segment.accessibilityName)
-                .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
+        if typeSize.stacksButtons {
+            VStack(spacing: 8) {
+                field.odyField(isFocused: isFocused.wrappedValue)
+                Button(button, action: submit).buttonStyle(OdyButtonStyle(glows ? .glow : .plain))
             }
+        } else {
+            HStack(spacing: 4) {
+                field
+                Button(button, action: submit).buttonStyle(OdyButtonStyle(glows ? .glow : .plain, minHeight: 44, fills: false)).fixedSize()
+            }
+            .padding(.trailing, 5)
+            .odyField(isFocused: isFocused.wrappedValue)
         }
-        .background(
-            Capsule().fill(solid ? Theme.glassTint.opacity(0.85) : Theme.accent(0.06)).frame(height: 30)
-        )
-        .overlay(Capsule().strokeBorder(Theme.accent(0.35), lineWidth: 1).frame(height: 30).allowsHitTesting(false))
-        .fixedSize()
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: selection)
+    }
+
+    private var field: some View {
+        OdyTextField(label: label, placeholder: placeholder, text: $text, submitLabel: submitLabel, isFocused: isFocused, submit: submit)
     }
 }
 
-// MARK: - Input
-
-/// `.ody-in`: 52px glass field, accent caret, glow on focus. `trailing` reserves room for the
-/// button that sits inside the field.
+/// The words of last time are selected when the field gets the focus: typing replaces them, and a
+/// small change is still possible.
 struct OdyTextField: View {
+    let label: String
     let placeholder: String
     @Binding var text: String
-    var minHeight: CGFloat = 52
-    var trailingInset: CGFloat = 56
-    var fill: Color = Theme.inputFill
-    var submitLabel: SubmitLabel = .go
-    let onSubmit: () -> Void
-
-    @FocusState private var isFocused: Bool
+    var submitLabel = SubmitLabel.go
+    let isFocused: FocusState<Bool>.Binding
+    let submit: () -> Void
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Theme.Radius.input, style: .continuous)
-        TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(Theme.mutedDim))
-            .odyFont(15)
+        TextField(label, text: $text, prompt: Text(placeholder).foregroundStyle(Theme.muted))
+            .odyFont(16)
             .foregroundStyle(Theme.text)
-            .tint(Theme.accent)
-            .focused($isFocused)
+            .tint(Theme.accentTextStrong)
+            .textFieldStyle(.plain)
+            .focused(isFocused)
             .submitLabel(submitLabel)
-            .onSubmit(onSubmit)
+            .onSubmit(submit)
             .autocorrectionDisabled()
-            .padding(.leading, 18)
-            .padding(.trailing, trailingInset)
-            .frame(minHeight: minHeight)
-            .background(shape.fill(fill))
-            .overlay(shape.strokeBorder(isFocused ? Theme.accent : Theme.accent(0.28), lineWidth: 1))
-            .shadow(color: Theme.accent(isFocused ? 0.25 : 0.08), radius: isFocused ? 20 : 15)
-            .contentShape(shape)
-            .onTapGesture { isFocused = true }
-            .animation(.easeOut(duration: 0.15), value: isFocused)
+            .accessibilityLabel(label)
+            .padding(.leading, 16)
+            .frame(maxWidth: .infinity, minHeight: 54)
+            .contentShape(Rectangle())
+            .onTapGesture { isFocused.wrappedValue = true }
+            #if canImport(UIKit)
+            .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification)) { note in
+                guard isFocused.wrappedValue, let field = note.object as? UITextField else { return }
+                Task { field.selectAll(nil) }
+            }
+            #endif
+    }
+}
+
+extension View {
+    func odyField(isFocused: Bool = false) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous)
+        return background { shape.fill(Theme.field) }
+            .overlay { shape.strokeBorder(isFocused ? Theme.accent : Theme.hairline(0.2), lineWidth: 1).allowsHitTesting(false) }
+    }
+
+    /// The name over a field.
+    func odyLabel() -> some View {
+        odyFont(13.5).foregroundStyle(Theme.textTertiary).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// What is wrong with an answer, under its field.
+struct WrongText: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text).odyFont(14).lineSpacing(2).foregroundStyle(Theme.warning)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
 // MARK: - Small pieces
 
-/// The logo: a 1.5px accent ring with a dot. No raster assets.
 struct LogoMark: View {
-    var size: CGFloat = 22
+    var size: CGFloat = 20
 
     var body: some View {
         Circle()
             .strokeBorder(Theme.accent, lineWidth: 1.5)
             .frame(width: size, height: size)
-            .overlay(Circle().fill(Theme.accent).padding(size * 0.27))
-            .shadow(color: Theme.accent(0.5), radius: 7)
+            .overlay { Circle().fill(Theme.accentText).padding(size * 0.3) }
+            .shadow(color: Theme.accent(0.5), radius: 6)
             .accessibilityHidden(true)
     }
 }
 
-struct StatusDot: View {
-    let color: Color
-    var size: CGFloat = 6
-
+struct BrandLine: View {
     var body: some View {
-        Circle().fill(color).frame(width: size, height: size).shadow(color: color, radius: 4).accessibilityHidden(true)
-    }
-}
-
-/// Three pulsing dots (`odyDots`, 1.2s, staggered .2s).
-struct PulsingDots: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var animating = false
-
-    var body: some View {
-        HStack(spacing: 4) {
-            ForEach(0..<3, id: \.self) { index in
-                Circle()
-                    .fill(Theme.accent)
-                    .frame(width: 5, height: 5)
-                    .opacity(reduceMotion ? 0.8 : (animating ? 1 : 0.2))
-                    .animation(
-                        reduceMotion ? nil : .easeInOut(duration: 0.6).repeatForever(autoreverses: true).delay(Double(index) * 0.2),
-                        value: animating
-                    )
-            }
+        HStack(spacing: 10) {
+            LogoMark()
+            Text("Odyssey").odyFont(16, .medium).foregroundStyle(Theme.text)
         }
-        .onAppear { animating = true }
-        .accessibilityHidden(true)
     }
 }
 
-/// 2px shimmer bar under the thinking steps (`odyShimmer`, 1.4s).
-struct ShimmerBar: View {
+/// The number a row and its pin share. A tick for what was picked from an earlier list.
+struct NumberBadge: View {
+    let text: String?
+    var lit = false
+    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 30
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.badge, style: .continuous)
+        Group {
+            if let text { Text(text).odyFont(12, .medium, design: .monospaced) } else { Image(systemName: "checkmark").odyFont(12, .medium) }
+        }
+        .foregroundStyle(lit ? Theme.accentText : Theme.textTertiary)
+        // Wider numbers do not exist, and at the largest sizes the words need the room.
+        .frame(width: min(side, 58), height: min(side, 58))
+        .background { shape.fill(lit ? Theme.panelSolid : Theme.badgeFill) }
+        .overlay { shape.strokeBorder(lit ? Theme.accent : .clear, lineWidth: 1.5) }
+        .shadow(color: lit ? Theme.accent(0.4) : .clear, radius: 5)
+    }
+}
+
+/// Something is under way. Only this and the radar move.
+struct BusyLine: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var phase: CGFloat = -1
 
@@ -318,8 +393,8 @@ struct ShimmerBar: View {
                 .offset(x: reduceMotion ? 0 : phase * proxy.size.width)
         }
         .frame(height: 2)
+        .background(Theme.accent(0.25))
         .clipShape(Capsule())
-        .opacity(0.7)
         .onAppear {
             guard !reduceMotion else { return }
             withAnimation(.linear(duration: 1.4).repeatForever(autoreverses: false)) { phase = 1 }
@@ -328,48 +403,96 @@ struct ShimmerBar: View {
     }
 }
 
-/// `odyUp`: fade up 6px over .35s, optionally staggered (70ms per row).
-private struct FadeUp: ViewModifier {
-    let delay: Double
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var shown = false
-
-    func body(content: Content) -> some View {
-        content
-            .opacity(shown ? 1 : 0)
-            .offset(y: shown || reduceMotion ? 0 : 6)
-            .onAppear {
-                withAnimation(reduceMotion ? .easeOut(duration: 0.2) : Theme.Motion.fadeUp.delay(delay)) { shown = true }
-            }
-    }
-}
-
-extension View {
-    func fadeUp(index: Int = 0) -> some View {
-        modifier(FadeUp(delay: Double(index) * Theme.Motion.stagger))
-    }
-}
-
-/// Stat tile: mono label over a 20px value (Weather / Daylight / Distance…).
-struct StatTile: View {
-    let label: String
-    let value: String
-    var caption: String?
+/// A line that stands out from the page: a message, a trip that goes on, a day out of date.
+struct Strip<Trailing: View>: View {
+    let text: String
+    @ViewBuilder let trailing: Trailing
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label).odyMono()
-            Text(value).odyFont(18, .medium, relativeTo: .title3).foregroundStyle(Theme.text)
-            if let caption {
-                Text(caption).odyFont(11, relativeTo: .caption).foregroundStyle(Theme.muted).lineLimit(1)
-            }
+        let layout = typeSize.stacksButtons ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 12))
+        layout {
+            Text(text).odyFont(14).lineSpacing(2).foregroundStyle(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 5)
+            trailing.buttonStyle(LinkButtonStyle())
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(shape.fill(Theme.text.opacity(0.03)))
-        .overlay(shape.strokeBorder(Theme.hairline(0.08), lineWidth: 1))
-        .accessibilityElement(children: .combine)
+        .padding(.vertical, 3)
+        .frame(minHeight: Theme.hitTarget)
+        .background { RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.accent(0.15)) }
+    }
+}
+
+extension Strip where Trailing == EmptyView {
+    init(text: String) { self.init(text: text) { EmptyView() } }
+}
+
+/// Something that did not work, with what is still there and the way to try it again.
+struct ProblemBox<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous)
+        VStack(alignment: .leading, spacing: 4) { content }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background { shape.fill(Theme.warning.opacity(0.06)) }
+            .overlay { shape.strokeBorder(Theme.warning.opacity(0.45), lineWidth: 1) }
+    }
+}
+
+/// The address of a place. A tap copies it.
+struct AddressLine: View {
+    let address: String
+    let rest: String
+    let copied: () -> Void
+
+    var body: some View {
+        #if canImport(UIKit)
+        Button {
+            UIPasteboard.general.string = address
+            copied()
+        } label: {
+            line
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(address), \(rest)")
+        .accessibilityHint("Copies the address")
+        #else
+        line
+        #endif
+    }
+
+    private var line: some View {
+        (Text("\(address) ") + Text(Image(systemName: "doc.on.doc")).foregroundStyle(Theme.accentTextStrong) + Text(" · \(rest)"))
+            .odyQuiet()
+            .multilineTextAlignment(.leading)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+            .padding(.vertical, -12)
+    }
+}
+
+/// What the device is called in "Kept on this phone".
+enum DeviceName {
+    @MainActor static var current: String {
+        #if canImport(UIKit)
+        UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "phone"
+        #else
+        "phone"
+        #endif
+    }
+}
+
+/// "Kept on this phone until Dec 24.", with the way to clear it.
+struct KeptLine: View {
+    let planner: PlannerModel
+
+    var body: some View {
+        if let until = planner.keptUntil {
+            SentenceWithLink(text: "Kept on this \(DeviceName.current) until \(until).", link: "Clear my day") { planner.clearDay() }
+        }
     }
 }

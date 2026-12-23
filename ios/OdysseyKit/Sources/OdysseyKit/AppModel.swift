@@ -1,0 +1,155 @@
+import Foundation
+import Observation
+
+/// Everything the app's screens stand on, wired together: the planner, group trips, a day opened
+/// from a link, and what happens as Odyssey comes onto the screen and leaves it.
+@MainActor
+@Observable
+public final class AppModel {
+    public let planner: PlannerModel
+    public let trips: TripModel
+    public let links: PlanLinkModel
+
+    /// The clock on screen moves this often.
+    public nonisolated static let tickInterval: Duration = .seconds(10)
+
+    @ObservationIgnored private let timers: any Timers
+    @ObservationIgnored private var ticking: Waiting?
+    @ObservationIgnored private var onScreen = false
+
+    public init(
+        api: any OdysseyAPI & TripAPI, location: any DeviceLocation, timers: any Timers = SystemTimers(),
+        preferences: any PreferencesStoring = UserDefaultsPreferences(), dayStore: any DayStore = FileDayStore(),
+        passes: any TripPassStoring = UserDefaultsTripPasses(), leftTrips: any LeftTripStoring = UserDefaultsLeftTrip(),
+        locale: Locale = .autoupdatingCurrent, deviceTimeZone: TimeZone = .autoupdatingCurrent
+    ) {
+        self.timers = timers
+        planner = PlannerModel(
+            api: api, location: location, timers: timers, preferences: preferences, dayStore: dayStore,
+            locale: locale, deviceTimeZone: deviceTimeZone
+        )
+        trips = TripModel(
+            api: api, location: location, surroundings: planner, passes: passes, leftTrips: leftTrips,
+            timers: timers, deviceTimeZone: deviceTimeZone
+        )
+        links = PlanLinkModel(api: api, timers: timers, deviceTimeZone: deviceTimeZone)
+
+        planner.onPermissionChange = { [weak self] state in
+            self?.trips.permissionChanged(state)
+            self?.tripChanged()
+        }
+        // The way to the group is measured from where they are, so it cannot be asked for until they
+        // are somewhere; and again once they are somewhere else.
+        planner.onHere = { [weak self] in self?.trips.keepRoute() }
+        trips.onChange = { [weak self] in self?.tripChanged() }
+    }
+
+    private func tripChanged() {
+        // What the group sees, for "Send the new day to the group". Only the host is asked to.
+        let trip = trips.trip
+        let group: PlannerModel.GroupPlan = trip?.youAreHost == true ? .hosting(trip?.sharedPlan?.plan) : .noTrip
+        if planner.groupPlan != group { planner.groupPlan = group }
+        // Seeing a trip is reason enough to know the way to it, but not to ask for the location:
+        // only where that is allowed already.
+        if trip != nil, trips.viewing, onScreen, planner.permission == .granted { planner.follow() }
+    }
+
+    // MARK: On screen and off
+
+    /// Each time the scene becomes active. The first time also begins: what is kept on this phone is
+    /// read, and who is signed in is asked. It opens no trip and shares nothing.
+    public func cameOnScreen() {
+        guard !onScreen else { return }
+        onScreen = true
+        let first = !planner.ready
+        planner.start()
+        planner.backOnScreen()
+        links.tick()
+        ticking = timers.every(Self.tickInterval) { [weak self] in
+            self?.planner.tick()
+            self?.links.tick()
+        }
+        tripChanged()
+        Task {
+            if first { await trips.restore() }
+            // It may have gone again meanwhile.
+            if onScreen { await trips.backOnScreen() }
+        }
+    }
+
+    /// The scene went to the background. Not for `inactive`: that is also what the question about the
+    /// location makes it. From here on the phone's location is not used, by anything.
+    public func leftScreen() {
+        guard onScreen else { return }
+        onScreen = false
+        ticking?.cancel()
+        ticking = nil
+        planner.offScreen()
+        trips.offScreen()
+    }
+
+    // MARK: Links
+
+    /// A tapped link. False = it is none of ours.
+    @discardableResult
+    public func open(_ url: URL) -> Bool {
+        guard let link = AppLink(url: url) else { return false }
+        planner.escape()
+        switch link {
+        case .trip(let code):
+            links.close()
+            Task { await trips.open(code: code) }
+        case .plan(let id):
+            trips.leaveView()
+            Task { await links.open(id: id) }
+        }
+        return true
+    }
+
+    // MARK: Back
+
+    /// Whether `back()` would do anything. False = the gesture is the system's.
+    public var canGoBack: Bool {
+        planner.sheet != nil || links.openID != nil || trips.viewing || planner.canGoBack
+    }
+
+    /// One step back, however the person asked for it: what lies on top goes first. A trip that is
+    /// left this way goes on.
+    @discardableResult
+    public func back() -> Bool {
+        if planner.sheet != nil { return planner.back() }
+        if links.openID != nil {
+            links.close()
+            return true
+        }
+        if trips.viewing {
+            trips.leaveView()
+            return true
+        }
+        return planner.back()
+    }
+
+    /// What the map shows. Nil = there is nothing to show, so no map is loaded.
+    public func mapScene(compact: Bool = false) -> MapScene? {
+        if let plan = links.link?.plan, links.openID != nil { return links.mapScene(plan) }
+        return trips.viewing ? trips.mapScene : planner.mapScene(compact: compact)
+    }
+}
+
+extension PlanLinkModel {
+    func mapScene(_ plan: TripPlan) -> MapScene? {
+        guard !plan.stops.isEmpty else { return nil }
+        var scene = MapScene(step: "link \(openID ?? "")")
+        scene.pins = plan.stops.enumerated().map { index, stop in
+            ScenePin(
+                id: "stop-\(index)", at: stop.coordinate, label: String(index + 1), name: stop.name, status: "Stop \(index + 1)",
+                rank: index == nextIndex ? .open : .picked, picked: true
+            )
+        }
+        scene.fit = scene.pins.map(\.at)
+        // Straight from stop to stop: a link does not say which roads.
+        scene.path = scene.fit
+        scene.sketch = true
+        return scene
+    }
+}

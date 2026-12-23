@@ -1,15 +1,12 @@
 import CoreGraphics
 import Foundation
 
-/// The radar IS the search area: centred on the user, its edge is the search radius. Both maps
-/// report how many points the radius currently spans, so the sweep, rings and edge label scale
-/// with zoom and animate live while the radius slider moves.
+/// The radar is drawn over the area a search is looking in. Both maps report how many points the
+/// radius currently spans, so that the sweep and the rings scale with the zoom.
 public struct RadarGeometry: Equatable, Sendable {
     /// Beyond this the sweep / rings are skipped: zoomed that far in, the edge is off-screen and
     /// the layers would only cost fill-rate.
     public static let maxDrawnRadiusPoints = 1_400.0
-    /// Below this the radar is a speck; the edge label is hidden rather than overlapping the pin.
-    public static let minLabelledRadiusPoints = 28.0
 
     public var metersPerPoint: Double
 
@@ -22,23 +19,32 @@ public struct RadarGeometry: Equatable, Sendable {
         self.init(metersPerPoint: radiusPoints > 0 ? radiusMeters / radiusPoints : 1)
     }
 
+    /// Whether the radar turns. Only while something is being looked for and somebody can see it:
+    /// otherwise no frame may be asked for at all.
+    public static func turns(searching: Bool, onScreen: Bool, reducedMotion: Bool) -> Bool {
+        searching && onScreen && !reducedMotion
+    }
+
     public func points(forMeters meters: Double) -> Double { meters / metersPerPoint }
     public func meters(forPoints points: Double) -> Double { points * metersPerPoint }
 
     /// On-screen diameter of the radar for a search radius.
     public func diameter(forRadiusMeters meters: Double) -> Double { points(forMeters: meters) * 2 }
 
-    /// The mono radius label sits on the ring's east edge.
-    public func edgeAnchor(center: CGPoint, radiusMeters: Double) -> CGPoint {
-        CGPoint(x: center.x + points(forMeters: radiusMeters), y: center.y)
-    }
-
     public func drawsSweep(radiusMeters: Double) -> Bool {
         let points = points(forMeters: radiusMeters)
         return points >= 8 && points <= Self.maxDrawnRadiusPoints
     }
+}
 
-    public func showsLabel(radiusMeters: Double) -> Bool {
-        points(forMeters: radiusMeters) >= Self.minLabelledRadiusPoints
+extension Coordinate {
+    private static let earthRadius = 6_371_008.8
+
+    /// Along the ground, as the crow flies.
+    public func distance(to other: Coordinate) -> Double {
+        func rad(_ degrees: Double) -> Double { degrees * .pi / 180 }
+        let dLat = rad(other.lat - lat), dLng = rad(other.lng - lng)
+        let h = pow(sin(dLat / 2), 2) + cos(rad(lat)) * cos(rad(other.lat)) * pow(sin(dLng / 2), 2)
+        return 2 * Self.earthRadius * asin(min(1, h.squareRoot()))
     }
 }

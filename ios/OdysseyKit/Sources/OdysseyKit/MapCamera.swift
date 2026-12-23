@@ -3,8 +3,8 @@ import Foundation
 import Observation
 
 // Camera behaviour shared by both map implementations (Google Maps and the keyless placeholder).
-// The map is always freely pannable / zoomable; the camera is only moved programmatically at
-// well-defined moments, expressed here as commands so the rules are unit-tested.
+// The map is always freely pannable / zoomable; the app only moves it at well-defined moments, and
+// those rules are here so that they can be tested.
 
 private let metersPerDegreeLatitude = 111_320.0
 
@@ -15,7 +15,7 @@ private func metersPerDegreeLongitude(at latitude: Double) -> Double {
 
 // MARK: - Geometry
 
-/// A latitude / longitude box. Does not handle the antimeridian — search radii top out at 50 km.
+/// A latitude / longitude box. Does not handle the antimeridian: a day is in one area.
 public struct GeoBounds: Equatable, Sendable {
     public var south: Double
     public var west: Double
@@ -61,184 +61,134 @@ public struct GeoBounds: Equatable, Sendable {
         (south...north).contains(coordinate.lat) && (west...east).contains(coordinate.lng)
     }
 
-    /// Shrunk towards the centre by a fraction of each dimension (0.1 = 10 % off every edge).
-    public func insetBy(fraction: Double) -> GeoBounds {
-        let dLat = (north - south) * fraction
-        let dLng = (east - west) * fraction
-        return GeoBounds(south: south + dLat, west: west + dLng, north: north - dLat, east: east - dLng)
-    }
 }
 
-/// Screen space covered by chrome: the top controls and the bottom sheet. Pins are framed
+/// How much of the map the things that lie over it cover, from each edge. Everything is framed
 /// inside what is left.
 public struct MapPadding: Equatable, Sendable {
     public var top: Double
     public var bottom: Double
-    /// Covered along the leading edge — the landscape sidebar. Zero in portrait, where the
-    /// panel sits along the bottom instead.
     public var leading: Double
+    public var trailing: Double
 
-    public init(top: Double = 0, bottom: Double = 0, leading: Double = 0) {
+    public init(top: Double = 0, bottom: Double = 0, leading: Double = 0, trailing: Double = 0) {
         self.top = top
         self.bottom = bottom
         self.leading = leading
+        self.trailing = trailing
+    }
+
+    /// What is left of the map beside the column or the sheet and the step bar, from their real
+    /// rectangles: they are as high and as wide as their content and the text size make them.
+    /// Every one of them stands at an edge, so each is cut off on the side that leaves the most.
+    /// `minX` counts as leading: mirror the rectangles for a right-to-left layout.
+    public static func freeArea(of map: CGRect, covers: [CGRect], margin: Double = 28) -> MapPadding {
+        func area(_ rect: CGRect) -> Double { rect.isNull ? 0 : rect.width * rect.height }
+        func rect(_ left: Double, _ top: Double, _ right: Double, _ bottom: Double) -> CGRect {
+            CGRect(x: left, y: top, width: max(0, right - left), height: max(0, bottom - top))
+        }
+        var free = map
+        for cover in covers.sorted(by: { area($0) > area($1) }) {
+            guard cover.minX < free.maxX, cover.maxX > free.minX, cover.minY < free.maxY, cover.maxY > free.minY else { continue }
+            let cuts = [
+                rect(cover.maxX, free.minY, free.maxX, free.maxY), rect(free.minX, free.minY, cover.minX, free.maxY),
+                rect(free.minX, cover.maxY, free.maxX, free.maxY), rect(free.minX, free.minY, free.maxX, cover.minY),
+            ]
+            free = cuts.dropFirst().reduce(cuts[0]) { area($1) > area($0) ? $1 : $0 }
+        }
+        // All of it is covered: then the middle of the map is as good as any other place.
+        guard area(free) > 0 else { return MapPadding() }
+        return MapPadding(
+            top: free.minY - map.minY + margin, bottom: map.maxY - free.maxY + margin,
+            leading: free.minX - map.minX + margin, trailing: map.maxX - free.maxX + margin
+        )
+    }
+
+    /// What the camera keeps clear around the points it fits: the panels, and the pins themselves,
+    /// which stand 42 points above their place.
+    public func forFitting(in size: CGSize) -> MapPadding {
+        let width = size.width - leading - trailing, height = size.height - top - bottom
+        let side = min(70, max(28, width * 0.08))
+        return MapPadding(
+            top: top + min(72, 42 + height * 0.05), bottom: bottom + min(48, max(20, height * 0.08)),
+            leading: leading + side, trailing: trailing + side
+        )
+    }
+
+    /// The same area as a rectangle in points of the map, for the names on the pins.
+    public func freeRect(in size: CGSize) -> CGRect {
+        CGRect(
+            x: leading, y: top,
+            width: max(0, size.width - leading - trailing), height: max(0, size.height - top - bottom)
+        )
     }
 }
 
-public enum MapCameraCommand: Equatable, Sendable {
-    /// Centre on the user and frame the search radius.
-    case frame(center: Coordinate, radiusMeters: Double)
-    /// Fit these bounds inside the padded viewport (results + user).
-    case fit(GeoBounds)
-    /// Pan to a coordinate, keeping the zoom (re-centre).
-    case moveTo(Coordinate)
-    /// Zoom out to the radar only if it has outgrown the visible area (live radius slider).
-    case ensureRadar(center: Coordinate, radiusMeters: Double)
-    /// Bring a coordinate into view — only acted on if it is currently off-screen, in which
-    /// case the map fits `bounds` (user + venue, so the route is visible end to end).
-    case reveal(Coordinate, bounds: GeoBounds)
+/// Whether the panel is a sheet over the map or a column beside it.
+///
+/// The question is the width actually given, not the orientation: an iPad in Split View is
+/// landscape while holding a slice narrower than a phone, and an iPad in portrait is wider than a
+/// phone held sideways. Orientation gets both of those wrong.
+public enum PanelLayout {
+    public static func hasColumn(_ size: CGSize) -> Bool { size.width >= 700 }
+    /// A phone on its side: what is not needed there goes.
+    public static func isSideways(_ size: CGSize) -> Bool { size.height <= 520 }
+    public static func columnWidth(_ size: CGSize) -> Double { isSideways(size) ? 432 : 410 }
 }
 
 // MARK: - Camera model
 
+/// When the map moves by itself. It fits what a scene has to have in view: on each new step of the
+/// person's own, when a row, stop or person is opened, and otherwise only for as long as the person
+/// has not moved the map.
 @MainActor
 @Observable
 public final class MapCameraModel {
-    /// Pins this close to the edge of the visible region count as off-screen.
-    public nonisolated static let revealEdgeFraction = 0.06
-    /// The full-height sheet (640) would leave no map to frame; padding stops growing here.
-    public nonisolated static let maxBottomPadding = 440.0
+    /// Fitting never comes closer than this, however near to each other the points are.
+    public nonisolated static let closestMeters = 500.0
 
-    /// True once the user has dragged / zoomed the map away from a programmatic framing —
-    /// drives the re-centre button.
+    /// True once the person has dragged or zoomed the map: "Show all" appears, and the map no
+    /// longer moves by itself.
     public private(set) var hasPannedAway = false
-    /// Latest programmatic camera move. Views act on it when `commandID` changes.
-    public private(set) var command: MapCameraCommand?
-    public private(set) var commandID = 0
-    /// Height of the top controls incl. the status bar — measured and set by the view.
-    public var topInset: Double = 0
-
-    @ObservationIgnored public private(set) var user: Coordinate?
-    @ObservationIgnored public private(set) var radiusMeters: Double = Radius.default.meters
-    @ObservationIgnored private var results: [Coordinate] = []
+    /// What to fit inside the free part of the map. Views act on it when `moveID` changes.
+    public private(set) var target: GeoBounds?
+    public private(set) var moveID = 0
+    @ObservationIgnored private var scene: MapScene?
 
     public init() {}
 
-    // MARK: Reported by the map view
-
-    /// A gesture (not a programmatic animation) moved the camera.
+    /// A gesture (not an animation of ours) moved the camera.
     public func userDidMoveMap() {
-        guard user != nil else { return }
+        guard scene != nil else { return }
         hasPannedAway = true
     }
 
-    // MARK: Driven by the planner
-
-    /// A location was set (device fix or manual): centre on it. `nil` returns to the gate.
-    public func setUser(_ user: Coordinate?, radiusMeters: Double) {
-        self.user = user
-        self.radiusMeters = radiusMeters
-        results = []
-        guard let user else {
-            command = nil
+    /// Call whenever the scene changes; nil = there is no map now.
+    public func show(_ next: MapScene?) {
+        let before = scene
+        scene = next
+        guard let next else {
+            target = nil
             hasPannedAway = false
             return
         }
-        issue(.frame(center: user, radiusMeters: radiusMeters))
+        if next.step != before?.step || (next.focus != before?.focus && next.focus != nil) { return showAll() }
+        // Somebody came onto the map or left it, or a row was closed.
+        if !hasPannedAway, next.focus != before?.focus || next.people.map(\.id) != before?.people.map(\.id) { showAll() }
     }
 
-    /// The radius changed. Without results the circle is re-framed; with results the search
-    /// re-runs and `showResults` follows.
-    public func setRadius(_ meters: Double, reframe: Bool = true) {
-        let grew = meters > radiusMeters
-        radiusMeters = meters
-        guard let user else { return }
-        guard reframe, results.isEmpty else {
-            // Live slider previews and unit switches leave the camera alone — unless the radar
-            // has outgrown the viewport, which only the view can tell.
-            if grew {
-                command = .ensureRadar(center: user, radiusMeters: meters)
-                commandID += 1
-            }
-            return
-        }
-        issue(.frame(center: user, radiusMeters: meters))
+    /// The free part of the map has another size: the sheet was pulled, the phone was turned.
+    public func freeAreaChanged() {
+        if !hasPannedAway { showAll() }
     }
 
-    /// After a search: fit results + user. No results → back to the radius framing.
-    public func showResults(_ venues: [Coordinate], includingRadar: Bool = false) {
-        guard let user else { return }
-        results = venues
-        guard var bounds = GeoBounds(coordinates: venues + [user]), !venues.isEmpty else {
-            issue(.frame(center: user, radiusMeters: radiusMeters))
-            return
-        }
-        if includingRadar {
-            // After a radius change the whole (new) search area should be on screen too.
-            let radar = GeoBounds(center: user, radiusMeters: radiusMeters)
-            bounds = bounds.including(radar.southWest).including(radar.northEast)
-        }
-        issue(.fit(bounds))
-    }
-
-    /// A day plan: fit the whole loop (route geometry, stops and the user).
-    public func showPlan(route: [Coordinate]) {
-        guard let user, let bounds = GeoBounds(coordinates: route + [user]) else { return }
-        issue(.fit(bounds))
-    }
-
-    /// "Back to results": frame the venues again.
-    public func showResultsAgain() {
-        showResults(results)
-    }
-
-    /// "New request": back to the radius framing around the user.
-    public func clearResults() {
-        results = []
-        guard let user else { return }
-        issue(.frame(center: user, radiusMeters: radiusMeters))
-    }
-
-    /// A venue was selected: bring it into view if needed. Never resets `hasPannedAway` —
-    /// the view decides whether any movement happens at all.
-    public func reveal(_ venue: Coordinate) {
-        guard let user, let bounds = GeoBounds(coordinates: [user, venue]) else { return }
-        command = .reveal(venue, bounds: bounds)
-        commandID += 1
-    }
-
-    /// The re-centre button: back to the user's position, keeping the zoom.
-    public func recenter() {
-        guard let user else { return }
-        issue(.moveTo(user))
-    }
-
-    private func issue(_ new: MapCameraCommand) {
-        command = new
-        commandID += 1
+    /// "Show all"
+    public func showAll() {
+        guard let bounds = scene.flatMap({ GeoBounds(coordinates: $0.fit) }) else { return }
+        let least = GeoBounds(center: bounds.center, radiusMeters: Self.closestMeters / 2)
+        target = bounds.including(least.southWest).including(least.northEast)
+        moveID += 1
         hasPannedAway = false
-    }
-
-    // MARK: Pure rules
-
-    /// Padding for a given sheet height: the map frames content between the top controls and
-    /// the sheet, but stops following the sheet past its "selected" height.
-    public func padding(forSheetHeight sheetHeight: Double) -> MapPadding {
-        MapPadding(top: max(0, topInset), bottom: min(max(0, sheetHeight), Self.maxBottomPadding))
-    }
-
-    /// Whether a `.reveal` should move the camera, given the region currently visible inside
-    /// the padding. Unknown region → move, so a selection is never left hidden.
-    /// Whether the radar no longer fits inside the visible region.
-    public nonisolated static func radarOutgrows(center: Coordinate, radiusMeters: Double, visible: GeoBounds?) -> Bool {
-        guard let visible else { return true }
-        let box = GeoBounds(center: center, radiusMeters: radiusMeters)
-        return !(visible.contains(box.southWest) && visible.contains(box.northEast))
-    }
-
-    public nonisolated static func needsReveal(_ coordinate: Coordinate, visible: GeoBounds?) -> Bool {
-        guard let visible else { return true }
-        return !visible.insetBy(fraction: revealEdgeFraction).contains(coordinate)
     }
 }
 
@@ -248,11 +198,8 @@ public final class MapCameraModel {
 /// pan / zoom / fit behaviour Google Maps provides, so both maps feel the same.
 public struct FlatMapCamera: Equatable, Sendable {
     public static let minMetersPerPoint = 0.25
-    /// Far enough out for a 160 km radar on a phone.
+    /// Far enough out for an hour's drive on a phone.
     public static let maxMetersPerPoint = 4_000.0
-    /// Fitting never zooms in tighter than this, however close the pins are.
-    public static let minFitSpanMeters = 300.0
-
     public var center: Coordinate
     public var metersPerPoint: Double
 
@@ -266,16 +213,14 @@ public struct FlatMapCamera: Equatable, Sendable {
         return min(maxMetersPerPoint, max(minMetersPerPoint, metersPerPoint))
     }
 
-    /// The point `center` maps to: the middle of the unobscured part of the viewport.
-    ///
-    /// Horizontal matters in landscape, where the sidebar covers the leading edge: without it
-    /// the user pin and the radar sit behind the panel, which is where they were before this
-    /// existed.
+    /// The point `center` maps to: the middle of the free part of the map. Without the padding the
+    /// start and the pins would sit behind the panel.
     public static func focus(in size: CGSize, padding: MapPadding) -> CGPoint {
         let top = min(padding.top, Double(size.height))
         let bottom = max(top, Double(size.height) - padding.bottom)
         let leading = min(padding.leading, Double(size.width))
-        return CGPoint(x: (leading + Double(size.width)) / 2, y: (top + bottom) / 2)
+        let trailing = max(leading, Double(size.width) - padding.trailing)
+        return CGPoint(x: (leading + trailing) / 2, y: (top + bottom) / 2)
     }
 
     public func point(for coordinate: Coordinate, in size: CGSize, padding: MapPadding) -> CGPoint {
@@ -295,7 +240,7 @@ public struct FlatMapCamera: Equatable, Sendable {
         )
     }
 
-    /// On-screen length of a distance in metres (radius circle, ranging rings).
+    /// On-screen length of a distance in metres (the radar's circle).
     public func points(forMeters meters: Double) -> Double {
         meters / metersPerPoint
     }
@@ -316,43 +261,10 @@ public struct FlatMapCamera: Equatable, Sendable {
         return FlatMapCamera(center: center, metersPerPoint: metersPerPoint / scale)
     }
 
-    public func moved(to coordinate: Coordinate) -> FlatMapCamera {
-        FlatMapCamera(center: coordinate, metersPerPoint: metersPerPoint)
-    }
-
-    /// Camera that shows all of `bounds` inside the padded viewport with `margin` points to spare.
-    public static func fitting(_ bounds: GeoBounds, in size: CGSize, padding: MapPadding, margin: Double = 36) -> FlatMapCamera {
-        let width = max(40, Double(size.width) - padding.leading - margin * 2)
+    /// Camera that shows all of `bounds` inside the free part, with `margin` points to spare.
+    public static func fitting(_ bounds: GeoBounds, in size: CGSize, padding: MapPadding, margin: Double = 8) -> FlatMapCamera {
+        let width = max(40, Double(size.width) - padding.leading - padding.trailing - margin * 2)
         let height = max(40, Double(size.height) - padding.top - padding.bottom - margin * 2)
-        let spanX = max(minFitSpanMeters, bounds.widthMeters)
-        let spanY = max(minFitSpanMeters, bounds.heightMeters)
-        return FlatMapCamera(center: bounds.center, metersPerPoint: max(spanX / width, spanY / height))
-    }
-
-    /// Region visible between the top controls and the sheet.
-    public func visibleBounds(in size: CGSize, padding: MapPadding) -> GeoBounds {
-        let top = min(padding.top, Double(size.height))
-        let bottom = max(top, Double(size.height) - padding.bottom)
-        let northWest = coordinate(at: CGPoint(x: padding.leading, y: top), in: size, padding: padding)
-        let southEast = coordinate(at: CGPoint(x: Double(size.width), y: bottom), in: size, padding: padding)
-        return GeoBounds(south: southEast.lat, west: northWest.lng, north: northWest.lat, east: southEast.lng)
-    }
-
-    /// Applies a programmatic command. `.reveal` only moves when the target is off-screen.
-    public func applying(_ command: MapCameraCommand, in size: CGSize, padding: MapPadding) -> FlatMapCamera {
-        switch command {
-        case .frame(let center, let radiusMeters):
-            return Self.fitting(GeoBounds(center: center, radiusMeters: radiusMeters), in: size, padding: padding, margin: 24)
-        case .fit(let bounds):
-            return Self.fitting(bounds, in: size, padding: padding)
-        case .moveTo(let coordinate):
-            return moved(to: coordinate)
-        case .ensureRadar(let center, let radiusMeters):
-            guard MapCameraModel.radarOutgrows(center: center, radiusMeters: radiusMeters, visible: visibleBounds(in: size, padding: padding)) else { return self }
-            return Self.fitting(GeoBounds(center: center, radiusMeters: radiusMeters), in: size, padding: padding, margin: 24)
-        case .reveal(let coordinate, let bounds):
-            guard MapCameraModel.needsReveal(coordinate, visible: visibleBounds(in: size, padding: padding)) else { return self }
-            return Self.fitting(bounds, in: size, padding: padding)
-        }
+        return FlatMapCamera(center: bounds.center, metersPerPoint: max(bounds.widthMeters / width, bounds.heightMeters / height))
     }
 }

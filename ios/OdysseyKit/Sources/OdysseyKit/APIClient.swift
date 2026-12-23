@@ -2,42 +2,74 @@ import Foundation
 
 // MARK: - Errors
 
-public enum APIError: Error, Equatable, Sendable {
-    case unauthenticated(message: String)
-    case tokenExpired(message: String)
-    case validation(message: String, details: [String: [String]])
-    case notFound(code: String, message: String)
-    /// The trip is gone and you were in it: the host ended it early.
-    case tripEnded(message: String)
-    case rateLimited(retryAfter: TimeInterval?, message: String)
-    case upstream(message: String)
-    case server(status: Int, code: String, message: String)
-    case transport(message: String)
-    case decoding(message: String)
+/// Everything that can go wrong with a request, as the API names it: `code` is what to decide on.
+public struct APIError: Error, Equatable, Sendable {
+    /// The API's own code, or one of ours: `network_error`, `timeout`, `decoding_failed`.
+    public var code: String
+    /// 0 when there was no answer at all.
+    public var status: Int
+    /// The API's own words. Not for the screen as they are: see `userMessage`.
+    public var message: String
+    public var details: [String: [String]]
+    /// Seconds, from `Retry-After` on 429.
+    public var retryAfter: TimeInterval?
 
-    /// Short copy that is safe to show in the UI.
+    public init(code: String, status: Int, message: String = "", details: [String: [String]] = [:], retryAfter: TimeInterval? = nil) {
+        self.code = code
+        self.status = status
+        self.message = message
+        self.details = details
+        self.retryAfter = retryAfter
+    }
+
+    static let offline = APIError(code: "network_error", status: 0, message: "Network request failed.")
+    static let tooSlow = APIError(code: "timeout", status: 0, message: "The request took too long.")
+
+    /// Whether doing exactly the same thing again can work: no connection, too many requests, or a
+    /// server that is having trouble. Everything else needs something to change first.
+    public var canRetry: Bool {
+        // A 503, but not a passing one: this deployment has no such sign-in.
+        if code == "sign_in_unavailable" { return false }
+        return status == 0 || status == 429 || status >= 500
+    }
+
+    /// Short copy that is safe to show.
     public var userMessage: String {
-        switch self {
-        case .unauthenticated, .tokenExpired:
-            return "Your session expired. Please try again."
-        case .validation(let message, let details):
-            return details.values.first?.first ?? message
-        case .notFound(let code, let message):
-            return code == "location_not_found" ? "I couldn’t find that place. Try a city or neighbourhood." : message
-        case .tripEnded(let message):
-            return message
-        case .rateLimited(let retryAfter, _):
-            if let retryAfter, retryAfter > 0 { return "Too many requests — try again in \(Int(retryAfter.rounded(.up)))s." }
-            return "Too many requests — try again in a moment."
-        case .upstream:
-            return "The venue service is unavailable right now. Try again shortly."
-        case .server:
-            return "Something went wrong on our side. Try again."
-        case .transport:
-            return "Can’t reach Odyssey. Check your connection."
-        case .decoding:
-            return "Odyssey sent something I couldn’t read."
+        switch code {
+        case "network_error": return "You seem to be offline."
+        case "timeout": return "It took too long."
+        case "rate_limited":
+            guard let retryAfter, retryAfter > 0 else { return "That was a lot at once. Try again in a moment." }
+            return "That was a lot at once. Try again in \(Format.plural(Int(retryAfter.rounded(.up)), "second"))."
+        case "location_not_found": return "I couldn't find that place. Try a city or neighbourhood."
+        case "validation_failed": return details.sorted { $0.key < $1.key }.first?.value.first ?? message
+        case "upstream_failed": return "Venue data is unavailable right now. Try again shortly."
+
+        // Group trips and accounts. The API writes these for people to read, so the useful ones are
+        // worth saying rather than flattening.
+        case "trip_ended": return "The host ended this trip."
+        case "trip_not_found": return "This invite doesn't work any more."
+        case "not_a_member": return "Open the invite link again to rejoin this trip."
+        case "not_the_host": return "Only the person who started this trip can end it."
+        case "trip_full": return "This trip is full. Ask your friend to make room."
+        case "sign_in_required": return "Sign in to start a group trip."
+        case "sign_in_unavailable": return "That way of signing in is not set up yet."
+        case "identity_rejected": return "That sign-in could not be verified. Try again."
+
+        default:
+            // The API's own message beats a shrug, but only for the errors it writes for people. A
+            // 5xx can carry internals, and those are never shown, whatever the server said.
+            if (1..<500).contains(status) {
+                let said = message.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !said.isEmpty { return said }
+            }
+            return status >= 500 ? "Something went wrong on our side. Try again in a moment." : "Something went wrong. Please try again."
         }
+    }
+
+    /// The same for any error. One that is not the API's is a fault of our own.
+    public static func describe(_ error: Error) -> String {
+        (error as? APIError)?.userMessage ?? "Odyssey hit an unexpected problem. Closing it and opening it again usually clears it."
     }
 }
 
@@ -51,13 +83,14 @@ public protocol HTTPTransport: Sendable {
 public struct URLSessionTransport: HTTPTransport {
     private let session: URLSession
 
-    /// Ephemeral by default: no cookies, no disk cache — the app keeps no user data.
+    /// Ephemeral by default: no cookies, no disk cache.
     public init(session: URLSession? = nil) {
         if let session {
             self.session = session
         } else {
             let configuration = URLSessionConfiguration.ephemeral
-            configuration.timeoutIntervalForRequest = 30
+            // Each request says how long it may take; this only must not be shorter.
+            configuration.timeoutIntervalForRequest = 60
             configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
             self.session = URLSession(configuration: configuration)
         }
@@ -74,27 +107,63 @@ public struct URLSessionTransport: HTTPTransport {
 
 // MARK: - API surface
 
-/// What the planner needs from the backend; `APIClient` in production, fakes in tests.
+/// What planning, a shared day and the legal texts need from the backend; `APIClient` in
+/// production, a fake in tests.
 public protocol OdysseyAPI: Sendable {
+    /// Gets the session before anybody needs it. It is also what wakes the API, which can take
+    /// seconds, while the person is still typing.
+    func warmUp() async
     func searchLocations(query: String) async throws -> [LocationResult]
     func reverseGeocode(_ coordinate: Coordinate) async throws -> LocationResult
     func context(location: Coordinate, localTime: String) async throws -> ContextResponse
     func searchVenues(_ request: VenueSearchRequest) async throws -> VenueSearchResponse
     func travelTimes(_ request: TravelTimesRequest) async throws -> TravelTimesResponse
-    func plan(_ request: PlanRequest) async throws -> PlanResult
-    /// Keeps the plan for 30 days under a link anyone can open. Pressing Share is the request.
-    func createPlanLink(title: String, plan: PlanLinkPlan) async throws -> CreatedPlanLink
+    func plan(_ request: PlanRequest) async throws -> DayPlan
+    func planPdf(_ request: PlanPdfRequest) async throws -> Data
+    /// Keeps the day for 30 days under a link anyone can open. Pressing Share is the request.
+    func createPlanLink(title: String, plan: TripPlan) async throws -> CreatedPlanLink
+    func planLink(id: String) async throws -> PlanLink
     /// Public endpoint: no session, no token.
     func legal(ifNoneMatch etag: String?) async throws -> LegalFetch
 }
 
+/// What accounts and group trips need from it.
+public protocol TripAPI: Sendable {
+    var isSignedIn: Bool { get async }
+    var signInProviders: [String] { get async }
+    func loadSignInProviders() async throws -> [String]
+    func signIn(provider: String, idToken: String, name: String?) async throws -> Account
+    func signOut() async
+    func me() async throws -> Account
+    func deleteAccount() async throws
+    func createTrip(name: String) async throws -> TripResponse
+    func myTrips() async throws -> [Trip]
+    func joinTrip(code: String, displayName: String) async throws -> TripResponse
+    /// Whether an invite still leads anywhere, asked before anybody types a name for it.
+    func tripIsOpen(code: String) async throws -> Bool
+    func trip(code: String, pass: String) async throws -> Trip
+    func putPosition(code: String, pass: String, lat: Double, lng: Double, accuracyM: Int?) async throws -> Trip
+    func stopSharing(code: String, pass: String) async throws -> Trip
+    func leaveTrip(code: String, pass: String) async throws
+    func endTrip(code: String, pass: String) async throws
+    func sharePlan(code: String, pass: String, title: String, plan: TripPlan) async throws -> Trip
+    func unsharePlan(code: String, pass: String) async throws -> Trip
+    func memberRoute(code: String, pass: String, origin: Coordinate, mode: TravelMode, localTime: String, stopIndex: Int?) async throws -> MemberRoute
+}
+
 // MARK: - Client
 
-public actor APIClient: OdysseyAPI {
+public actor APIClient: OdysseyAPI, TripAPI {
     public static let defaultBaseURL = URL(string: "http://localhost:8080")!
 
     /// Refresh this long before `expiresAt` so a request never leaves with a dying token.
     static let expiryLeeway: TimeInterval = 30
+    /// How long an answer may take, in seconds.
+    static let timeout: TimeInterval = 15
+    /// A search and a plan ask a language model and Google first.
+    static let slowTimeout: TimeInterval = 35
+    /// The first request of a launch can find the API asleep.
+    static let sessionTimeout: TimeInterval = 30
 
     private let baseURL: URL
     private let transport: HTTPTransport
@@ -148,7 +217,7 @@ public actor APIClient: OdysseyAPI {
     /// before believing any of it.
     public func signIn(provider: String, idToken: String, name: String?) async throws -> Account {
         var body: [String: String] = ["provider": provider, "idToken": idToken]
-        if let name, !name.isEmpty { body["name"] = name }
+        if let name, !name.isEmpty { body["name"] = String(name.prefix(40)) }
 
         let payload = try JSONEncoder().encode(body)
         let (data, response) = try await perform(makeRequest("v1/auth/sign-in", payload: payload, token: try await validToken()))
@@ -171,7 +240,7 @@ public actor APIClient: OdysseyAPI {
         return try Self.decode(Wrapper.self, from: data).account
     }
 
-    /// Erasure: the account, its trips, everyone's position inside them, and its saved plans.
+    /// Erasure: the account, its trips, and everyone's positions inside them.
     public func deleteAccount() async throws {
         _ = try await send("v1/me", payload: nil, method: "DELETE")
         signOut()
@@ -180,7 +249,7 @@ public actor APIClient: OdysseyAPI {
     // MARK: Group trips
 
     public func createTrip(name: String) async throws -> TripResponse {
-        let payload = try JSONEncoder().encode(["name": name])
+        let payload = try JSONEncoder().encode(["name": String(name.prefix(60))])
         let (data, _) = try await send("v1/trips", payload: payload)
         return try Self.decode(TripResponse.self, from: data)
     }
@@ -192,14 +261,24 @@ public actor APIClient: OdysseyAPI {
     }
 
     public func joinTrip(code: String, displayName: String) async throws -> TripResponse {
-        let payload = try JSONEncoder().encode(["displayName": displayName])
-        let (data, _) = try await send("v1/trips/\(code)/join", payload: payload)
+        let payload = try JSONEncoder().encode(["displayName": String(displayName.prefix(40))])
+        let (data, _) = try await send("\(Self.path(ofTrip: code))/join", payload: payload)
         return try Self.decode(TripResponse.self, from: data)
+    }
+
+    /// The answer is yes or no: not what the trip is called, whose it is, or how many are in it.
+    public func tripIsOpen(code: String) async throws -> Bool {
+        do {
+            _ = try await send("\(Self.path(ofTrip: code))/open", payload: nil, method: "GET")
+            return true
+        } catch let error as APIError where error.code == "trip_not_found" || error.code == "trip_ended" {
+            return false
+        }
     }
 
     public func trip(code: String, pass: String) async throws -> Trip {
         struct Wrapper: Decodable { let trip: Trip }
-        let (data, _) = try await send("v1/trips/\(code)", payload: nil, method: "GET", headers: Self.pass(pass))
+        let (data, _) = try await send("\(Self.path(ofTrip: code))", payload: nil, method: "GET", headers: Self.pass(pass))
         return try Self.decode(Wrapper.self, from: data).trip
     }
 
@@ -208,32 +287,32 @@ public actor APIClient: OdysseyAPI {
         struct Body: Encodable { let lat: Double; let lng: Double; let accuracyM: Int? }
         struct Wrapper: Decodable { let trip: Trip }
         let payload = try JSONEncoder().encode(Body(lat: lat, lng: lng, accuracyM: accuracyM))
-        let (data, _) = try await send("v1/trips/\(code)/me/position", payload: payload, method: "PUT", headers: Self.pass(pass))
+        let (data, _) = try await send("\(Self.path(ofTrip: code))/me/position", payload: payload, method: "PUT", headers: Self.pass(pass))
         return try Self.decode(Wrapper.self, from: data).trip
     }
 
     /// Withdrawing: the coordinates are erased on the server, not merely no longer sent.
     public func stopSharing(code: String, pass: String) async throws -> Trip {
         struct Wrapper: Decodable { let trip: Trip }
-        let (data, _) = try await send("v1/trips/\(code)/me/position", payload: nil, method: "DELETE", headers: Self.pass(pass))
+        let (data, _) = try await send("\(Self.path(ofTrip: code))/me/position", payload: nil, method: "DELETE", headers: Self.pass(pass))
         return try Self.decode(Wrapper.self, from: data).trip
     }
 
     public func leaveTrip(code: String, pass: String) async throws {
-        _ = try await send("v1/trips/\(code)/me", payload: nil, method: "DELETE", headers: Self.pass(pass))
+        _ = try await send("\(Self.path(ofTrip: code))/me", payload: nil, method: "DELETE", headers: Self.pass(pass))
     }
 
     public func endTrip(code: String, pass: String) async throws {
-        _ = try await send("v1/trips/\(code)", payload: nil, method: "DELETE", headers: Self.pass(pass))
+        _ = try await send("\(Self.path(ofTrip: code))", payload: nil, method: "DELETE", headers: Self.pass(pass))
     }
 
     /// Puts the day plan on the trip, where everyone in it sees the same one. A trip holds one,
     /// so this replaces whatever was there.
-    public func sharePlan(code: String, pass: String, title: String, stops: [SharedPlanStop]) async throws -> Trip {
-        struct Body: Encodable { let title: String; let plan: SharedPlanPayload }
+    public func sharePlan(code: String, pass: String, title: String, plan: TripPlan) async throws -> Trip {
+        struct Body: Encodable { let title: String; let plan: TripPlan }
         struct Wrapper: Decodable { let trip: Trip }
-        let payload = try JSONEncoder().encode(Body(title: title, plan: SharedPlanPayload(stops: stops)))
-        let (data, _) = try await send("v1/trips/\(code)/plan", payload: payload, method: "PUT", headers: Self.pass(pass))
+        let payload = try JSONEncoder().encode(Body(title: String(title.prefix(80)), plan: plan))
+        let (data, _) = try await send("\(Self.path(ofTrip: code))/plan", payload: payload, method: "PUT", headers: Self.pass(pass))
         return try Self.decode(Wrapper.self, from: data).trip
     }
 
@@ -254,20 +333,29 @@ public actor APIClient: OdysseyAPI {
             let stopIndex: Int?
         }
         let payload = try JSONEncoder().encode(Body(
-            origin: origin, mode: mode == .drive ? "drive" : "walk", localTime: localTime, stopIndex: stopIndex,
+            origin: origin, mode: mode.rawValue, localTime: localTime, stopIndex: stopIndex
         ))
-        let (data, _) = try await send("v1/trips/\(code)/me/route", payload: payload, headers: Self.pass(pass))
+        let (data, _) = try await send("\(Self.path(ofTrip: code))/me/route", payload: payload, headers: Self.pass(pass))
         return try Self.decode(MemberRoute.self, from: data)
     }
 
     public func unsharePlan(code: String, pass: String) async throws -> Trip {
         struct Wrapper: Decodable { let trip: Trip }
-        let (data, _) = try await send("v1/trips/\(code)/plan", payload: nil, method: "DELETE", headers: Self.pass(pass))
+        let (data, _) = try await send("\(Self.path(ofTrip: code))/plan", payload: nil, method: "DELETE", headers: Self.pass(pass))
         return try Self.decode(Wrapper.self, from: data).trip
     }
 
     private static func pass(_ token: String) -> [String: String] {
         ["X-Trip-Token": token]
+    }
+
+    /// The code comes out of a link somebody tapped, so it may hold anything.
+    private static func path(ofTrip code: String) -> String {
+        "v1/trips/\(safe(code))"
+    }
+
+    private static func safe(_ id: String) -> String {
+        id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
     }
 
     // MARK: Endpoints
@@ -279,6 +367,10 @@ public actor APIClient: OdysseyAPI {
         let (data, response) = try await perform(request)
         guard (200..<300).contains(response.statusCode) else { throw Self.error(from: data, response: response) }
         return try Self.decode(Health.self, from: data).status == "ok"
+    }
+
+    public func warmUp() async {
+        _ = try? await validToken()
     }
 
     public func searchLocations(query: String) async throws -> [LocationResult] {
@@ -296,31 +388,34 @@ public actor APIClient: OdysseyAPI {
     }
 
     public func searchVenues(_ request: VenueSearchRequest) async throws -> VenueSearchResponse {
-        try await post("v1/venues/search", body: request)
+        try await post("v1/venues/search", body: request, timeout: Self.slowTimeout)
     }
 
     public func travelTimes(_ request: TravelTimesRequest) async throws -> TravelTimesResponse {
         try await post("v1/travel-times", body: request)
     }
 
-    public func plan(_ request: PlanRequest) async throws -> PlanResult {
-        let (data, _) = try await send("v1/plans", payload: JSONEncoder().encode(request))
-        return PlanResult(plan: try Self.decode(DayPlan.self, from: data), rawJSON: data)
+    public func plan(_ request: PlanRequest) async throws -> DayPlan {
+        try await post("v1/plans", body: request, timeout: Self.slowTimeout)
     }
 
-    public func createPlanLink(title: String, plan: PlanLinkPlan) async throws -> CreatedPlanLink {
-        struct Body: Encodable { let title: String; let plan: PlanLinkPlan }
+    /// A file, through the same session and the same retry as everything else. Errors are JSON.
+    public func planPdf(_ request: PlanPdfRequest) async throws -> Data {
+        try await send("v1/plans/pdf", payload: JSONEncoder().encode(request), accept: "application/pdf, application/json", timeout: Self.slowTimeout).0
+    }
+
+    public func createPlanLink(title: String, plan: TripPlan) async throws -> CreatedPlanLink {
+        struct Body: Encodable { let title: String; let plan: TripPlan }
         struct Wrapper: Decodable { let sharedPlan: CreatedPlanLink }
         let payload = try JSONEncoder().encode(Body(title: String(title.prefix(80)), plan: plan))
         let (data, _) = try await send("v1/plans/shared", payload: payload)
         return try Self.decode(Wrapper.self, from: data).sharedPlan
     }
 
-    /// Opens /p/{id}. An expired link and a wrong one both come back as `.notFound`.
+    /// Opens /p/{id}. An expired link and a wrong one both come back as `shared_plan_not_found`.
     public func planLink(id: String) async throws -> PlanLink {
         struct Wrapper: Decodable { let sharedPlan: PlanLink }
-        let safe = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-        let (data, _) = try await send("v1/plans/shared/\(safe)", payload: nil, method: "GET")
+        let (data, _) = try await send("v1/plans/shared/\(Self.safe(id))", payload: nil, method: "GET")
         return try Self.decode(Wrapper.self, from: data).sharedPlan
     }
 
@@ -343,8 +438,10 @@ public actor APIClient: OdysseyAPI {
 
     // MARK: Plumbing
 
-    private func post<Body: Encodable & Sendable, Response: Decodable>(_ path: String, body: Body) async throws -> Response {
-        let (data, _) = try await send(path, payload: JSONEncoder().encode(body))
+    private func post<Body: Encodable & Sendable, Response: Decodable>(
+        _ path: String, body: Body, timeout: TimeInterval = APIClient.timeout
+    ) async throws -> Response {
+        let (data, _) = try await send(path, payload: JSONEncoder().encode(body), timeout: timeout)
         return try Self.decode(Response.self, from: data)
     }
 
@@ -355,25 +452,37 @@ public actor APIClient: OdysseyAPI {
         payload: Data?,
         accept: String = "application/json",
         method: String = "POST",
-        headers: [String: String] = [:]
+        headers: [String: String] = [:],
+        timeout: TimeInterval = APIClient.timeout
     ) async throws -> (Data, HTTPURLResponse) {
         var token = try await validToken()
-        var (data, response) = try await perform(makeRequest(path, payload: payload, token: token, accept: accept, method: method, headers: headers))
+        func request() -> URLRequest {
+            makeRequest(path, payload: payload, token: token, accept: accept, method: method, headers: headers, timeout: timeout)
+        }
+        var (data, response) = try await perform(request())
 
         // A rejected token is replaced once; a second 401 is surfaced to the caller.
-        if response.statusCode == 401 {
+        if response.statusCode == 401, sessionIsDead(Self.error(from: data, response: response)) {
             // A dead account token cannot be refreshed — the person has to sign in again — so
             // it is dropped and the retry goes out on a fresh anonymous session.
             if accountToken != nil { signOut() }
             session = nil
             token = try await validToken()
-            (data, response) = try await perform(makeRequest(path, payload: payload, token: token, accept: accept, method: method, headers: headers))
+            (data, response) = try await perform(request())
         }
 
         guard (200..<300).contains(response.statusCode) else {
             throw Self.error(from: data, response: response)
         }
         return (data, response)
+    }
+
+    /// 401 is also the answer to a trip pass that is no longer good, and to a guest asking for
+    /// something that needs an account. Neither says anything about the token that was sent: taking
+    /// them for a dead session signed people out because of an old trip.
+    private func sessionIsDead(_ error: APIError) -> Bool {
+        if error.code == "not_a_member" { return false }
+        return error.code != "sign_in_required" || accountToken != nil
     }
 
     private func validToken() async throws -> String {
@@ -402,7 +511,7 @@ public actor APIClient: OdysseyAPI {
 
     private func requestSession() async throws -> Session {
         let payload = try JSONEncoder().encode(SessionRequest(client: .ios))
-        let (data, response) = try await perform(makeRequest("v1/session", payload: payload, token: nil))
+        let (data, response) = try await perform(makeRequest("v1/session", payload: payload, token: nil, timeout: Self.sessionTimeout))
         guard (200..<300).contains(response.statusCode) else {
             throw Self.error(from: data, response: response)
         }
@@ -415,9 +524,11 @@ public actor APIClient: OdysseyAPI {
         token: String?,
         accept: String = "application/json",
         method: String = "POST",
-        headers: [String: String] = [:]
+        headers: [String: String] = [:],
+        timeout: TimeInterval = APIClient.timeout
     ) -> URLRequest {
         var request = URLRequest(url: baseURL.appendingPathComponent(path))
+        request.timeoutInterval = timeout
         request.httpMethod = method
         request.httpBody = payload
         request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -441,8 +552,10 @@ public actor APIClient: OdysseyAPI {
             throw CancellationError()
         } catch let error as URLError where error.code == .cancelled {
             throw CancellationError()
+        } catch let error as URLError where error.code == .timedOut {
+            throw APIError.tooSlow
         } catch {
-            throw APIError.transport(message: error.localizedDescription)
+            throw APIError.offline
         }
     }
 
@@ -460,7 +573,7 @@ public actor APIClient: OdysseyAPI {
         do {
             return try decoder.decode(type, from: data)
         } catch {
-            throw APIError.decoding(message: String(describing: error))
+            throw APIError(code: "decoding_failed", status: 200, message: "")
         }
     }
 
@@ -475,27 +588,11 @@ public actor APIClient: OdysseyAPI {
     }
 
     static func error(from data: Data, response: HTTPURLResponse) -> APIError {
-        let status = response.statusCode
         let envelope = try? JSONDecoder().decode(ErrorEnvelope.self, from: data)
-        let code = envelope?.error.code ?? ""
-        let message = envelope?.error.message ?? HTTPURLResponse.localizedString(forStatusCode: status)
-
-        switch status {
-        case 401:
-            return code == "token_expired" ? .tokenExpired(message: message) : .unauthenticated(message: message)
-        case 404:
-            return .notFound(code: code.isEmpty ? "not_found" : code, message: message)
-        case 410:
-            return .tripEnded(message: message)
-        case 422:
-            return .validation(message: message, details: envelope?.error.details ?? [:])
-        case 429:
-            let retryAfter = response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
-            return .rateLimited(retryAfter: retryAfter, message: message)
-        case 502, 503, 504:
-            return .upstream(message: message)
-        default:
-            return .server(status: status, code: code.isEmpty ? "server_error" : code, message: message)
-        }
+        let retryAfter = response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
+        return APIError(
+            code: envelope?.error.code ?? "server_error", status: response.statusCode, message: envelope?.error.message ?? "",
+            details: envelope?.error.details ?? [:], retryAfter: retryAfter.flatMap { $0 > 0 ? $0 : nil }
+        )
     }
 }

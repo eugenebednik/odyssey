@@ -63,12 +63,15 @@ public struct LocationResult: Codable, Sendable, Hashable {
     public var label: String
     /// The town / city part of the label; `null` when the place could not be named.
     public var city: String?
+    /// Which one it is ("Illinois, United States"), when a search finds more than one.
+    public var detail: String?
     public var lat: Double
     public var lng: Double
 
-    public init(label: String, city: String? = nil, lat: Double, lng: Double) {
+    public init(label: String, city: String? = nil, detail: String? = nil, lat: Double, lng: Double) {
         self.label = label
         self.city = city
+        self.detail = detail
         self.lat = lat
         self.lng = lng
     }
@@ -216,17 +219,50 @@ public struct HoursWindow: Codable, Sendable, Hashable {
     }
 }
 
+public struct DatedWindows: Codable, Sendable, Equatable {
+    /// `YYYY-MM-DD`
+    public var date: String
+    /// Empty = closed that day.
+    public var windows: [HoursWindow]
+
+    public init(date: String, windows: [HoursWindow]) {
+        self.date = date
+        self.windows = windows
+    }
+}
+
+public struct WeekdayWindows: Codable, Sendable, Equatable {
+    /// 1 = Monday to 7 = Sunday.
+    public var weekday: Int
+    public var windows: [HoursWindow]
+
+    public init(weekday: Int, windows: [HoursWindow]) {
+        self.weekday = weekday
+        self.windows = windows
+    }
+}
+
 public struct Hours: Codable, Sendable, Equatable {
     public var status: HoursStatus
     public var statusText: String
     public var alwaysOpen: Bool
+    /// The windows of the date asked about.
     public var today: [HoursWindow]
+    /// 7 dates from the asked one on, holidays included. Nil = unknown.
+    public var week: [DatedWindows]?
+    /// An ordinary week, 7 entries. Nil = unknown.
+    public var usual: [WeekdayWindows]?
 
-    public init(status: HoursStatus, statusText: String, alwaysOpen: Bool, today: [HoursWindow]) {
+    public init(
+        status: HoursStatus, statusText: String, alwaysOpen: Bool, today: [HoursWindow],
+        week: [DatedWindows]? = nil, usual: [WeekdayWindows]? = nil
+    ) {
         self.status = status
         self.statusText = statusText
         self.alwaysOpen = alwaysOpen
         self.today = today
+        self.week = week
+        self.usual = usual
     }
 }
 
@@ -254,14 +290,6 @@ public struct TryThis: Codable, Sendable, Equatable, Hashable, Identifiable {
     }
 
     public var id: String { name }
-}
-
-public extension Collection<TryThis> {
-    /// Provenance line under the chips. Reviews win when the list mixes both.
-    var provenanceText: String? {
-        guard !isEmpty else { return nil }
-        return contains { $0.source == .reviews } ? "Praised in visitor reviews" : "Widely known"
-    }
 }
 
 public struct Venue: Codable, Sendable, Equatable, Identifiable {
@@ -374,9 +402,7 @@ public enum TravelMode: String, Codable, Sendable, CaseIterable {
 
     /// SF Symbol for the mode glyph.
     public var symbolName: String { self == .walk ? "figure.walk" : "car.fill" }
-    public var label: String { self == .walk ? "WALK" : "DRIVE" }
-    /// Detail-card caption: "6 min on foot" / "7 min by car".
-    public var caption: String { self == .walk ? "on foot" : "by car" }
+    public var label: String { self == .walk ? "On foot" : "By car" }
     /// `travelmode` in a Google Maps directions link.
     public var googleMapsValue: String { self == .walk ? "walking" : "driving" }
 }
@@ -410,7 +436,7 @@ public struct TravelTime: Codable, Sendable, Equatable {
     public var id: String
     public var minutes: Int
     public var distanceMeters: Double
-    /// No route was available: a straight-line estimate, shown with a leading "≈".
+    /// No route was available: a straight-line estimate.
     public var estimated: Bool
 
     public init(id: String, minutes: Int, distanceMeters: Double, estimated: Bool) {

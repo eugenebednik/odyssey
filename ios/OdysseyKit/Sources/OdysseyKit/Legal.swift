@@ -200,31 +200,37 @@ public struct LegalContent: Codable, Sendable, Equatable {
       "about": [
         "Odyssey is a travel companion. Tell it what you feel like doing — museums, a bike ride, somewhere to eat — and it works out where you are, what is actually open at the time you choose, and where those places sit on the map.",
         "Pick a few and it plans the day: a single loop out from where you are and back again, ordered to keep the travelling short and to reach each place while it is still open. You can export the result as a PDF to carry with you.",
-        "All of that works without signing in, and without us keeping anything. Sign in and you can also start a group trip: share a link, and whoever joins can choose to put themselves on the map so the group can see where everyone is. Trips last 30 days and then delete themselves.",
+        "All of that works without signing in, and our servers keep nothing of it. The places you picked, the finished day and where it starts, which can be where you are, stay in your own browser, or on your own phone if you use the app, so that a reload or closing the app does not lose them. They are kept until the day after, and you can clear them at any time.",
+        "Sign in and you can also start a group trip: send a link, and whoever joins can choose to put themselves on the map so the group can see where everyone is. Trips last 30 days and then delete themselves.",
         "Built by Roman Javadyan and Eugene Bednik."
       ],
       "privacy": {
         "summary": [
-          "Most of Odyssey works without an account, and when you use it that way we keep nothing at all. There is nothing to log into, nothing stored, and nothing to delete.",
-          "Two things change that, and only if you choose them. Signing in creates an account so you can start a group trip or keep a plan. Joining a group trip and switching sharing on puts your current position where the others in that trip can see it.",
+          "Most of Odyssey works without an account, and when you use it that way our servers keep nothing at all about you. There is nothing to log into, and no record of you to delete.",
+          "The places you picked, the day you made and where it starts, which can be where you are, stay in your own browser, or on your own phone if you use the app, so that a reload or closing the app does not lose them. We do not see them there. They are removed when you open Odyssey again after the day is over, and you can clear them whenever you like.",
+          "Three things put something of yours on our servers, and only if you choose them. Signing in creates an account so you can start a group trip. Joining a group trip and switching sharing on puts your current position where the others in that trip can see it. And sending a day as a link keeps its stops and times for 30 days.",
           "Even then we hold only where you are now — never where you have been. Each update replaces the last, so there is no trail of your movements anywhere in Odyssey, and no way for us to produce one."
         ],
         "sections": [
           {
             "heading": "Using Odyssey without an account",
-            "body": "Searching, planning a day and exporting a PDF need no account and store nothing. Your approximate location and the words of your request are used to answer that one question and then let go. Answers are cached for about fifteen minutes under a one-way hash of a rounded location and the request text — a hash that holds no identifier of any kind and expires by itself. We cannot tell one anonymous visitor from another, and we do not try to."
+            "body": "Searching, planning a day and exporting a PDF need no account, and we keep no record of them. Your location, or the place you typed, and the words of your request are used to answer that one question and then let go. Answers are held for about fifteen minutes under a one-way hash of a rounded location and the request text, so that asking the same thing again is quick. The travel times and the route of a day are held for the same fifteen minutes, also under a one-way hash, so that changing the day is quick. What a place is called, whether you typed it or are standing in it, is held in the same way for a day. None of it says whose it is, and it expires by itself. We cannot tell one anonymous visitor from another, and we do not try to."
+          },
+          {
+            "heading": "The day kept on your own device",
+            "body": "So that a reload, or closing the app, does not lose your day, Odyssey keeps it on the device you made it on: in your browser's own storage, or in the app's private storage on your phone or tablet. What is kept is the places you picked, the finished day with its times, where it starts, which can be where you are, and the place, time and distance you chose. The words of your searches, the lists of results and the positions of people in a group trip are not kept. Keeping it sends nothing to us or to anyone else, and the apps leave it out of the phone's backups. It is kept until the end of the day after the one it is for, and never longer than 30 days after you last changed it; the next time you open Odyssey after that, it is removed. To remove it sooner, choose Clear my day, under your day or in the Menu. Signing out and deleting your account remove it too. On a computer you share with others, clear it before you leave: whoever opens Odyssey in the same browser sees it."
           },
           {
             "heading": "If you sign in",
-            "body": "Signing in is through Apple or Google, and it is needed only to host a group trip or to save a plan. Odyssey has no password for you to choose and no password of yours to lose: we never see one. From the provider we keep the identifier they use for you, your name, and your email address where they give us one — Apple in particular may send a relay address or none at all, and that is fine. We do not receive your Apple or Google password, contacts, photos, or anything else in those accounts."
+            "body": "Signing in is through Apple or Google, and it is needed only to start a group trip. Odyssey has no password for you to choose and no password of yours to lose: we never see one. From the provider we keep the identifier they use for you, your name, and your email address where they give us one — Apple in particular may send a relay address or none at all, and that is fine. We do not receive your Apple or Google password, contacts, photos, or anything else in those accounts. You can delete your account yourself at any time: open the Menu, choose Your account, then Delete my account."
           },
           {
             "heading": "Group trips and sharing where you are",
-            "body": "A group trip is a link. Anyone holding it can open the trip, put in a name, and see the trip's map — so share it only with the people you mean to. Joining does not share your position: that is a separate switch, off until you turn it on, and turning it off erases the position we hold rather than merely hiding it. While it is on, your device sends its position every few seconds so the others in that trip see you move; it does this only while Odyssey is open on your screen, never in the background. We keep exactly one position per person and overwrite it each time, so nobody — not the host, not us, not anyone who ever got hold of our database — can reconstruct your route. A position we have not heard updated for a few minutes stops being shown at all."
+            "body": "A group trip is a link. Anyone holding it can open the trip, put in a name, and see the trip's map — so share it only with the people you mean to. Joining does not share your position: that is a separate switch, off until you turn it on, and turning it off erases the position we hold rather than merely hiding it. While it is on, your device sends its position every few seconds so the others in that trip see you move; it does this only while Odyssey is open on your screen, never in the background. We keep exactly one position per person and overwrite it each time, so nobody — not the host, not us, not anyone who ever got hold of our database — can reconstruct your route. A position we have not heard updated for a few minutes stops being shown at all. A trip can also hold one day plan for everyone in it: its stops and times, and the name of who added it, but not where that person started from."
           },
           {
-            "heading": "Saved plans",
-            "body": "If you are signed in you can ask Odyssey to keep a plan: its title and the stops you chose, so you can open it again on another device. Nothing is saved unless you press save, and you can delete any of them at any time."
+            "heading": "Plans you share as a link",
+            "body": "Sharing a plan makes a link that anyone holding it can open, with or without an account, so send it only to the people you mean to. Choosing Send a link is what asks us to keep it, and nothing is kept before that. We keep the plan's title, its date and travel mode, and each stop's name, kind, location and times. We do not keep where you started from or the route from there, and nothing in it says who shared it. The link stops working, and the plan is deleted, 30 days after you share it."
           },
           {
             "heading": "What we never collect",
@@ -232,19 +238,19 @@ public struct LegalContent: Codable, Sendable, Equatable {
           },
           {
             "heading": "Lawful basis",
-            "body": "Answering a search uses your location because that is the service you asked for at that moment. An account exists to provide the features you signed in for. Sharing your position in a group trip rests on your consent: you give it by turning sharing on, and you withdraw it by turning sharing off, leaving the trip, or closing the app — each as easy as the other, and none of them harder than giving it in the first place. Your browser or phone asking whether to share location is a separate consent you give to your device, and you can withdraw it there at any time. Odyssey still works without location access: you can type a place instead."
+            "body": "Answering a search uses your location because that is the service you asked for at that moment. An account exists to provide the features you signed in for. Sharing your position in a group trip rests on your consent: you give it by turning sharing on, and you withdraw it by turning sharing off, leaving the trip, or closing the app — each as easy as the other, and none of them harder than giving it in the first place. The day kept on your own device is there because you made it and would otherwise lose it. Your browser or phone asking whether to share location is a separate consent you give to your device, and you can withdraw it there at any time. Odyssey still works without location access: you can type a place instead."
           },
           {
             "heading": "Who else sees it",
-            "body": "Your position in a group trip is visible to the other members of that trip, which is the point of it, and to nobody else. Answering a search means sending the search area and your request to the services under \"Data and services\" below: Google Maps Platform for places, addresses, opening hours, travel times and the map itself, and a large language model provider for interpreting the request and writing the descriptions — we ask that provider not to retain the request for training. Our servers and database are run for us by a hosting provider. All of them act as processors, under their own terms; none of them are sent your account details in order to answer a search."
+            "body": "Your position in a group trip is visible to the other members of that trip, which is the point of it, and to nobody else. Answering a search means sending the search area and your request to the services under \"Data and services\" below: Google Maps Platform for places, addresses, opening hours, travel times and the map itself, and a large language model provider for interpreting the request and writing the descriptions — we ask that provider not to retain the request for training. Our servers and database are run for us by a hosting provider, and Cloudflare carries the website to your browser and protects it from attacks. All of them act as processors, under their own terms; none of them are sent your account details in order to answer a search."
           },
           {
             "heading": "How long anything is kept",
-            "body": "A group trip and everything in it — the members, their names, their last positions — are deleted 30 days after the trip is created, automatically and whether or not anyone remembers. The host can end a trip sooner, which deletes it immediately, and leaving a trip removes you and your last position from it at once. Your account and saved plans stay until you delete them. Anonymous search answers expire from the cache in about fifteen minutes. Review text from venues is never cached or stored. Server logs record that a request happened, not what it contained: coordinates never appear in a URL or a log line."
+            "body": "A group trip and everything in it — the members, their names, their last positions — are deleted 30 days after the trip is created, automatically and whether or not anyone remembers. The host can end a trip sooner, which deletes it immediately, and leaving a trip removes you and your last position from it at once. Your account stays until you delete it. A plan shared as a link is deleted 30 days after it is shared. Search answers, travel times and routes expire in about fifteen minutes, and the names of places in a day. The day kept on your own device goes at the end of the day after the one it is for, as described above. Review text from venues is never cached or stored. Server logs record that a request happened, not what it contained: coordinates never appear in a URL or a log line."
           },
           {
             "heading": "Your rights",
-            "body": "Under the GDPR and similar laws you may ask for access to, correction of, or erasure of your personal data, and may object to its processing or ask for it to be restricted or ported. You can do the important ones yourself, immediately and without asking us: turn sharing off, leave a trip, delete a saved plan, or delete your account — which erases the account, every trip you host, everyone's position inside those trips, and your saved plans, and cannot be undone. For anything else, write to us through the contact form at https://eugenebednik.com/#contact. You may also complain to your local data protection authority."
+            "body": "Under the GDPR and similar laws you may ask for access to, correction of, or erasure of your personal data, and may object to its processing or ask for it to be restricted or ported. You can do the important ones yourself, immediately and without asking us: turn sharing off, leave a trip, clear your day, or delete your account in the Menu, under Your account — which erases the account, every trip you started and everyone's position inside those trips, and cannot be undone. For anything else, write to us through the contact form at https://eugenebednik.com/#contact. You may also complain to your local data protection authority."
           },
           {
             "heading": "Children",
@@ -258,22 +264,29 @@ public struct LegalContent: Codable, Sendable, Equatable {
       },
       "cookies": {
         "summary": [
-          "Odyssey sets no cookies. There is no analytics, no advertising and no tracking of any kind, and nothing is shared with anyone for those purposes.",
-          "A few things are kept on your device so the app behaves the way you left it — in local storage in your browser, or in the app's own settings on a phone. They stay on your device, are readable only by Odyssey, and are never sent anywhere except back to our own API as proof of who you are. Clearing your browser data, or the app's data, removes them and signs you out.",
-          "The ones that only remember choices you made yourself are what the ePrivacy rules call strictly necessary, and no consent is required for them. The sign-in and trip passes are necessary to provide features you explicitly asked for. We tell you about all of them anyway.",
+          "Odyssey sets no cookies of its own. There is no analytics, no advertising and no tracking of any kind, and nothing is shared with anyone for those purposes.",
+          "Cloudflare carries the website to your browser and protects it from attacks. It may set a security cookie to remember that your browser passed its check. That cookie is theirs, and we do not use it.",
+          "A few things are kept on your device so that Odyssey is the way you left it, your day included — in local storage in your browser, or in the app's own private storage on a phone. They stay on your device and only Odyssey can read them. The passes are sent to our own API as proof of who you are; nothing else is sent anywhere by being kept. Clearing your browser data, or the app's data, removes them and signs you out.",
+          "The ones that remember the choices and the day you made yourself are what the ePrivacy rules call strictly necessary, and no consent is required for them. The sign-in and trip passes are necessary to provide features you explicitly asked for. We tell you about all of them anyway.",
           "The map is loaded from Google Maps, and Google may set its own cookies or storage when it does. That is outside our control and is governed by Google's own privacy policy."
         ],
         "items": [
           {
             "name": "odyssey.prefs",
             "kind": "On your device · first-party",
-            "purpose": "Your display choices: search radius, kilometres or miles, °C or °F, the 12- or 24-hour clock, and walking or driving. Nothing about you or where you have been.",
+            "purpose": "Your choices: kilometres or miles, °C or °F, the 12- or 24-hour clock, how far to look, and walking or driving. Nothing about you or where you have been.",
             "retention": "Until you clear your browser or app data."
+          },
+          {
+            "name": "odyssey.day",
+            "kind": "On your device · first-party",
+            "purpose": "The places you picked and the day you made, so that a reload or closing the app does not lose them: the stops and their times, where the day starts, which can be where you are, and the place, time and distance you chose. Not the words of your searches, and nobody's position in a group trip.",
+            "retention": "Until the end of the day after the one it is for, and never longer than 30 days after your last change. It is removed when you next open Odyssey after that. Sooner if you choose Clear my day, sign out or delete your account."
           },
           {
             "name": "odyssey.legal",
             "kind": "On your device · first-party",
-            "purpose": "A copy of this notice and its version tag, so the About and Legal panels open instantly and work offline.",
+            "purpose": "A copy of this notice and its version tag, so that How it works, Privacy, Cookies and Terms open at once and work offline.",
             "retention": "Until you clear your browser or app data."
           },
           {
@@ -292,7 +305,19 @@ public struct LegalContent: Codable, Sendable, Equatable {
             "name": "Trip pass",
             "kind": "On your device · first-party",
             "purpose": "One per group trip you have joined. It is what tells the trip you are the person who already joined, so reloading the page does not add you to the map a second time. It carries no position and grants nothing beyond that one trip.",
-            "retention": "Until the trip expires, or you leave it or clear your data."
+            "retention": "Until the trip expires, or you leave it, sign out or clear your data."
+          },
+          {
+            "name": "The trip you left",
+            "kind": "On your device · first-party",
+            "purpose": "The link code and the name of the last group trip you left, so that you can join it again with one tap.",
+            "retention": "Until you join again or clear your browser or app data."
+          },
+          {
+            "name": "cf_clearance",
+            "kind": "Cookie · set by Cloudflare, on the website only",
+            "purpose": "Remembers that your browser passed Cloudflare's security check, so that you are not checked on every page.",
+            "retention": "Up to one year; Cloudflare decides. Clearing your browser's cookies removes it."
           }
         ]
       },
