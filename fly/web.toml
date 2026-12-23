@@ -21,10 +21,9 @@ primary_region = 'yyz'
   # than in a secret nobody can read back.
   NUXT_PUBLIC_GOOGLE_CLIENT_ID = '344560465752-lhco12v53d821r9t6ufqu1i796n1gfef.apps.googleusercontent.com'
   # The Sign in with Apple Services ID (docs/sign-in-setup.md §1), public for the same reason.
-  # Off until that Services ID exists in the Apple developer account: without this line the web
-  # hides its Apple button. The API's APPLE_CLIENT_IDS must list it too before this is turned on,
-  # or every web sign-in with Apple is refused.
-  # NUXT_PUBLIC_APPLE_SERVICES_ID = 'com.eugenebednik.odyssey.web'
+  # The API's APPLE_CLIENT_IDS must list it too, or every web sign-in with Apple is refused.
+  # Without this line the web hides its Apple button.
+  NUXT_PUBLIC_APPLE_SERVICES_ID = 'com.eugenebednik.odyssey.web'
 
 
 [http_service]
