@@ -44,6 +44,9 @@ export default defineNuxtConfig({
       // app requesting a sign-in, and the API checks it again as the token's audience. Empty
       // means the Google button is not shown at all.
       googleClientId: '',
+      // NUXT_PUBLIC_APPLE_SERVICES_ID — the Sign in with Apple Services ID for the web (see
+      // docs/sign-in-setup.md). Public for the same reason. Empty hides the Apple button.
+      appleServicesId: '',
     },
   },
   app: {

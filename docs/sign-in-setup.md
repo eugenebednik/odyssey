@@ -51,17 +51,12 @@ APPLE_CLIENT_IDS=com.eugenebednik.odyssey,com.eugenebednik.odyssey.web
 The iPhone app sends the bundle id as its audience; the web app sends the Services ID. Both must
 be listed or one of the two platforms will be rejected.
 
-**Today only the iPhone app has a real Apple flow** (`ios/Odyssey/Services/AppleSignIn.swift`,
-the system's Sign in with Apple button). The web's Apple button reaches only the local mock
-verifier, so outside development it is hidden even when the API lists Apple. Until the web flow
-exists, step 3 can wait and the bundle id alone is enough:
-
-```
-APPLE_CLIENT_IDS=com.eugenebednik.odyssey
-```
-
-Set it only once a web build that hides its mock Apple button is deployed; otherwise the live
-site shows a button that can only fail.
+The iPhone uses the system's Sign in with Apple button (`ios/Odyssey/Services/AppleSignIn.swift`).
+The web uses Apple's own popup through `appleid.auth.js` (`web/app/components/AppleSignInButton.vue`),
+with the Services ID from step 3 as `NUXT_PUBLIC_APPLE_SERVICES_ID` (in `fly/web.toml`, commented
+out until step 3 is done: uncomment it last, once `APPLE_CLIENT_IDS` lists both). With no Services
+ID the web hides its Apple button outside development, where it reaches the mock verifier instead. If Apple asks you to verify a domain with a file, put it in
+`web/public/.well-known/` so it is served from the site's root.
 
 **Apple sends a name once.** On the very first authorisation, and never again. The client passes
 it along as `name` and we use it only when the token itself carries none. If you wipe the
@@ -104,7 +99,7 @@ On Fly:
 
 ```sh
 flyctl secrets set -a odyssey-planner-api \
-  APPLE_CLIENT_IDS='com.eugenebednik.odyssey' \
+  APPLE_CLIENT_IDS='com.eugenebednik.odyssey,com.eugenebednik.odyssey.web' \
   GOOGLE_OAUTH_CLIENT_IDS='<web>,<ios>' \
   ODYSSEY_WEB_URL='https://odyssey.eugenebednik.com'
 ```
