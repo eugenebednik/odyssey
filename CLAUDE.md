@@ -7,7 +7,11 @@ is a change to both: same models, same state machines, same test cases.
 
 ## Rules that are easy to break
 
-- **Anonymous planning stores nothing.** Searching and planning without signing in still touch
+- **Anonymous planning stores nothing on our side.** The website keeps the day in the visitor's own
+  browser (`localStorage`, `odyssey.day`: picks, the plan and where it starts; decided 2026-12-23 so
+  a reload does not lose it). It never holds search words or result lists, is forgotten the day
+  after the date it is for, and signing out clears it. The privacy text says all of this: change
+  them together. Searching and planning without signing in still touch
   no database: cache keys stay hashes of normalised requests — never IPs, tokens or raw prompts.
   An arch test keeps `App\Models` out of the search and plan path.
 - **What the database may hold** (group trips, added 2026-09-25): accounts, trips, the *latest*
