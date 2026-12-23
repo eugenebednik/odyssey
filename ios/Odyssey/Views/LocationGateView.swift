@@ -126,10 +126,12 @@ struct LocationGateView: View {
             .buttonStyle(SecondaryButtonStyle(cornerRadius: 14))
             .disabled(model.isLocating)
             .padding(.top, 10)
+            #if os(iOS)
             // Coming back from Settings with access on should just work, without a second tap.
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                 if model.locationDenied { Task { await model.useDeviceLocation() } }
             }
+            #endif
 
             if isChanging {
                 Button("Cancel") { model.cancelChangeLocation() }

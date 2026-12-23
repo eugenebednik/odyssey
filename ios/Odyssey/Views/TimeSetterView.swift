@@ -126,7 +126,7 @@ struct TimeSetterView: View {
 
     private func set(hour: Int, dayOffset: Int) {
         let calendar = Calendar.current
-        let base = calendar.date(byAdding: .day, value: dayOffset, to: model.deviceTime.date() ?? Date()) ?? Date()
+        let base = calendar.date(byAdding: .day, value: dayOffset, to: model.placeTime.date() ?? Date()) ?? Date()
         selection = calendar.date(bySettingHour: hour, minute: 0, second: 0, of: base) ?? selection
     }
 

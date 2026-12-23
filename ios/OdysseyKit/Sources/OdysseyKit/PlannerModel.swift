@@ -9,7 +9,7 @@ public enum LocationError: Error, Equatable, Sendable {
     case timedOut
 }
 
-/// Device location. CoreLocation in the app, a fake in tests.
+/// Device location. `CoreLocationProvider` in the app, a fake in tests.
 public protocol LocationProviding: Sendable {
     func currentLocation() async throws -> Coordinate
 }
@@ -99,13 +99,19 @@ public struct PlannerLocation: Sendable, Equatable {
     public var typedText: String?
     public var coordinate: Coordinate
     public var source: LocationSource
+    /// A device fix whose name is still on its way. The place is usable without it.
+    public var isNaming: Bool
 
-    public init(label: String, city: String? = nil, typedText: String? = nil, coordinate: Coordinate, source: LocationSource) {
+    public init(
+        label: String, city: String? = nil, typedText: String? = nil, coordinate: Coordinate, source: LocationSource,
+        isNaming: Bool = false
+    ) {
         self.label = label
         self.city = city
         self.typedText = typedText
         self.coordinate = coordinate
         self.source = source
+        self.isNaming = isNaming
     }
 
     /// The label is only the coordinate fallback — no place name is known.
@@ -113,9 +119,11 @@ public struct PlannerLocation: Sendable, Equatable {
         label.trimmingCharacters(in: .whitespaces).isEmpty || Format.isCoordinateLabel(label)
     }
 
-    /// TOP pill: the place name, or labelled coordinates in mono when there is none.
+    /// TOP pill: the place name, or labelled coordinates in mono when there is none. While the
+    /// name is on its way it says so in words: a second of raw coordinates explains nothing.
     public var pillText: String {
-        isCoordinateOnly ? Format.pillCoordinates(coordinate) : label
+        guard isCoordinateOnly else { return label }
+        return isNaming ? Self.unnamedPlace : Format.pillCoordinates(coordinate)
     }
 
     /// BOTTOM sheet, results header and the "Locating you · …" step: the nearest town / city for
@@ -146,11 +154,33 @@ public enum SheetDetent: Sendable, Equatable {
     case half, full
 }
 
-/// The inputs a plan depends on besides the stops. The device clock ticking does not count —
-/// only the user moving the time setter does.
+/// A short message over the map. Only a `.problem` is drawn in the warning colour.
+public struct Toast: Sendable, Equatable {
+    public enum Kind: Sendable {
+        /// Something the person asked for was done ("Address copied").
+        case confirmation
+        /// Something failed. It goes when a later request works.
+        case problem
+    }
+
+    public var message: String
+    public var kind: Kind
+
+    public init(_ message: String, kind: Kind) {
+        self.message = message
+        self.kind = kind
+    }
+
+    public var isProblem: Bool { kind == .problem }
+}
+
+/// The inputs a plan depends on besides the stops. The live clock ticking does not count —
+/// only the user moving the time setter does, or learning that the clock was the wrong one.
 public struct PlanBasis: Sendable, Equatable {
     public var mode: TravelMode
     public var timeOverride: WallClock?
+    /// How far the clock that "now" was read on is from GMT, in seconds; nil for a chosen time.
+    public var clockOffset: Int?
 }
 
 public enum PlannerPhase: Sendable, Equatable {
@@ -238,7 +268,13 @@ public final class PlannerModel {
     public private(set) var temperatureUnit: TemperatureUnit
     /// Routed times for the current result set and mode, by venue id.
     public private(set) var travelTimes: [String: TravelTime] = [:]
-    public private(set) var deviceTime: WallClock
+    /// The current moment. What a clock shows at it depends on whose clock is asked.
+    private var now: Date
+    /// The zone this phone's clock is set to.
+    public private(set) var deviceTimeZone: TimeZone
+    /// The zone of the place being planned, once the API has said which; nil until then.
+    public private(set) var placeTimeZone: TimeZone?
+    /// A day and time the user chose. Always the clock at the place, whatever zone that is.
     public private(set) var timeOverride: WallClock?
 
     // Plan my day
@@ -253,8 +289,8 @@ public final class PlannerModel {
     /// The change-location sheet is open over an existing location. Nothing is reset until a
     /// new location actually resolves.
     public private(set) var isChangingLocation = false
-    /// Quiet amber toast (plan / sharing errors, failed device retry while a location exists).
-    public private(set) var toast: String?
+    /// Quiet toast: plan / sharing errors, a failed device retry while a location exists, "Address copied".
+    public private(set) var toast: Toast?
 
     /// Camera rules for the (always freely pannable) map: framing, re-centre, reveal.
     public let camera = MapCameraModel()
@@ -262,7 +298,8 @@ public final class PlannerModel {
     @ObservationIgnored private let api: OdysseyAPI
     @ObservationIgnored private let locator: LocationProviding
     @ObservationIgnored private let preferences: PreferencesStoring
-    @ObservationIgnored private var lastSearch: (prompt: String, dateKey: String)?
+    /// `dateKey` is the day the hours were asked for; nil while a search still waits to be sent.
+    @ObservationIgnored private var lastSearch: (prompt: String, dateKey: String?)?
     @ObservationIgnored private var lastSearchRadiusMeters: Double?
     @ObservationIgnored private var lastRunRadiusMeters: Double?
     // Bumped whenever in-flight work becomes stale, so late responses are dropped.
@@ -271,23 +308,36 @@ public final class PlannerModel {
     @ObservationIgnored private var radiusGeneration = 0
     @ObservationIgnored private var travelGeneration = 0
     @ObservationIgnored private var planGeneration = 0
+    @ObservationIgnored private var contextGeneration = 0
     @ObservationIgnored private let radiusDebounce: Duration
+    /// The first answer about the place, its time zone included, is on its way.
+    @ObservationIgnored private var isPlaceClockPending = false
+    /// One timer for each search or plan waiting for that answer; it ends them early.
+    @ObservationIgnored private var placeClockWaits: [Task<Void, Never>] = []
+    @ObservationIgnored private let placeClockWait: Duration
+
+    /// How long a search waits to learn what time it is in a typed place.
+    public nonisolated static let placeClockWait: Duration = .seconds(3)
 
     public init(
         api: OdysseyAPI,
         locator: LocationProviding,
         preferences: PreferencesStoring = UserDefaultsPreferences(),
-        now: WallClock = WallClock(date: Date()),
+        now: Date = Date(),
+        deviceTimeZone: TimeZone = .current,
         defaultUnits: UnitSystem = .default(),
         defaultTimeFormat: TimeFormat = .default(),
         defaultTemperature: TemperatureUnit = .default(),
-        radiusDebounce: Duration = .milliseconds(400)
+        radiusDebounce: Duration = .milliseconds(400),
+        placeClockWait: Duration = PlannerModel.placeClockWait
     ) {
         self.api = api
         self.locator = locator
         self.preferences = preferences
-        self.deviceTime = now
+        self.now = now
+        self.deviceTimeZone = deviceTimeZone
         self.radiusDebounce = radiusDebounce
+        self.placeClockWait = placeClockWait
         self.travelMode = preferences.loadTravelMode() ?? .walk
         self.timeFormat = preferences.loadTimeFormat() ?? defaultTimeFormat
         // Never inferred from a stored "mi": older stores fall back to the locale.
@@ -340,7 +390,28 @@ public final class PlannerModel {
         preferences.saveTemperatureUnit(unit)
     }
 
-    public var planningTime: WallClock { timeOverride ?? deviceTime }
+    /// What this phone's own clock reads. For anything about the place, use `placeTime`.
+    public var deviceTime: WallClock { WallClock(date: now, in: deviceTimeZone) }
+    /// Now, on the clocks at the place: opening hours, "today" and daylight are about the place,
+    /// not about where the phone is. Until the zone is known, the phone's own clock stands in.
+    public var placeTime: WallClock { WallClock(date: now, in: placeTimeZone ?? deviceTimeZone) }
+    public var planningTime: WallClock { timeOverride ?? placeTime }
+
+    /// The clocks at the place read something else than this phone at the planning time, so a time
+    /// on screen needs its place beside it. Two zones with the same clock do not count.
+    public var placeClockDiffers: Bool {
+        guard let placeTimeZone else { return false }
+        let moment = planningTime.date(in: placeTimeZone) ?? now
+        return placeTimeZone.secondsFromGMT(for: moment) != deviceTimeZone.secondsFromGMT(for: moment)
+    }
+
+    /// `3:06 PM in Lisbon` when `placeClockDiffers`, otherwise nil: at home it goes without saying.
+    public var placeClockText: String? {
+        guard placeClockDiffers, let location else { return nil }
+        let place = location.city?.isEmpty == false ? location.city! : location.placeName
+        return place == PlannerLocation.unnamedPlace ? "\(planningClockText) local time" : "\(planningClockText) in \(place)"
+    }
+
     public var timeSource: TimeSource { timeOverride == nil ? .device : .manual }
 
     public var selectedVenue: VenuePresentation? {
@@ -424,6 +495,9 @@ public final class PlannerModel {
 
     /// State A → B → C. Called on launch, from "Allow location access", and from the
     /// change-location sheet — where a failure keeps everything and only shows a toast.
+    ///
+    /// The position is all a search needs, so the place is usable as soon as the phone knows it.
+    /// Its name, time zone and weather follow, side by side, and hold nothing up.
     public func useDeviceLocation() async {
         guard !isLocating else { return }
         locationGeneration += 1
@@ -433,26 +507,40 @@ public final class PlannerModel {
         locationError = nil
         locationDenied = false
 
+        let coordinate: Coordinate
         do {
-            let coordinate = try await locator.currentLocation()
-            // Naming the fix is best-effort; the coordinates are what matters.
-            let named = try? await api.reverseGeocode(coordinate)
-            guard generation == locationGeneration else { return }
-            isLocating = false
-            await setLocation(PlannerLocation(
-                label: named?.label ?? Format.coordinateLabel(coordinate), city: named?.city,
-                coordinate: coordinate, source: .device
-            ))
+            coordinate = try await locator.currentLocation()
         } catch {
             guard generation == locationGeneration else { return }
             isLocating = false
             locationDenied = (error as? LocationError) == .denied
             if location != nil {
-                toast = Self.message(forLocation: error)
+                toast = Toast(Self.message(forLocation: error), kind: .problem)
             } else {
                 locationError = Self.message(forLocation: error)
             }
+            return
         }
+        guard generation == locationGeneration else { return }
+        isLocating = false
+        setLocation(PlannerLocation(
+            label: Format.coordinateLabel(coordinate), coordinate: coordinate, source: .device, isNaming: true
+        ))
+        async let name: Void = nameLocation(coordinate)
+        async let context: Void = refreshContext()
+        _ = await (name, context)
+    }
+
+    /// Best-effort: the coordinates are what matters. Never through `setLocation`, which would
+    /// clear a search somebody has already made from here.
+    private func nameLocation(_ coordinate: Coordinate) async {
+        let named = try? await api.reverseGeocode(coordinate)
+        // Another place was chosen meanwhile: it has a name of its own.
+        guard var current = location, current.isNaming, current.coordinate == coordinate else { return }
+        current.label = named?.label ?? current.label
+        current.city = named?.city
+        current.isNaming = false
+        location = current
     }
 
     /// "Set" in the location gate, or Return in its field.
@@ -483,7 +571,8 @@ public final class PlannerModel {
                 locationError = APIError.notFound(code: "location_not_found", message: "").userMessage
                 return
             }
-            await setLocation(PlannerLocation(label: best.label, city: best.city, typedText: query, coordinate: best.coordinate, source: .manual))
+            setLocation(PlannerLocation(label: best.label, city: best.city, typedText: query, coordinate: best.coordinate, source: .manual))
+            await refreshContext()
         } catch {
             guard generation == locationGeneration else { return }
             isLocating = false
@@ -492,14 +581,18 @@ public final class PlannerModel {
     }
 
     /// Only a successfully resolved location gets here — the one place where results, the day
-    /// selection and the plan are cleared and the map recentres.
-    private func setLocation(_ new: PlannerLocation) async {
+    /// selection and the plan are cleared and the map recentres. What is learned about the same
+    /// place afterwards (its name, zone, weather) must not come through here again. Callers ask
+    /// for the context next.
+    private func setLocation(_ new: PlannerLocation) {
         if location != nil { clearForNewLocation() }
         location = new
         locationText = ""
         isChangingLocation = false
+        placeTimeZone = nil
+        isPlaceClockPending = true
+        clearProblem()
         camera.setUser(new.coordinate, radiusMeters: radius.meters)
-        await refreshContext()
     }
 
     private func clearForNewLocation() {
@@ -539,11 +632,16 @@ public final class PlannerModel {
 
     /// Quiet confirmations from the UI ("Address copied").
     public func showToast(_ message: String) {
-        toast = message
+        toast = Toast(message, kind: .confirmation)
     }
 
     public func dismissToast() {
         toast = nil
+    }
+
+    /// Something the person asked for worked, so what went wrong before it is over.
+    private func clearProblem() {
+        if toast?.isProblem == true { toast = nil }
     }
 
     // MARK: Search
@@ -558,18 +656,26 @@ public final class PlannerModel {
         await run(text, keepingDaySelection: false)
     }
 
+    /// The last search failed and "Try again" can repeat it as it was asked.
+    public var canRetrySearch: Bool { searchError != nil && lastSearch != nil }
+
+    /// "Try again" after a failed search: the same question (whatever has been typed since), where
+    /// and when it now applies, with the ticks kept.
+    public func retrySearch() async {
+        guard canRetrySearch, let lastSearch else { return }
+        await run(lastSearch.prompt)
+    }
+
     /// A user-initiated search starts a new day selection. Internal re-runs of the same query
     /// (another date, another radius) keep the ticks of venues that are still in the results.
     private func run(_ text: String, keepingDaySelection: Bool = true) async {
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty, let location else { return }
+        guard !query.isEmpty, location != nil else { return }
 
         searchGeneration += 1
         let generation = searchGeneration
-        let time = planningTime
         prompt = query
-        lastSearch = (query, time.dateKey)
-        lastSearchRadiusMeters = radius.meters
+        lastSearch = (query, nil)
         isThinking = true
         result = nil
         selectedVenueID = nil
@@ -577,6 +683,12 @@ public final class PlannerModel {
         invalidateTravelTimes()
         invalidatePlan()
         if !keepingDaySelection { daySelection = [] }
+
+        await waitForPlaceClock()
+        guard generation == searchGeneration, let location else { return }
+        let time = planningTime
+        lastSearch = (query, time.dateKey)
+        lastSearchRadiusMeters = radius.meters
         let radiusChanged = lastRunRadiusMeters.map { $0 != radius.meters } ?? false
         lastRunRadiusMeters = radius.meters
 
@@ -588,12 +700,14 @@ public final class PlannerModel {
             ),
             localTime: time.localTimeString,
             radius: radius,
-            query: String(query.prefix(200))
+            query: String(query.prefix(200)),
+            timeFormat: timeFormat
         )
 
         do {
             let response = try await api.searchVenues(request)
             guard generation == searchGeneration else { return }
+            clearProblem()
             result = response
             sheet = .half
             let ids = Set(response.venues.map(\.id))
@@ -611,11 +725,21 @@ public final class PlannerModel {
 
     // MARK: Plan my day
 
-    /// Travel mode or planning time changed since the plan was made: amber "Plan is out of
-    /// date" + "Re-plan". Never refetched automatically; switching back clears it.
+    /// Travel mode or planning time changed since the plan was made, or it was made before we
+    /// knew what time it is at the place: amber "Plan is out of date" + "Re-plan". Never
+    /// refetched automatically; switching back clears it.
     public var isPlanStale: Bool {
         guard plan != nil, let planBasis else { return false }
-        return planBasis != PlanBasis(mode: travelMode, timeOverride: timeOverride)
+        return planBasis != currentBasis
+    }
+
+    /// The offset and not the zone: at home the zone often arrives a moment after a plan, and one
+    /// that reads the same as the phone changes nothing.
+    private var currentBasis: PlanBasis {
+        PlanBasis(
+            mode: travelMode, timeOverride: timeOverride,
+            clockOffset: timeOverride == nil ? (placeTimeZone ?? deviceTimeZone).secondsFromGMT(for: now) : nil
+        )
     }
 
     public func isInDay(_ venueID: String) -> Bool { daySelection.contains(venueID) }
@@ -658,12 +782,19 @@ public final class PlannerModel {
 
     /// "Plan my day" and "Re-plan". Errors surface as the quiet toast; stale answers are dropped.
     public func planDay() async {
-        guard !isPlanning, let request = planRequest, let origin = location?.coordinate else { return }
+        guard !isPlanning, planRequest != nil else { return }
         planGeneration += 1
         let generation = planGeneration
-        let basis = PlanBasis(mode: travelMode, timeOverride: timeOverride)
         isPlanning = true
         toast = nil
+
+        await waitForPlaceClock()
+        guard generation == planGeneration else { return }
+        guard let request = planRequest, let origin = location?.coordinate else {
+            isPlanning = false
+            return
+        }
+        let basis = currentBasis
 
         do {
             let answer = try await api.plan(request)
@@ -675,8 +806,8 @@ public final class PlannerModel {
             camera.showPlan(route: answer.plan.route(from: origin))
         } catch {
             guard generation == planGeneration else { return }
-            // A failed re-plan keeps the (stale) plan on screen.
-            if !(error is CancellationError) { toast = Self.message(for: error) }
+            // A failed re-plan keeps the (stale) plan on screen, and the ticks for another try.
+            if !(error is CancellationError) { toast = Toast(Self.message(for: error), kind: .problem) }
         }
         isPlanning = false
     }
@@ -726,12 +857,13 @@ public final class PlannerModel {
         do {
             let created = try await api.createPlanLink(title: planTitle, plan: PlanLinkPlan(plan))
             guard let url = URL(string: created.shareUrl) else {
-                toast = APIError.decoding(message: "No link came back.").userMessage
+                toast = Toast(APIError.decoding(message: "No link came back.").userMessage, kind: .problem)
                 return nil
             }
+            clearProblem()
             return url
         } catch {
-            if !(error is CancellationError) { toast = Self.message(for: error) }
+            if !(error is CancellationError) { toast = Toast(Self.message(for: error), kind: .problem) }
             return nil
         }
     }
@@ -842,23 +974,26 @@ public final class PlannerModel {
         await planningTimeDidChange()
     }
 
-    /// "Now": back to the device clock.
+    /// "Now": back to the live clock at the place.
     public func resetTimeToNow() async {
         timeOverride = nil
         await planningTimeDidChange()
     }
 
-    /// Minute tick from the app. Ignored for planning while a manual time is set.
-    public func tick(_ now: WallClock) async {
-        guard now != deviceTime else { return }
-        deviceTime = now
+    /// Minute tick from the app, with the zone the phone is in by then: people land. Ignored for
+    /// planning while a manual time is set.
+    public func tick(_ now: Date, in deviceTimeZone: TimeZone = .current) async {
+        guard WallClock(date: now, in: deviceTimeZone) != deviceTime || deviceTimeZone != self.deviceTimeZone else { return }
+        self.now = now
+        self.deviceTimeZone = deviceTimeZone
         if timeOverride == nil { await planningTimeDidChange() }
     }
 
     private func planningTimeDidChange() async {
         // A shown plan is never refetched (or wiped by a re-search) behind the user's back.
         guard plan == nil, !isPlanning else { return }
-        guard let lastSearch, lastSearch.dateKey != planningTime.dateKey, result != nil || isThinking else { return }
+        // A search that has not been sent yet reads the clock when it is.
+        guard let lastSearch, let dateKey = lastSearch.dateKey, dateKey != planningTime.dateKey, result != nil || isThinking else { return }
         await refreshContext()
         await run(lastSearch.prompt)
     }
@@ -922,10 +1057,40 @@ public final class PlannerModel {
     public func refreshContext() async {
         guard let location else { return }
         let coordinate = location.coordinate
+        contextGeneration += 1
+        let generation = contextGeneration
         let fetched = try? await api.context(location: coordinate, localTime: planningTime.localTimeString)
-        // Tiles are decorative: failures just render "—".
         guard self.location?.coordinate == coordinate else { return }
-        context = fetched
+        // Tiles are decorative: failures just render "—".
+        if generation == contextGeneration { context = fetched }
+
+        // The zone is not: once known it stays, and an answer without one takes nothing away.
+        // Whatever came of it, there is nothing more to wait for.
+        let zone = fetched?.timeZone.flatMap(TimeZone.init(identifier:))
+        let isNews = zone != nil && zone != placeTimeZone
+        if isNews { placeTimeZone = zone }
+        isPlaceClockPending = false
+        placeClockWaits.forEach { $0.cancel() }
+        placeClockWaits = []
+        // Every status follows the new clock by itself. Only another *day* there needs new hours.
+        if isNews, timeOverride == nil { await planningTimeDidChange() }
+    }
+
+    /// Before a search or a plan in a typed place asks about "now": the zone usually arrives a
+    /// moment after the place, and asking with this phone's clock would call open places closed.
+    /// Short, because an answer by the wrong clock beats none. Not needed for a time the user
+    /// chose, nor where the phone itself is.
+    private func waitForPlaceClock() async {
+        guard placeTimeZone == nil, timeOverride == nil, location?.source == .manual else { return }
+        if !isPlaceClockPending {
+            // Answered without a zone (the call failed, say): one more try for this request.
+            isPlaceClockPending = true
+            Task { await refreshContext() }
+        }
+        let limit = placeClockWait
+        let wait = Task { _ = try? await Task.sleep(for: limit) }
+        placeClockWaits.append(wait)
+        await wait.value
     }
 
     // MARK: Messages

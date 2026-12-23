@@ -88,8 +88,10 @@ public struct PlanStop: Codable, Sendable, Equatable, Identifiable {
     /// The leg TO this stop.
     public var travelMinutes: Int
     public var distanceMeters: Double
+    /// When the visit starts. `waitMinutes` is already in it: never add the two.
     public var arrive: String
     public var depart: String
+    /// At the door before it opens.
     public var waitMinutes: Int
     public var dwellMinutes: Int
     public var note: String
@@ -177,6 +179,7 @@ public struct DayPlan: Codable, Sendable, Equatable {
     public var headline: String
     public var mode: TravelMode
     public var date: String
+    /// When to leave. It can be later than the time asked for, so comparing the two says nothing.
     public var startTime: String
     public var endTime: String
     public var endsNextDay: Bool
@@ -319,9 +322,6 @@ public struct PlanPresentation: Sendable, Equatable {
     public var returnText: String
     public var mode: TravelMode
 
-    /// Waits this long get a client-built warning with the opening time in the user's format.
-    public static let longWaitMinutes = 20
-
     public init(plan: DayPlan, unit: DistanceUnit, timeFormat: TimeFormat = .h24, focusedStopID: String? = nil) {
         func clock(_ text: String) -> String { Format.clock(text, timeFormat) }
         headline = plan.headline
@@ -335,13 +335,7 @@ public struct PlanPresentation: Sendable, Equatable {
             Tile(label: "Distance", value: Format.distance(meters: plan.distanceMeters, unit: unit), caption: nil),
         ]
         stops = plan.stops.enumerated().map { offset, stop in
-            var warning = stop.warning?.isEmpty == false ? stop.warning : nil
-            // The API's wait warning carries a 24-hour time; rebuild it in the user's format.
-            if stop.waitMinutes >= Self.longWaitMinutes, let arrive = HoursLogic.minutes(stop.arrive) {
-                let opens = Format.clock(minutes: arrive + stop.waitMinutes, timeFormat)
-                warning = "Opens at \(opens) — about \(Format.walk(minutes: stop.waitMinutes)) to wait."
-            }
-            return Stop(
+            Stop(
                 id: stop.id,
                 indexText: Format.index(stop.order > 0 ? stop.order : offset + 1),
                 name: stop.name,
@@ -353,7 +347,9 @@ public struct PlanPresentation: Sendable, Equatable {
                 knownForText: stop.knownFor?.isEmpty == false ? "Known for \(stop.knownFor!)" : nil,
                 tryText: stop.tryThis.isEmpty ? nil : "Try \(stop.tryThis.map(\.name).joined(separator: " · "))",
                 note: stop.note,
-                warning: warning,
+                // As sent. The API writes its times in the clock the plan was asked in, and it can
+                // hold two sentences: rebuilding one from the wait would lose the other.
+                warning: stop.warning?.isEmpty == false ? stop.warning : nil,
                 isFocused: stop.id == focusedStopID
             )
         }

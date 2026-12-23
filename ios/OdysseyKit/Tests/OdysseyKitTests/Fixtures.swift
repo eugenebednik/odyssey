@@ -39,6 +39,8 @@ enum Fixtures {
 
     static let lisbon = LocationResult(label: "Alfama · Lisbon", lat: 38.7118, lng: -9.13)
     static let afternoon = WallClock(year: 2026, month: 9, day: 20, hour: 14, minute: 20)
+    /// Where the tests' phone lives, unless a test says otherwise: the place `lisbon` is in.
+    static let lisbonZone = TimeZone(identifier: "Europe/Lisbon")!
 
     /// The venue-search example from docs/api-contract.md, verbatim.
     static let contractSearchJSON = """
@@ -128,6 +130,8 @@ final class FakeAPI: OdysseyAPI, @unchecked Sendable {
 
     var locationResults: Result<[LocationResult], Error> = .success([Fixtures.lisbon])
     var reverseResult: Result<LocationResult, Error> = .success(Fixtures.lisbon)
+    /// When set, `reverseGeocode` suspends until the test opens it: the name comes late.
+    var reverseGate: Gate?
     var contextResult: Result<ContextResponse, Error> = .success(
         ContextResponse(
             weather: Weather(temperatureC: 22, temperatureF: 71.6, condition: "Clear"),
@@ -135,6 +139,8 @@ final class FakeAPI: OdysseyAPI, @unchecked Sendable {
             timeZone: "Europe/Lisbon"
         )
     )
+    /// When set, `context` suspends until the test opens it: weather and time zone come late.
+    var contextGate: Gate?
     var searchResult: Result<VenueSearchResponse, Error> = .success(Fixtures.response())
     /// When set, `searchVenues` suspends until the test resumes it.
     var searchGate: Gate?
@@ -161,12 +167,16 @@ final class FakeAPI: OdysseyAPI, @unchecked Sendable {
     }
 
     func reverseGeocode(_ coordinate: Coordinate) async throws -> LocationResult {
-        try reverseResult.get()
+        let result = reverseResult
+        if let reverseGate { await reverseGate.wait() }
+        return try result.get()
     }
 
     func context(location: Coordinate, localTime: String) async throws -> ContextResponse {
         lock.withLock { _contextCalls.append(localTime) }
-        return try contextResult.get()
+        let result = contextResult
+        if let contextGate { await contextGate.wait() }
+        return try result.get()
     }
 
     func searchVenues(_ request: VenueSearchRequest) async throws -> VenueSearchResponse {
@@ -265,6 +275,27 @@ actor Gate {
     }
 
     var waitingCount: Int { waiters.count }
+}
+
+extension PlannerModel {
+    /// A model on a phone whose clock reads `now`, in Lisbon unless a test says otherwise.
+    convenience init(
+        api: OdysseyAPI, locator: LocationProviding = FakeLocator(), preferences: PreferencesStoring = MemoryPreferences(),
+        now: WallClock, deviceTimeZone: TimeZone = Fixtures.lisbonZone, defaultUnits: UnitSystem = .metric,
+        defaultTimeFormat: TimeFormat = .h24, defaultTemperature: TemperatureUnit = .celsius,
+        radiusDebounce: Duration = .zero, placeClockWait: Duration = PlannerModel.placeClockWait
+    ) {
+        self.init(
+            api: api, locator: locator, preferences: preferences, now: now.date(in: deviceTimeZone)!, deviceTimeZone: deviceTimeZone,
+            defaultUnits: defaultUnits, defaultTimeFormat: defaultTimeFormat, defaultTemperature: defaultTemperature,
+            radiusDebounce: radiusDebounce, placeClockWait: placeClockWait
+        )
+    }
+
+    /// The minute tick, given as what this phone's clock now reads.
+    func tick(_ now: WallClock) async {
+        await tick(now.date(in: deviceTimeZone)!, in: deviceTimeZone)
+    }
 }
 
 struct FakeLocator: LocationProviding {

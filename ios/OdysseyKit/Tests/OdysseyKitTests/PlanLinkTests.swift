@@ -122,6 +122,6 @@ struct SharePlanLinkTests {
         let url = await model.sharePlanLink()
 
         #expect(url == nil)
-        #expect(model.toast == "Can’t reach Odyssey. Check your connection.")
+        #expect(model.toast == Toast("Can’t reach Odyssey. Check your connection.", kind: .problem))
     }
 }

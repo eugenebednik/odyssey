@@ -217,24 +217,17 @@ struct FormattingTests {
 
     // MARK: WallClock
 
-    private var lisbon: Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "Europe/Lisbon")!
-        return calendar
-    }
-
-    @Test func localTimeStringFromDateUsesTheCalendarsZone() {
+    @Test func theSameMomentReadsDifferentlyInEachZone() throws {
         // 2026-09-20T13:20:00Z is 14:20 in Lisbon (WEST, UTC+1).
         let date = Date(timeIntervalSince1970: 1_789_910_400)
-        let clock = WallClock(date: date, calendar: lisbon)
+        let clock = WallClock(date: date, in: Fixtures.lisbonZone)
         #expect(clock.localTimeString == "2026-09-20T14:20")
         #expect(clock.dateKey == "2026-09-20")
         #expect(clock.clockText == "14:20")
         #expect(clock.minutesOfDay == 860)
 
-        var tokyo = Calendar(identifier: .gregorian)
-        tokyo.timeZone = TimeZone(identifier: "Asia/Tokyo")!
-        #expect(WallClock(date: date, calendar: tokyo).localTimeString == "2026-09-20T22:20")
+        let tokyo = try #require(TimeZone(identifier: "Asia/Tokyo"))
+        #expect(WallClock(date: date, in: tokyo).localTimeString == "2026-09-20T22:20")
     }
 
     @Test func zeroPadsEveryField() {
@@ -257,7 +250,7 @@ struct FormattingTests {
     }
 
     @Test func convertsBackToADate() throws {
-        let date = try #require(Fixtures.afternoon.date(in: lisbon))
+        let date = try #require(Fixtures.afternoon.date(in: Fixtures.lisbonZone))
         #expect(date == Date(timeIntervalSince1970: 1_789_910_400))
     }
 

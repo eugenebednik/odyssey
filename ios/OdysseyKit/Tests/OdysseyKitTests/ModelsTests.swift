@@ -118,13 +118,14 @@ struct ModelsTests {
             localTime: "2026-09-20T14:20",
             radius: Radius(value: 2, unit: .km),
             query: "Show me museums",
-            limit: 8
+            limit: 8,
+            timeFormat: .h12
         )
         let object = try json(request)
         let location = try #require(object["location"] as? [String: Any])
         let radius = try #require(object["radius"] as? [String: Any])
 
-        #expect(Set(object.keys) == ["location", "localTime", "radius", "query", "limit"])
+        #expect(Set(object.keys) == ["location", "localTime", "radius", "query", "limit", "timeFormat"])
         #expect(location["lat"] as? Double == 38.7118)
         #expect(location["lng"] as? Double == -9.13)
         #expect(location["label"] as? String == "Alfama · Lisbon")
@@ -133,6 +134,7 @@ struct ModelsTests {
         #expect(radius["unit"] as? String == "km")
         #expect(object["query"] as? String == "Show me museums")
         #expect(object["limit"] as? Int == 8)
+        #expect(object["timeFormat"] as? String == "12h")
     }
 
     @Test func optionalRequestFieldsAreOmitted() throws {
@@ -142,6 +144,7 @@ struct ModelsTests {
         )
         let object = try json(request)
         #expect(object["limit"] == nil)
+        #expect(object["timeFormat"] == nil)
         #expect((object["location"] as? [String: Any])?["label"] == nil)
         #expect((object["radius"] as? [String: Any])?["unit"] as? String == "mi")
     }

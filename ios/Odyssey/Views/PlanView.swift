@@ -301,22 +301,23 @@ struct DayCheckbox: View {
     }
 }
 
-/// Quiet amber toast (plan / export errors, a failed device retry). Dismisses itself.
+/// Quiet toast: amber for plan / sharing errors and a failed device retry, plain text for a
+/// confirmation. Dismisses itself.
 struct ToastView: View {
-    let message: String
+    let toast: Toast
     let onDismiss: () -> Void
 
     var body: some View {
-        Text("● \(message)")
+        Text("● \(toast.message)")
             .odyFont(12.5)
-            .foregroundStyle(Theme.warning)
+            .foregroundStyle(toast.isProblem ? Theme.warning : Theme.text)
             .multilineTextAlignment(.leading)
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .glass(cornerRadius: 12)
             .padding(.horizontal, 24)
             .onTapGesture(perform: onDismiss)
-            .task(id: message) {
+            .task(id: toast) {
                 try? await Task.sleep(for: .seconds(4))
                 if !Task.isCancelled { onDismiss() }
             }

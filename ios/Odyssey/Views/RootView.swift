@@ -73,7 +73,7 @@ struct RootView: View {
                 }
 
                 if let toast = model.toast {
-                    ToastView(message: toast) { model.dismissToast() }
+                    ToastView(toast: toast) { model.dismissToast() }
                         .frame(maxHeight: .infinity, alignment: .top)
                         .padding(.top, topInset + 4)
                         .zIndex(6)
@@ -307,11 +307,11 @@ struct RootView: View {
         .animation(reduceMotion ? nil : Theme.Motion.sheet, value: model.sheetHeight)
     }
 
-    /// Keeps the device clock current, waking on each minute boundary while active.
+    /// Keeps the clock current, waking on each minute boundary while active.
     private func runClock() async {
         while !Task.isCancelled {
             let now = Date()
-            await model.tick(WallClock(date: now))
+            await model.tick(now)
             let seconds = 60 - Calendar.current.component(.second, from: now)
             try? await Task.sleep(for: .seconds(max(1, seconds)))
         }

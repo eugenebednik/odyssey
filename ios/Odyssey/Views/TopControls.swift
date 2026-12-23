@@ -65,7 +65,7 @@ struct TopControls: View {
         HStack(spacing: 8) {
             // Opens the change-location sheet; nothing is reset until a new place resolves.
             LocationPill(location: model.location) { model.beginChangeLocation() }
-            TimePill(time: model.planningTime, clockText: model.planningClockText, deviceTime: model.deviceTime, source: model.timeSource, action: onChangeTime)
+            TimePill(time: model.planningTime, clockText: model.planningClockText, now: model.placeTime, source: model.timeSource, action: onChangeTime)
                 .layoutPriority(1)
             if withUnits {
                 UnitControl(model: model, solid: true).layoutPriority(1)
@@ -90,7 +90,7 @@ private struct LocationPill: View {
         Button(action: action) {
             HStack(spacing: 8) {
                 Circle().fill(Theme.accent).frame(width: 7, height: 7).shadow(color: Theme.accent, radius: 5)
-                if let location, location.isCoordinateOnly {
+                if let location, location.isCoordinateOnly, !location.isNaming {
                     // No place name: labelled coordinates, in mono.
                     Text(location.pillText)
                         .odyMono(Theme.text, size: 10.5, tracking: 0.6, uppercase: false)
@@ -123,12 +123,13 @@ private struct TimePill: View {
     let time: WallClock
     /// Already in the user's 12h / 24h format.
     let clockText: String
-    let deviceTime: WallClock
+    /// Now at the place, whose "today" is the one that needs no date.
+    let now: WallClock
     let source: TimeSource
     let action: () -> Void
 
     private var text: String {
-        time.dateKey == deviceTime.dateKey ? clockText : "\(TimeSetterView.shortDate(time)) · \(clockText)"
+        time.dateKey == now.dateKey ? clockText : "\(TimeSetterView.shortDate(time)) · \(clockText)"
     }
 
     var body: some View {

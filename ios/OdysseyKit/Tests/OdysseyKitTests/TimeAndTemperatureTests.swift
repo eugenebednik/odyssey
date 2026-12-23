@@ -203,24 +203,6 @@ struct PlannerDisplayPreferenceTests {
         #expect(model.planPresentation?.tiles[0].value == "2:20 PM → 7:55 PM")
     }
 
-    @Test func longWaitsGetAClientBuiltWarningInTheUsersFormat() {
-        let stops = [
-            PlanStop(id: "a", order: 1, name: "A", kind: "K", location: Coordinate(lat: 1, lng: 2), travelMinutes: 5, distanceMeters: 300,
-                     arrive: "09:20", depart: "11:00", waitMinutes: 40, dwellMinutes: 60, warning: "Opens at 10:00 — 40 min wait."),
-            PlanStop(id: "b", order: 2, name: "B", kind: "K", location: Coordinate(lat: 1, lng: 2), travelMinutes: 5, distanceMeters: 300,
-                     arrive: "11:10", depart: "12:00", waitMinutes: 19, dwellMinutes: 31, warning: "Likely closed when you get there."),
-        ]
-        let plan = DayPlan(headline: "h", mode: .walk, date: "2026-09-20", startTime: "09:15", endTime: "12:10", totalMinutes: 175,
-                           travelMinutes: 15, visitMinutes: 91, waitMinutes: 59, distanceMeters: 900, stops: stops,
-                           returnLeg: PlanReturnLeg(travelMinutes: 5, distanceMeters: 300, arrive: "12:10"))
-
-        #expect(PlanPresentation(plan: plan, unit: .km, timeFormat: .h12).stops[0].warning == "Opens at 10:00 AM — about 40 min to wait.")
-        #expect(PlanPresentation(plan: plan, unit: .km, timeFormat: .h24).stops[0].warning == "Opens at 10:00 — about 40 min to wait.")
-        // Under 20 minutes the API's own warning is shown as is.
-        #expect(PlanPresentation(plan: plan, unit: .km, timeFormat: .h12).stops[1].warning == "Likely closed when you get there.")
-        #expect(PlanPresentation.longWaitMinutes == 20)
-    }
-
     @Test func userDefaultsRoundTripAndMigration() throws {
         let suite = "odyssey.tests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))

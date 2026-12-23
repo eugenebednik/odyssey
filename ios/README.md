@@ -7,9 +7,10 @@ SwiftUI (iOS 17+) client for the Odyssey API, implementing the approved mobile d
 ios/
 ├── OdysseyKit/        Swift package — everything testable, no UIKit / SwiftUI / GoogleMaps
 │   ├── Sources/       models · APIClient · HoursLogic · Formatting (units, travel, naming) ·
-│   │                  WallClock · PlannerModel (state machine) · MapCamera · Radar
+│   │                  WallClock · PlannerModel (state machine) · CoreLocationProvider ·
+│   │                  MapCamera · Radar
 │   └── Tests/         Swift Testing suites
-├── Odyssey/           the app target (SwiftUI views, CoreLocation, Google Maps wrapper)
+├── Odyssey/           the app target (SwiftUI views, Google Maps wrapper)
 ├── Brand/             odyssey-mark.svg — vector master of the icon (reusable as a favicon)
 ├── scripts/           test.sh · typecheck-app.sh · make-icon.swift
 ├── project.yml        XcodeGen spec (the .xcodeproj is generated, not committed)
@@ -91,6 +92,11 @@ search paths on its own; the script passes them explicitly.
   tagged `device` (accent) or `set by you` (amber). It opens a glass sheet with date + time pickers,
   quick chips, live Weather / Daylight tiles and a **Now** ghost button. Moving the time re-derives
   every status on-device from `hours.today`; only a different *date* re-queries the API.
+- **Time at the place** — "now", "today", daylight and every opening status use the time zone
+  `/v1/context` gives for the place, not the phone's; a time the user sets is the clock there too.
+  Until the zone is known the phone's clock stands in, and a search or plan in a typed place waits
+  for it, at most three seconds. `PlannerModel.placeClockText` ("3:06 PM in Lisbon") is there when
+  the two clocks differ.
 - **Units: KM · MI** — segmented control in the top pill row when it fits the width, otherwise the
   leading control of the sheet's header row. First run follows the locale (US / UK → miles).
   Distances (m → km, or ft → mi) and the radius chip / slider / radar label all
@@ -109,7 +115,8 @@ search paths on its own; the script passes them explicitly.
 - **Location naming** — the top pill shows the place name, or `LAT 42.2076 · LNG -83.3608` in mono
   when the fix could not be named. The sheet, the results header and the "Locating you · …" step
   show the town / city (`city` from the API; for a manual location: label → city → typed text) and
-  never raw coordinates — "Current location" if nothing is known.
+  never raw coordinates — "Current location" if nothing is known. A device fix can be searched from
+  at once; its name follows, and until then the pill says "Current location" as well.
 - **Plan my day** — every result row has a checkbox (independent of focusing the row); the detail
   card's button toggles "Add to day" / "In your day ✓"; ticked venues get an accent ring on the
   map. Max 8 stops. "Plan my day · N" (enabled from 2) posts to `/v1/plans` from the user's real
@@ -136,7 +143,8 @@ search paths on its own; the script passes them explicitly.
 - **12H · 24H** — in the time-setter sheet, next to Now. First run follows the device. One
   formatter (`Format.clock`) feeds every time on screen — pill, venue status and hours, sunset,
   the plan — and the DatePicker's locale is forced to the matching hour cycle. The wire stays
-  24-hour; `/v1/plans` and `/v1/plans/pdf` receive `timeFormat`.
+  24-hour; `/v1/venues/search`, `/v1/plans` and `/v1/plans/pdf` receive `timeFormat` for the times
+  the API writes into its sentences.
 - **°C · °F** — its own preference on the idle sheet's weather chip (`16° · Cloudy`), independent
   of KM · MI; first run follows the locale's region. Older stored preferences without these keys
   fall back to the locale defaults.

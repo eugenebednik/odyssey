@@ -53,6 +53,18 @@ private final class MemoryPasses: TripPassStoring, @unchecked Sendable {
     }
 }
 
+/// Sends the scripted answers, but holds the one for a member's route until the gate opens.
+private struct SlowRouteTransport: HTTPTransport {
+    let scripted: FakeTransport
+    let gate: Gate
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let answer = try await scripted.send(request)
+        if request.url?.path.hasSuffix("/me/route") == true { await gate.wait() }
+        return answer
+    }
+}
+
 private func member(_ name: String, you: Bool = false, host: Bool = false, sharing: Bool = false, at: TripPosition? = nil) -> TripMember {
     let json = """
     {"id":"\(name)","displayName":"\(name)","isHost":\(host),"isYou":\(you),"sharing":\(sharing),
@@ -567,6 +579,133 @@ struct MemberViewTests {
         #expect(trips.route == nil)
     }
 
+    private let here = Coordinate(lat: 45.52, lng: -73.57)
+
+    /// A member with a plan and their way to it on screen.
+    private func headed(_ transport: FakeTransport) async -> TripModel {
+        let trips = model(transport)
+        transport.enqueueSession()
+        transport.enqueue(200, tripBody(host: false, plan: sharedPlan))
+        await trips.open(code: "K7M2PQ4T")
+        transport.enqueue(200, routeBody)
+        await trips.routeToStop(from: here, mode: .walk, localTime: "2026-10-08T12:30")
+        #expect(trips.route?.stop.name == "Mount Royal")
+        return trips
+    }
+
+    // "Head for Mount Royal" stayed on screen after everyone had been told the plan was gone.
+    @Test func aPlanTakenOffTheTripTakesTheWayThereWithIt() async {
+        let removed = FakeTransport()
+        let remover = await headed(removed)
+        removed.enqueue(200, tripBody(host: false, plan: "null"))
+        await remover.unsharePlan()
+        #expect(remover.route == nil)
+        #expect(remover.routePath(from: here).isEmpty)
+
+        // Somebody else took it off: this phone hears it from the next refresh.
+        let told = FakeTransport()
+        let member = await headed(told)
+        told.enqueue(200, tripBody(host: false, plan: "null"))
+        await member.refresh()
+        #expect(member.route == nil)
+
+        // And asking again without a plan leaves it cleared.
+        await member.routeToStop(from: here, mode: .walk, localTime: "2026-10-08T12:31")
+        #expect(member.route == nil)
+        #expect(member.error == nil)
+    }
+
+    @Test func aRefreshThatChangesNothingKeepsTheWayThere() async {
+        let transport = FakeTransport()
+        let trips = await headed(transport)
+        transport.enqueue(200, tripBody(host: false, plan: sharedPlan))
+        await trips.refresh()
+        #expect(trips.route?.stop.name == "Mount Royal")
+    }
+
+    @Test func anotherPlanInItsPlaceStartsOver() async {
+        let transport = FakeTransport()
+        let trips = await headed(transport)
+        let other = sharedPlan.replacingOccurrences(of: "2026-10-08T09:20:00Z", with: "2026-10-08T12:40:00Z")
+            .replacingOccurrences(of: "Mount Royal", with: "Old Port")
+        transport.enqueue(200, tripBody(host: false, plan: other))
+        await trips.refresh()
+        #expect(trips.route == nil)
+    }
+
+    @Test func anAnswerThatComesAfterThePlanIsGoneIsDropped() async {
+        let scripted = FakeTransport()
+        let gate = Gate()
+        let trips = TripModel(
+            api: APIClient(baseURL: base, transport: SlowRouteTransport(scripted: scripted, gate: gate), accountStore: InMemoryAccountTokenStore()),
+            watcher: FakeWatcher(),
+            passes: MemoryPasses(["K7M2PQ4T": "pass-1"])
+        )
+        scripted.enqueueSession()
+        scripted.enqueue(200, tripBody(host: false, plan: sharedPlan))
+        await trips.open(code: "K7M2PQ4T")
+
+        scripted.enqueue(200, routeBody)
+        let asking = Task { await trips.routeToStop(from: here, mode: .walk, localTime: "2026-10-08T12:30") }
+        for _ in 0..<2000 {
+            if await gate.waitingCount == 1 { break }
+            await Task.yield()
+        }
+        #expect(trips.routing)
+        scripted.enqueue(200, tripBody(host: false, plan: "null"))
+        await trips.refresh()
+        await gate.open()
+        await asking.value
+
+        #expect(trips.route == nil)
+        #expect(!trips.routing)
+    }
+
+    @Test func leavingTakesTheWayThereOffTheMap() async {
+        let trips = await headed(FakeTransport())
+        trips.close()
+        #expect(trips.route == nil)
+    }
+
+    // The trip is gone. The way to a stop fails first and says so; then the refresh closes the trip,
+    // and the one sentence that explains it must not go with the route.
+    @Test func aTripThatIsGoneSaysSoEvenAfterARouteFailedForIt() async {
+        let transport = FakeTransport()
+        let trips = await headed(transport)
+        let gone = #"{"error":{"code":"trip_not_found","message":"That trip link is not valid any more."}}"#
+        transport.enqueue(404, gone)
+        await trips.routeToStop(0, from: here, mode: .walk, localTime: "2026-10-08T12:31")
+        let said = trips.error
+        #expect(said != nil)
+
+        transport.enqueue(404, gone)
+        await trips.refresh()
+        #expect(trips.trip == nil)
+        #expect(trips.error == said)
+        #expect(!trips.canRetryRoute)
+    }
+
+    // Tapping stop 1 and hearing "can't reach Odyssey" must not turn into directions to whatever
+    // stop the timetable says when they try again.
+    @Test func tryingAgainAsksForTheSameStop() async throws {
+        let transport = FakeTransport()
+        let trips = await headed(transport)
+        transport.enqueue(error: URLError(.notConnectedToInternet))
+        await trips.routeToStop(0, from: here, mode: .drive, localTime: "2026-10-08T12:31")
+        #expect(trips.error == "Can’t reach Odyssey. Check your connection.")
+        #expect(trips.canRetryRoute)
+
+        transport.enqueue(200, routeBody)
+        await trips.retryRoute(from: here, mode: .drive, localTime: "2026-10-08T12:32")
+
+        let body = try #require(transport.requests.last?.httpBody)
+        let sent = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        #expect(sent["stopIndex"] as? Int == 0)
+        #expect(sent["localTime"] as? String == "2026-10-08T12:32") // the stop is kept, the clock is not
+        #expect(trips.error == nil)
+        #expect(!trips.canRetryRoute)
+    }
+
     @Test func theHostIsNeverRouted() async {
         let transport = FakeTransport()
         let trips = model(transport)
@@ -805,6 +944,38 @@ struct TripExitsTests {
         #expect(!trips.sharingBlocked)
         #expect(trips.error == nil)
         trips.stopWatching()
+    }
+
+    private func opened(_ transport: FakeTransport) async -> TripModel {
+        let trips = model(transport, passes: MemoryPasses(["K7M2PQ4T": "pass-1"]))
+        transport.enqueueSession()
+        transport.enqueue(200, tripJSON)
+        await trips.open(code: "K7M2PQ4T")
+        return trips
+    }
+
+    @Test func switchingOffThatWorksTheSecondTimeTakesTheComplaintDown() async {
+        let transport = FakeTransport()
+        let trips = await opened(transport)
+        transport.enqueue(error: URLError(.notConnectedToInternet))
+        await trips.stopSharing()
+        #expect(trips.error == "Can’t reach Odyssey. Check your connection.")
+
+        transport.enqueue(200, tripJSON)
+        await trips.stopSharing()
+        #expect(trips.error == nil)
+    }
+
+    @Test func openingATripThatWorksTakesAnOlderComplaintDown() async {
+        let transport = FakeTransport()
+        let trips = await opened(transport)
+        transport.enqueue(error: URLError(.notConnectedToInternet))
+        await trips.sharePlan(title: "Museums", stops: [SharedPlanStop(name: "A", lat: 1, lng: 2)])
+        #expect(trips.error != nil)
+
+        transport.enqueue(200, tripJSON)
+        await trips.open(code: "K7M2PQ4T")
+        #expect(trips.error == nil)
     }
 
     // Offline at launch is not "this version has no sign-in", and must not say it is.

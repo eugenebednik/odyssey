@@ -187,6 +187,7 @@ struct PlannerModelTests {
         #expect(request?.localTime == "2026-09-20T14:20")
         #expect(request?.radius == Radius(value: 2, unit: .km))
         #expect(request?.location == SearchLocation(lat: 38.7118, lng: -9.13, label: "Alfama · Lisbon"))
+        #expect(request?.timeFormat == .h24) // for the times inside the summary
 
         #expect(model.phase == .results)
         #expect(model.hasResults)
@@ -258,6 +259,75 @@ struct PlannerModelTests {
         await model.runQuick("museums")
         #expect(model.searchError == nil)
         #expect(model.phase == .results)
+    }
+
+    // Without this, "Try again" after a failed change of distance would have to guess what was
+    // asked, and the ticks would be gone.
+    @Test func tryAgainRepeatsTheFailedSearchAndKeepsThePicks() async {
+        let api = FakeAPI()
+        let model = await modelWithResults(api: api)
+        model.toggleDaySelection("a")
+        model.toggleDaySelection("b")
+        #expect(!model.canRetrySearch)
+
+        api.searchResult = .failure(APIError.transport(message: "offline"))
+        await model.setRadius(Radius(value: 5, unit: .km))
+        #expect(model.phase == .idle)
+        #expect(model.searchError == "Can’t reach Odyssey. Check your connection.")
+        #expect(model.canRetrySearch)
+        #expect(model.daySelection == ["a", "b"])
+
+        model.prompt = "I want to" // started typing something else, then thought better of it
+        api.searchResult = .success(Fixtures.response())
+        await model.retrySearch()
+
+        #expect(api.searchRequests.last?.query == "Show me museums")
+        #expect(api.searchRequests.last?.radius == Radius(value: 5, unit: .km))
+        #expect(model.prompt == "Show me museums")
+        #expect(model.phase == .results)
+        #expect(model.daySelection == ["a", "b"])
+        #expect(model.searchError == nil)
+        #expect(!model.canRetrySearch)
+
+        // Nothing failed, so there is nothing to repeat.
+        let asked = api.searchRequests.count
+        await model.retrySearch()
+        #expect(api.searchRequests.count == asked)
+    }
+
+    @Test func anOldComplaintGoesWhenALaterRequestWorks() async {
+        let api = FakeAPI()
+        let model = await modelWithResults(api: api)
+        let offline = APIError.transport(message: "offline")
+        func failToPlan() async {
+            model.toggleDaySelection("a")
+            model.toggleDaySelection("b")
+            api.planResult = .failure(offline)
+            await model.planDay()
+            #expect(model.toast?.message == "Can’t reach Odyssey. Check your connection.")
+            api.planResult = nil
+        }
+
+        await failToPlan()
+        await model.runQuick("museums")
+        #expect(model.toast == nil)
+
+        await failToPlan()
+        await model.pickLocation("Lisbon")
+        #expect(model.toast == nil)
+
+        // A link that works takes down what the one before it had to say.
+        await model.runQuick("museums")
+        model.toggleDaySelection("a")
+        model.toggleDaySelection("b")
+        await model.planDay()
+        let link = api.planLinkResult
+        api.planLinkResult = .failure(offline)
+        #expect(await model.sharePlanLink() == nil)
+        #expect(model.toast?.isProblem == true)
+        api.planLinkResult = link
+        #expect(await model.sharePlanLink() != nil)
+        #expect(model.toast == nil)
     }
 
     @Test func emptyResultsAreStillAResultsState() async {

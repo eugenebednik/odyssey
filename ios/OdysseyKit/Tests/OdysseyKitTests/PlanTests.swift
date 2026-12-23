@@ -23,6 +23,24 @@ struct PlanModelTests {
     }
     """
 
+    /// What the API really answered for these two places at 10:00, with `timeFormat` 12h: the first
+    /// closes at 11:30, the second opens at one and closes at two. The wait is already in `arrive`.
+    static let waitingJSON = """
+    {"headline":"A loop through your picks, ordered to keep the road time short.","mode":"walk","date":"2026-12-23",
+     "startTime":"10:00","endTime":"14:15","endsNextDay":false,"totalMinutes":255,"travelMinutes":31,"visitMinutes":144,
+     "waitMinutes":80,"distanceMeters":2469,
+     "stops":[
+       {"id":"a","order":1,"name":"City Museum","kind":"Museum","knownFor":null,"tryThis":[],"address":null,
+        "location":{"lat":38.7139,"lng":-9.1334},"travelMinutes":6,"distanceMeters":489,"arrive":"10:06","depart":"11:30",
+        "waitMinutes":0,"dwellMinutes":84,"note":"","warning":"Closes at 11:30 AM, so this visit is cut to 84 min."},
+       {"id":"b","order":2,"name":"Old Town Grill","kind":"Restaurant","knownFor":null,"tryThis":[],"address":null,
+        "location":{"lat":38.715,"lng":-9.14},"travelMinutes":10,"distanceMeters":761,"arrive":"13:00","depart":"14:00",
+        "waitMinutes":80,"dwellMinutes":60,"note":"",
+        "warning":"Opens at 1:00 PM — you will wait about 80 min. Closes at 2:00 PM, so this visit is cut to 60 min."}],
+     "returnLeg":{"travelMinutes":15,"distanceMeters":1219,"arrive":"14:15"},"encodedPolyline":null,
+     "meta":{"providers":{"llm":"heuristic","routing":"estimate","orderedBy":"optimizer"}}}
+    """
+
     @Test func decodesTheContractResponse() throws {
         let plan = try APIClient.decode(DayPlan.self, from: Data(Self.contractJSON.utf8))
         #expect(plan.mode == .walk)
@@ -191,6 +209,25 @@ struct PlanModelTests {
         #expect(shown.tiles[1].caption == "25 min waiting")
         #expect(shown.tiles[2].label == "Driving")
         #expect(shown.stops[0].warning == "Likely closed when you get there.")
+    }
+
+    // `arrive` is when the visit starts, so it is also when the doors open. Adding the wait to it
+    // said "Opens at 2:20 PM" beside a visit starting at one.
+    @Test func aWaitIsToldAsTheServerTellsIt() throws {
+        let plan = try APIClient.decode(DayPlan.self, from: Data(Self.waitingJSON.utf8))
+        let shown = PlanPresentation(plan: plan, unit: .km, timeFormat: .h12)
+
+        #expect(shown.stops[1].timesText == "1:00 PM–2:00 PM")
+        #expect(shown.stops[1].dwellText == "1 h here")
+        // Both sentences: what it says about closing must not be lost to the one about opening.
+        #expect(shown.stops[1].warning == "Opens at 1:00 PM — you will wait about 80 min. Closes at 2:00 PM, so this visit is cut to 60 min.")
+        // A shortened visit without a wait says so too.
+        #expect(shown.stops[0].warning == "Closes at 11:30 AM, so this visit is cut to 84 min.")
+        #expect(shown.tiles[1].caption == "1 h 20 min waiting")
+
+        // The leg, the wait and the visit before it add up to the times shown.
+        let left = try #require(HoursLogic.minutes(plan.stops[0].depart))
+        #expect(left + plan.stops[1].travelMinutes + plan.stops[1].waitMinutes == HoursLogic.minutes("13:00"))
     }
 }
 
@@ -474,7 +511,7 @@ struct PlannerPlanTests {
 
         #expect(model.phase == .results)
         #expect(model.plan == nil)
-        #expect(model.toast == "Too many requests — try again in 20s.")
+        #expect(model.toast == Toast("Too many requests — try again in 20s.", kind: .problem))
         #expect(model.daySelection == ["v1", "v2"])
         #expect(model.searchError == nil)
 
@@ -610,11 +647,12 @@ struct PlannerPlanTests {
         #expect(api.planLinkRequests.isEmpty)
     }
 
-    @Test func uiConfirmationsUseTheSameQuietToast() async {
+    @Test func uiConfirmationsUseTheSameQuietToastButAreNotAWarning() async {
         let model = await modelWithResults(api: FakeAPI())
         #expect(model.toast == nil)
         model.showToast("Address copied")
-        #expect(model.toast == "Address copied")
+        #expect(model.toast == Toast("Address copied", kind: .confirmation))
+        #expect(model.toast?.isProblem == false)
         model.dismissToast()
         #expect(model.toast == nil)
     }
@@ -717,7 +755,8 @@ struct ChangeLocationTests {
 
         await retrying.useDeviceLocation()     // second call fails
 
-        #expect(retrying.toast?.contains("in time") == true)
+        #expect(retrying.toast?.message.contains("in time") == true)
+        #expect(retrying.toast?.isProblem == true)
         #expect(retrying.locationError == nil)
         #expect(retrying.location != nil)
         #expect(retrying.phase == .results)

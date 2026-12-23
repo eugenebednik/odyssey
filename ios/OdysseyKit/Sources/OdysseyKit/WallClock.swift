@@ -1,7 +1,7 @@
 import Foundation
 
 /// Wall-clock time at the searched location — the API's `localTime` (`YYYY-MM-DDTHH:mm`, no
-/// offset). Defaults to the device clock and is user-adjustable via the time setter.
+/// offset). Defaults to now on the clocks there and is user-adjustable via the time setter.
 public struct WallClock: Hashable, Sendable, Comparable {
     public var year: Int
     public var month: Int
@@ -17,8 +17,9 @@ public struct WallClock: Hashable, Sendable, Comparable {
         self.minute = minute
     }
 
-    public init(date: Date, calendar: Calendar = .current) {
-        let c = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+    /// What a clock in `timeZone` reads at a moment.
+    public init(date: Date, in timeZone: TimeZone = .current) {
+        let c = Self.calendar(in: timeZone).dateComponents([.year, .month, .day, .hour, .minute], from: date)
         self.init(year: c.year ?? 1970, month: c.month ?? 1, day: c.day ?? 1, hour: c.hour ?? 0, minute: c.minute ?? 0)
     }
 
@@ -58,8 +59,17 @@ public struct WallClock: Hashable, Sendable, Comparable {
         Format.clock(minutes: minutesOfDay, format)
     }
 
-    public func date(in calendar: Calendar = .current) -> Date? {
-        calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))
+    /// The moment a clock in `timeZone` reads this.
+    public func date(in timeZone: TimeZone = .current) -> Date? {
+        Self.calendar(in: timeZone).date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))
+    }
+
+    /// Always Gregorian, the only calendar the API knows: a phone set to the Buddhist one would
+    /// send the year 2569.
+    private static func calendar(in timeZone: TimeZone) -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar
     }
 
     public static func < (lhs: WallClock, rhs: WallClock) -> Bool {

@@ -168,13 +168,16 @@ public struct VenueSearchRequest: Codable, Sendable, Equatable {
     public var radius: Radius
     public var query: String
     public var limit: Int?
+    /// Only affects clock times the server writes into `summary` and `blurb`; omitted = 24h.
+    public var timeFormat: TimeFormat?
 
-    public init(location: SearchLocation, localTime: String, radius: Radius, query: String, limit: Int? = nil) {
+    public init(location: SearchLocation, localTime: String, radius: Radius, query: String, limit: Int? = nil, timeFormat: TimeFormat? = nil) {
         self.location = location
         self.localTime = localTime
         self.radius = radius
         self.query = query
         self.limit = limit
+        self.timeFormat = timeFormat
     }
 }
 

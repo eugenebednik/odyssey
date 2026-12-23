@@ -107,7 +107,13 @@ public enum TripTiming {
 @Observable
 public final class TripModel {
     public private(set) var account: Account?
-    public private(set) var trip: Trip?
+    public private(set) var trip: Trip? {
+        didSet {
+            // A way to the group belongs to one shared plan: when that plan is taken off, or
+            // another takes its place, nobody may be sent along the old one.
+            if trip?.sharedPlan?.setAt != oldValue?.sharedPlan?.setAt { forgetRoute() }
+        }
+    }
     public private(set) var myTrips: [Trip] = []
     public private(set) var sharing = false
     /// Asked to share, but nothing has reached the server yet.
@@ -124,6 +130,8 @@ public final class TripModel {
     /// plan on screen, and nil before anyone has shared one.
     public private(set) var route: MemberRoute?
     public private(set) var routing = false
+    /// What the last `routeToStop` that failed asked for (nil: wherever the group is) and said.
+    private var failedRoute: (stopIndex: Int?, message: String)?
     /// The last trip left on this device, offered back as "Rejoin". Leaving is a decision about
     /// today, not a door that locks behind you.
     public private(set) var left: LeftTrip?
@@ -341,7 +349,8 @@ public final class TripModel {
 
     private func adopt(_ next: Trip, pass token: String) {
         notice = nil
-        route = nil
+        error = nil
+        forgetRoute()
         if next.code == left?.code { remember(nil) }
         trip = next
         pass = token
@@ -399,27 +408,54 @@ public final class TripModel {
      plan's timetable, so three clients cannot each decide where the group is.
      */
     public func routeToStop(_ stopIndex: Int? = nil, from origin: Coordinate?, mode: TravelMode, localTime: String) async {
-        guard let code = trip?.code, let pass, isMember, trip?.sharedPlan != nil else { return }
-        guard let origin else {
-            // Nowhere to route from. Not a failure: the device has not said where it is yet.
-            route = nil
+        guard let code = trip?.code, let pass, isMember, let plan = trip?.sharedPlan, let origin else {
+            // Nowhere to go, or nowhere to route from. Not a failure: there is no plan, or the
+            // device has not said where it is yet. Either way the old directions are over.
+            forgetRoute()
             return
         }
 
         routing = true
+        defer { routing = false }
         do {
-            route = try await api.memberRoute(
+            let answer = try await api.memberRoute(
                 code: code, pass: pass, origin: origin, mode: mode, localTime: localTime, stopIndex: stopIndex,
             )
+            // The plan was taken off or swapped while this was on its way: it leads nowhere now.
+            guard trip?.sharedPlan?.setAt == plan.setAt else { return }
+            route = answer
+            failedRoute = nil
             error = nil
         } catch let api as APIError where Self.hasEnded(api) {
             noteEnded(code)
+        } catch is CancellationError {
+            // Asked again from another place, or the other way round: the newer answer counts.
         } catch {
+            guard trip?.sharedPlan?.setAt == plan.setAt else { return }
             // A route that failed is not worth throwing somebody out of a trip for: the stops
             // are still on the map and trying again is a tap away.
-            self.error = Self.describe(error)
+            let message = Self.describe(error)
+            self.error = message
+            failedRoute = (stopIndex, message)
         }
-        routing = false
+    }
+
+    /// The last `routeToStop` failed, its message is still up, and "Try again" can ask for the
+    /// same stop.
+    public var canRetryRoute: Bool { failedRoute != nil && failedRoute?.message == error }
+
+    /// "Try again" after a failed `routeToStop`: the stop is the one that was asked for, everything
+    /// else is as it is now.
+    public func retryRoute(from origin: Coordinate?, mode: TravelMode, localTime: String) async {
+        guard canRetryRoute, let failedRoute else { return }
+        await routeToStop(failedRoute.stopIndex, from: origin, mode: mode, localTime: localTime)
+    }
+
+    private func forgetRoute() {
+        // Not finding the way to a plan that is gone is no longer a problem either.
+        if canRetryRoute { error = nil }
+        route = nil
+        failedRoute = nil
     }
 
     /// The line to draw: their own way there, or a straight one when no geometry came back.
@@ -553,6 +589,7 @@ public final class TripModel {
         guard let code, let heldPass else { return }
         do {
             trip = try await api.stopSharing(code: code, pass: heldPass)
+            error = nil
         } catch {
             self.error = Self.describe(error)
         }
@@ -608,9 +645,10 @@ public final class TripModel {
             // them back in without rejoining. The web client learned this first.
             guard Self.isGone(api) else { return }
 
-            error = api.userMessage
             passes.setPass(nil, for: code)
             close()
+            // Last: closing takes down what was said about the route, which can be the same words.
+            error = api.userMessage
         } catch {
             // Not an API answer at all — no signal about the trip, so nothing is closed.
         }

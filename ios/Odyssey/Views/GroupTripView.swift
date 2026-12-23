@@ -496,9 +496,11 @@ struct GroupTripView: View {
 /// for permission once; after a "Don't Allow", this is the only way back.
 @MainActor
 func openSettings() {
+    #if os(iOS)
     if let url = URL(string: UIApplication.openSettingsURLString) {
         UIApplication.shared.open(url)
     }
+    #endif
 }
 
 /// Small print that still has to be read: what a choice shares, keeps or deletes. In the muted
