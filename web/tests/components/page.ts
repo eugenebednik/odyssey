@@ -12,6 +12,8 @@ import { ANA, answerPlan, makeContext, makeResponse, MUSEUMS, NOW, SOHO } from '
 // to say. Only the network and the device are played, with answers of the shape the server sends.
 
 export interface PageOptions {
+  /** The website's id at Apple. Without one there is a stand-in for Apple. */
+  appleServicesId?: string
   /** 700 px and more: the column beside the map. */
   wide?: boolean
   touch?: boolean
@@ -121,7 +123,7 @@ export async function openPage(component: Component, options: PageOptions = {}, 
   vi.stubEnv('TZ', 'America/New_York')
   vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
   const apiBase = `http://api-${++visits}.test`
-  vi.stubGlobal('useRuntimeConfig', () => ({ public: { apiBase, googleMapsKey: '', googleMapsMapId: '', googleClientId: '', appleServicesId: '' } }))
+  vi.stubGlobal('useRuntimeConfig', () => ({ public: { apiBase, googleMapsKey: '', googleMapsMapId: '', googleClientId: '', appleServicesId: options.appleServicesId ?? '' } }))
   vi.stubGlobal('useHead', () => {})
   vi.spyOn(performance, 'now').mockImplementation(() => clock() + ahead)
   vi.stubGlobal('matchMedia', (query: string) => ({

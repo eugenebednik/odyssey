@@ -432,11 +432,11 @@ on the first authorisation and never again.
 Response `201`:
 ```json
 { "token": "eyJ…", "tokenType": "Bearer", "expiresAt": "2026-10-25T15:20:00Z",
-  "account": { "id": "…", "displayName": "Roman", "email": "…", "provider": "apple" } }
+  "account": { "id": "…", "displayName": "Roman", "email": "…", "provider": "apple" }, "confirmsWithApple": true }
 ```
 
 The returned token is an ordinary session token that additionally carries the account, and it
-lasts 30 days rather than an hour.
+lasts 30 days rather than an hour. `confirmsWithApple` is explained under `GET /v1/me`.
 
 ### `GET /v1/me` → `{ "account": { … }, "confirmsWithApple": true }`
 `confirmsWithApple` is `true` for an account from Apple when the API can end its Sign in with Apple. Then

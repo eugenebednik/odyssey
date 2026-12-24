@@ -1,7 +1,7 @@
 import { shallowRef } from 'vue'
 import type {
-  Account,
   ApiErrorEnvelope,
+  AppleConfirmation,
   ContextResponse,
   Coordinates,
   CreatedPlanLink,
@@ -272,7 +272,7 @@ export class ApiClient {
 
   // ---- accounts ----------------------------------------------------------------
 
-  async signIn(provider: 'apple' | 'google', idToken: string, name?: string): Promise<Account> {
+  async signIn(provider: 'apple' | 'google', idToken: string, name?: string): Promise<SignInResponse> {
     // Deliberately not through withSession: this call is what mints the account token, and a
     // 401 here means the identity was rejected, not that a session needs refreshing.
     const session = await this.send<SignInResponse>(
@@ -282,7 +282,7 @@ export class ApiClient {
     )
     this.accountToken = session.token
     this.store.write(session.token)
-    return session.account
+    return session
   }
 
   signOut(): void {
@@ -290,7 +290,7 @@ export class ApiClient {
     this.store.write(null)
   }
 
-  me(): Promise<{ account: Account }> {
+  me(): Promise<Pick<SignInResponse, 'account' | 'confirmsWithApple'>> {
     return this.call('/v1/me', undefined, { method: 'GET' })
   }
 
@@ -299,18 +299,21 @@ export class ApiClient {
    *
    * Asked once and with the sign-in only, unlike `withSession`: an anonymous session would be told
    * `sign_in_required` as well, and that is also what a deletion is told whose first answer got lost.
+   *
+   * False = Odyssey may still be in the person's list of apps at Apple.
    */
-  async deleteAccount(passes: string[]): Promise<void> {
+  async deleteAccount(passes: string[], apple?: AppleConfirmation): Promise<boolean> {
     const token = this.accountToken
     if (token === null) throw new ApiError({ code: 'token_expired', status: 401, message: 'Nobody is signed in.' })
     try {
-      await this.send('/v1/me', { tripTokens: passes.slice(0, MAX_TRIP_TOKENS) }, token, { method: 'DELETE' })
+      const { signInEnded } = await this.send<{ signInEnded?: boolean }>('/v1/me', { tripTokens: passes.slice(0, MAX_TRIP_TOKENS), ...(apple ? { apple } : {}) }, token, { method: 'DELETE' })
+      this.signOut()
+      return signInEnded !== false
     } catch (err) {
       // The sign-in has run out. The account is still there, and signing in again is the way to it.
       if (err instanceof ApiError && err.isAuth && err.code !== 'sign_in_required') this.signOut()
       throw err
     }
-    this.signOut()
   }
 
   // ---- group trips -------------------------------------------------------------

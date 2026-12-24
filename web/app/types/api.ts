@@ -270,6 +270,14 @@ export interface SignInResponse {
   tokenType: string
   expiresAt: string
   account: Account
+  /** Deleting this account starts with Apple asking once more who this is. */
+  confirmsWithApple?: boolean
+}
+
+/** What Apple hands out when somebody confirms that it is them. */
+export interface AppleConfirmation {
+  authorizationCode: string
+  identityToken: string
 }
 
 /**

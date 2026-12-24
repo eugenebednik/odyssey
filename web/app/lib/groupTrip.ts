@@ -1,5 +1,5 @@
 import { computed, ref, shallowReactive, shallowRef } from 'vue'
-import type { Account, MemberRoute, ReportReason, TravelMode, Trip, TripAnswer, TripMember, TripPlan, TripResponse, TripStop } from '~/types/api'
+import type { Account, AppleConfirmation, MemberRoute, ReportReason, SignInResponse, TravelMode, Trip, TripAnswer, TripMember, TripPlan, TripResponse, TripStop } from '~/types/api'
 import { directionsUrl, roughDistance, travelText, unitFor, type Units } from '~/utils/format'
 import { datePart, formatClock, formatClockRange, formatDate, hasPassed, isTimeZone, joinLocalTime, timePart, toLocalTime, tomorrowMorning, type TimeFormat } from '~/utils/time'
 import type { ApiClient } from './apiClient'
@@ -189,6 +189,8 @@ const isRemoved = (err: unknown) => says(err, 'not_a_member') && (err as ApiErro
 
 export function createGroupTrip(deps: TripDeps) {
   const account = ref<Account | null>(null)
+  /** Deleting the account starts with Apple asking once more who this is, so that its sign-in ends there as well. */
+  const confirmsWithApple = ref(false)
   const trip = ref<Trip | null>(null)
   const myTrips = ref<Trip[]>([])
   /** This page is sending where you are, or about to. */
@@ -594,9 +596,14 @@ export function createGroupTrip(deps: TripDeps) {
 
   // ---- account ------------------------------------------------------------------
 
+  function signedInAs(me: Pick<SignInResponse, 'account' | 'confirmsWithApple'>): void {
+    account.value = me.account
+    confirmsWithApple.value = me.confirmsWithApple === true
+  }
+
   async function signIn(provider: 'apple' | 'google', idToken: string, name?: string): Promise<void> {
     await guard(async () => {
-      account.value = await deps.api.signIn(provider, idToken, name)
+      signedInAs(await deps.api.signIn(provider, idToken, name))
       await loadMyTrips()
     }, () => signIn(provider, idToken, name))
   }
@@ -680,7 +687,7 @@ export function createGroupTrip(deps: TripDeps) {
     const asker = person
     accountAsked ??= deps.api.me().then(
       (me) => {
-        if (asker === person) account.value = me.account
+        if (asker === person) signedInAs(me)
       },
       (err) => {
         if (canHelpToRepeat(err)) throw err
@@ -715,19 +722,21 @@ export function createGroupTrip(deps: TripDeps) {
    * The passes go along: a trip joined before signing in is known only to this browser, and the server
    * takes the person out of it in the same step. Everything goes, or nothing does.
    */
-  async function deleteAccount(): Promise<void> {
+  /** Null = it was not deleted, which `error` says. False = Odyssey may still be in the list of apps at Apple. */
+  async function deleteAccount(apple?: AppleConfirmation): Promise<boolean | null> {
     const deleted = await guard(async () => {
       const { isSignedIn: signedIn } = deps.api
       const held = [seat.value?.pass, ...deps.passes.codes().map(deps.passes.read)].filter((own) => own != null)
-      await deps.api.deleteAccount([...new Set(held)]).catch((err: unknown) => {
+      return await deps.api.deleteAccount([...new Set(held)], apple).catch((err: unknown) => {
         // There is no such account any more: an earlier try got through, and its answer was lost.
         if (!signedIn || !says(err, 'sign_in_required')) throw err
+        return true
       })
-      return true
-    }, deleteAccount)
-    if (deleted === null) return
+    }, () => deleteAccount(apple).then(() => {}))
+    if (deleted === null) return null
     forgetPerson()
     deps.forgetDay()
+    return deleted
   }
 
   /** Whoever was here is gone: also when they signed out in another tab of this browser. */
@@ -1642,7 +1651,7 @@ export function createGroupTrip(deps: TripDeps) {
 
   return {
     // state
-    account, trip, myTrips, trips, running, alsoIn, sharing, wanted, switching, switchState, seenUntil, busy, error, errorAbout, canRetry, joining, inviteName, dead, endedByHost, opening, viewing, providers,
+    account, confirmsWithApple, trip, myTrips, trips, running, alsoIn, sharing, wanted, switching, switchState, seenUntil, busy, error, errorAbout, canRetry, joining, inviteName, dead, endedByHost, opening, viewing, providers,
     route, routing, mode, left,
     // derived
     isSignedIn, isOnMap, over, isOver, members, pins, you, plan, clockThere, nextIndex, cardIndex, dayDone, awaitsNextDay, nextWhen, canGoOn, lastDaysWith, card, stopRows, canTakeOff, routePath, host, inviteOpen, removed,

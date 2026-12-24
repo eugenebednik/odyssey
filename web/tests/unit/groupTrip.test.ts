@@ -3,7 +3,7 @@ import { ApiError } from '~/lib/apiClient'
 import { ref } from 'vue'
 import { createGroupTrip, FIRST_FIX_DEADLINE_MS, LOST_AFTER_MS, REFRESH_INTERVAL_MS, type KnownTrip, type TripDeps } from '~/lib/groupTrip'
 import type { Message, PermissionState } from '~/lib/planner'
-import type { Account, MemberRoute, SharedPlan, Trip, TripAnswer, TripMember, TripPlan } from '~/types/api'
+import type { Account, AppleConfirmation, MemberRoute, SharedPlan, Trip, TripAnswer, TripMember, TripPlan } from '~/types/api'
 import { ANA, DATE, LISBON_ZONE, makeMember, makeTrip, NEW_YORK_ZONE, SOHO } from '../fixtures'
 
 const CODE = 'K7M2PQ4T'
@@ -99,15 +99,15 @@ function setup(options: Options = {}) {
     },
     signInProviders: ['apple', 'google'] as ('apple' | 'google')[],
     loadSignInProviders: vi.fn(async (): Promise<('apple' | 'google')[]> => api.signInProviders),
-    signIn: vi.fn(async (): Promise<Account> => {
+    signIn: vi.fn(async (): Promise<{ account: Account }> => {
       api.isSignedIn = true
-      return ANA
+      return { account: ANA }
     }),
     signOut: vi.fn(() => {
       api.isSignedIn = false
     }),
     me: vi.fn(async () => ({ account: ANA })),
-    deleteAccount: vi.fn(async (_passes: string[]) => {}),
+    deleteAccount: vi.fn(async (_passes: string[], _apple?: AppleConfirmation) => true),
     createTrip: vi.fn(async (_name: string, _lastDay: string, _timeZone: string) => ({ ...answer(), tripToken: 'pass-host' })),
     changeLastDay: vi.fn(async (code: string, _pass: string, lastDay: string, _timeZone: string) => {
       server.find(code).lastDay = lastDay
@@ -2631,7 +2631,7 @@ describe('signing out leaves nothing behind for the next person', () => {
     // Joined before signing in: only the pass says that this is the same person.
     t.passes.set('AAAA2222', 'pass-old')
     await t.trip.deleteAccount()
-    expect(t.api.deleteAccount.mock.calls).toEqual([[['pass-host', 'pass-old']]])
+    expect(t.api.deleteAccount.mock.calls).toEqual([[['pass-host', 'pass-old'], undefined]])
     // The server does all of it in one step. There is nothing left to leave.
     expect([t.api.leaveTrip, t.api.stopSharing].flatMap((call) => call.mock.calls)).toEqual([])
     expect([t.trip.account.value, t.trip.trip.value, t.passes.size, t.last(), t.trip.running.value, t.timers.size, t.texts()]).toEqual([null, null, 0, null, null, 0, []])

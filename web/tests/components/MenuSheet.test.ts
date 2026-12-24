@@ -311,3 +311,75 @@ describe('"Go together as a group"', () => {
     expect(words(page.find('trip-start'))).toBe('Agree and start the trip')
   })
 })
+
+describe('deleting an account that came from Apple', () => {
+  /** An answer of Apple's to whoever asked last, with a code; or an error by its name. */
+  const apple = (error?: string) => {
+    let asked: { state?: string; nonce?: string } = {}
+    const init = vi.fn((config: typeof asked) => void (asked = config))
+    vi.stubGlobal('AppleID', { auth: { init, signIn: async () => {
+      if (error) throw { error }
+      return { authorization: { code: 'code-1', state: asked.state, id_token: `h.${btoa(JSON.stringify({ nonce: asked.nonce }))}.s` } }
+    } } })
+    return init
+  }
+  const opened = async (deleted: unknown = { deleted: true, signInEnded: true }) => {
+    let gone = false
+    const page = await open({ stored: SIGNED_IN, appleServicesId: 'com.example.web' })
+    page.answers['/v1/me'] = () => (gone ? deleted : { account: ANA, confirmsWithApple: true })
+    await page.press('close')
+    page.trips.account = null
+    await page.press('menu')
+    await page.settle()
+    await page.press('delete-account')
+    gone = true
+    return page
+  }
+  const sent = (page: Page) => page.asked.filter((a) => a.what === 'DELETE /v1/me').map((a) => a.body as { apple?: unknown })
+
+  it('asks Apple first, says so, and sends what comes of it', async () => {
+    const init = apple()
+    const page = await opened()
+    expect(words(page.find('apple-asks'))).toBe("Apple asks you first whether it's you.")
+    await page.press('delete-it')
+    await page.settle()
+    expect(init).toHaveBeenCalledOnce()
+    expect(sent(page)).toMatchObject([{ apple: { authorizationCode: 'code-1', identityToken: expect.stringMatching(/^h\./) } }])
+    expect(words(page.find('message'))).toBe('Your account is deleted.')
+  })
+
+  it('deletes nothing when Apple’s window is closed or blocked', async () => {
+    apple('popup_closed_by_user')
+    const page = await opened()
+    await page.press('delete-it')
+    await page.settle()
+    expect(sent(page)).toEqual([])
+    expect(page.find('delete-wrong').exists()).toBe(false)
+    expect(words(page.find('delete-it'))).toBe('Delete it')
+    apple('popup_blocked_by_browser')
+    await page.press('delete-it')
+    await page.settle()
+    expect(sent(page)).toEqual([])
+    expect(words(page.find('delete-wrong'))).toBe('Your account is still there. Your browser blocked the Apple sign-in window. Allow pop-ups for this site and try again.')
+  })
+
+  it('says where to take Odyssey off the list when Apple did not do it', async () => {
+    apple()
+    const shown = vi.fn()
+    vi.stubGlobal('open', shown)
+    const page = await opened({ deleted: true, signInEnded: false })
+    await page.press('delete-it')
+    await page.settle()
+    expect(words(page.find('message'))).toBe('Your account is deleted. Apple may still list Odyssey among your apps.Take it off there')
+    await page.press('message-action')
+    expect(shown).toHaveBeenCalledWith('https://support.apple.com/en-us/102571', '_blank', 'noopener')
+  })
+
+  it('is deleted all the same when Apple’s script did not come', async () => {
+    const page = await opened({ deleted: true, signInEnded: false })
+    await page.press('delete-it')
+    await page.settle()
+    expect(sent(page)).toHaveLength(1)
+    expect(sent(page)[0]).not.toHaveProperty('apple')
+  })
+})

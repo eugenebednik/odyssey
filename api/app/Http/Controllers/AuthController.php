@@ -37,6 +37,7 @@ class AuthController extends Controller
             'tokenType' => 'Bearer',
             'expiresAt' => $session['expiresAt']->utc()->format('Y-m-d\TH:i:s\Z'),
             'account' => $user->toProfile(),
+            'confirmsWithApple' => $accounts->canEndSignIn($user),
         ], 201);
     }
 
