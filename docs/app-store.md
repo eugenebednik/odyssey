@@ -1,11 +1,9 @@
 # Getting Odyssey onto the App Store
 
-Written against the app as it stands on 2026-10-05, updated 2026-12-20. One thing in here is
-**code we have not written yet** and will fail review on its own; it is marked ⚠ and listed
-again at the end, with Sign in with Apple, which is built but not yet switched on.
+Written on 2026-10-05, updated 2026-12-23 for the three-step app. The three things that would have
+failed review on their own (§ 4) are all built and switched on.
 
-Order matters: the enrolment unblocks everything else, and the three code gaps are worth closing
-before the first upload rather than after a rejection.
+Order matters: the enrolment unblocks everything else.
 
 ---
 
@@ -30,7 +28,7 @@ Expect a day or two for approval.
 
 The bundle id is already `com.eugenebednik.odyssey`. Open it and enable:
 
-- **Sign in with Apple** — see ⚠ A below; it is not optional for us
+- **Sign in with Apple** — see § 4 A; it is not optional for us
 - **Associated Domains** — so `https://odyssey.eugenebednik.com/t/CODE` (a trip) and `/p/ID` (a
   shared plan) open the app instead of Safari. The entitlement is in `Odyssey.entitlements`, and
   automatic signing turns the capability on for the App ID the first time a build asks for it.
@@ -59,17 +57,14 @@ install or update. Check it with `curl -i` on that URL after a web deploy.
 If "Odyssey" is taken, the store name can differ from the name on the home screen
 (`CFBundleDisplayName`), so you have room to manoeuvre.
 
-## 4. The three things that will fail review
+## 4. The three things that would fail review
 
-### A. Sign in with Apple is mandatory — built, needs switching on
+### A. Sign in with Apple is mandatory — done
 
 Guideline **4.8**. An app offering a third-party sign-in — we offer Google — must also offer
 Sign in with Apple. The iPhone app has it (added 2026-12-20): the system button, above Google's
-and the same size, shown when the API lists Apple. The API verifies Apple tokens already.
-
-Still to do: set `APPLE_CLIENT_IDS=com.eugenebednik.odyssey` on Fly (`docs/sign-in-setup.md` §3),
-after the web build that hides its mock Apple button is deployed. Until then the button does not
-appear, and a reviewer would see Google alone.
+and the same size. `APPLE_CLIENT_IDS` is set on Fly (`docs/sign-in-setup.md` § 3). The Android app has
+no Sign in with Apple; that is not Apple's concern.
 
 One open question for later: since 2022 Apple asks apps that delete a Sign in with Apple account
 to also revoke the person's Apple tokens through its REST API. That needs a Sign in with Apple
@@ -77,27 +72,29 @@ private key and an authorization-code exchange, which is a client secret Odyssey
 far. Deleting the account erases everything on our side either way; the person can also remove
 Odyssey under Settings → Apple ID → Sign in with Apple.
 
-### B. The app must let people delete their account — done on the iPhone
+### B. The app must let people delete their account — done
 
 Guideline **5.1.1(v)**. An app that creates an account must offer deletion *inside the app* —
-not a web page, not an email. `DELETE /v1/me` erases the account, its trips, everyone's
-positions inside them and its saved plans. On the iPhone it is in the trip sheet: the account
-button by "Done" → **Delete account…**, which asks first and says what goes. That is what
-review checks. The website does not have it yet; it is worth adding, but review does not need it.
+not a web page, not an email. `DELETE /v1/me` erases the account, the trips it started with
+everyone's positions inside them, and the person's name and last position in the trips they joined,
+also in those joined on this phone before signing in: the app sends the passes it holds along.
+On the iPhone: **Menu** (top right) → **Your account** → **Delete my account**, which asks first and
+says what goes. That is what review checks. The website has the same, in the same place.
 
 ### C. A privacy manifest is required — done
 
 `ios/Odyssey/Resources/PrivacyInfo.xcprivacy`, added 2026-12-20. Without it an upload fails
 automated validation (the app uses UserDefaults). It declares:
 
-- **UserDefaults** — reason `CA92.1` (app's own data): preferences, trip passes, the legal text.
+- **UserDefaults** — reason `CA92.1` (app's own data): preferences, trip passes, the last trip, the
+  legal text. The day itself is a file in the app's private folder, left out of backups.
 - **Precise location** — collected, linked to identity (a trip member's position sits beside
   their name), App Functionality, not tracking.
 - **Name**, **Email address**, **User ID** (the sign-in provider's account id) — collected when
   signing in, linked, App Functionality.
-- **Other user content** — saved plans, trip names, a trip's shared day plan, and a plan shared
-  as a link (kept 30 days and tied to no account, but the category is already declared as
-  linked, which covers it). Linked, App Functionality.
+- **Other user content** — trip names, a trip's shared day plan, and a day sent as a link (kept 30
+  days and tied to no account, but the category is already declared as linked, which covers it).
+  Linked, App Functionality.
 - **No tracking**: `NSPrivacyTracking` is `false` and there are no tracking domains.
 
 The Google Maps SDK ships its own manifest inside its bundle; Xcode merges the two.
@@ -108,9 +105,11 @@ App Store Connect asks the same questions again in a form. Answer them consisten
 manifest and with `docs/` — the privacy policy at <https://odyssey.eugenebednik.com/privacy> is the
 thing to keep them honest against:
 
-- **Precise location** — collected, linked to the user, App Functionality. Not used for tracking.
+- **Precise location** — collected, linked to the user, App Functionality. Not used for tracking. It is
+  the current position of a member of a group trip who switched sharing on. Planning sends a position
+  too, but only to answer that one question; nothing of it is kept with a person.
 - **Email, name, user ID** — collected on sign-in, linked, App Functionality.
-- **Other user content** — saved plans and trip names, linked, App Functionality.
+- **Other user content** — trip names, a trip's day and a day sent as a link, linked, App Functionality.
 - **What the Google Maps SDK collects** — the form covers third-party SDKs too. Its own manifest
   (`GoogleMaps.bundle/PrivacyInfo.xcprivacy` in the built app) declares, for Analytics: crash
   data, performance data and product interaction (not linked), and a device ID and "other data"
@@ -119,14 +118,22 @@ thing to keep them honest against:
 - **Not collected**: contacts, photos, browsing history, advertising identifiers, purchases.
 - **Tracking**: no.
 
-The honest shape of it: planning anonymously stores nothing, signing in stores an account, and a
-group trip stores each member's *current* position only — overwritten, never a history.
+The honest shape of it:
+
+- **On our servers**: planning stores nothing. Signing in stores an account (the provider's id, a name,
+  an email address if there is one). A group trip stores the names of its members, the *current*
+  position of those who share it — overwritten, never a history, and erased at once when sharing is switched
+  off, or a few hours at most after Odyssey was closed or the trip was over — and one day plan, until 30
+  days after the trip's last day. A day sent as a link is kept for 30 days without where it starts.
+- **On the phone only**: the places picked and the finished day, with where it starts, until the day
+  after it. Apple's form asks about data that leaves the phone, so this is not "collected"; the
+  privacy policy describes it all the same.
 
 ## 6. Metadata you have to produce
 
 - **Screenshots** — 6.9" iPhone and 13" iPad are the required sizes; the simulator can take them
-  (`xcrun simctl io <device> screenshot`). Show the map with a plan, the group trip panel, and
-  the iPad sidebar.
+  (`xcrun simctl io <device> screenshot`). Show the three steps (Say it, Pick places, Your day), the
+  group trip, and the panel beside the map on the iPad.
 - **Description, keywords, subtitle** — the web app's SEO copy in `web/nuxt.config.ts` is a
   reasonable starting point.
 - **Support URL** — required. A page that exists and can receive messages: the contact form at
@@ -140,10 +147,12 @@ group trip stores each member's *current* position only — overwritten, never a
 
 Put these in **App Review Information → Notes**, or the app comes back:
 
-- Group trips need an account, and sign-in is Apple/Google only. Give the reviewer a **demo
+- Starting a group trip needs an account, and sign-in is Apple/Google only. Everything else, joining a
+  trip included, works without. Give the reviewer a **demo
   account**, or state plainly that Sign in with Apple works and they can use their own.
-- Explain that location sharing is **opt-in per trip**, foreground-only, and that switching it
-  off erases the position.
+- Deleting the account: Menu (top right) → Your account → Delete my account.
+- Explain that location sharing is **opt-in per trip**, foreground-only, that switching it off erases
+  the position, and that it stops by itself for everyone when the trip is over.
 - If the reviewer cannot see the feature without a second device, say so and describe it. A trip
   with one member looks like it does nothing.
 
@@ -221,26 +230,22 @@ the share sheet, the sign-in sheet, and whether the pins keep up while walking.
 
 External testing (anyone else) needs a beta review, usually a day for the first build of a
 version; later builds of the same version often clear faster. The beta description in TestFlight
-→ Test Information is what testers read: keep it in step with the app (plans are shared as links
-that open the app; the PDF is the website's).
+→ Test Information is what testers read: keep it in step with the app (three steps; a day is sent as
+a link that opens the app, or saved as a PDF).
 
 ## 10. Submit
 
 Expect 24–48 hours. Common rejections for an app like this:
 
-- Missing Sign in with Apple (⚠ A)
-- No in-app account deletion (⚠ B)
+- Missing Sign in with Apple (§ 4 A)
+- No in-app account deletion (§ 4 B): the reviewer has to find it, hence the line in § 7
 - Location permission string that does not say *why* — ours does, and it is in
   `Odyssey/Resources/Info.plist`
 - A reviewer unable to exercise the main feature — hence §7
 
 ---
 
-## The short version of what is still code
+## What is still code
 
-1. **Sign in with Apple** — built on iOS and switched on (`APPLE_CLIENT_IDS` on Fly, 2026-12-20).
-2. **Delete account** — on the iPhone (design pass, 2026-12-20). The website still lacks it.
-
-(The privacy manifest, once the third item here, was added on 2026-12-20.)
-
+Nothing known. Sign in with Apple, deleting the account and the privacy manifest are in the app.
 Everything else on this page is account setup, metadata and paperwork.

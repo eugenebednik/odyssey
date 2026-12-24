@@ -3,6 +3,7 @@ import { BUNDLED_LEGAL } from '~/lib/legalBundle'
 import { createLegalLoader, isLegalContent, localLegalStore, LEGAL_KEY, type LegalContent, type LegalStore } from '~/lib/legal'
 
 const CONTENT: LegalContent = {
+  updated: '2099-01-01',
   app: 'Odyssey',
   tagline: 'What is open around you, right now.',
   authors: ['A', 'B'],
@@ -19,17 +20,17 @@ const CONTENT: LegalContent = {
   attributions: [{ name: 'Google Maps Platform', detail: 'Maps and places.' }],
 }
 
-function memoryStore(initial: { etag: string | null; content: LegalContent } | null = null): LegalStore & { entry: typeof initial } {
+function memoryStore(initial: LegalContent | null = null): LegalStore & { entry: LegalContent | null } {
   const store = {
     entry: initial,
     read: () => store.entry,
-    write: (entry: { etag: string | null; content: LegalContent }) => void (store.entry = entry),
+    write: (content: LegalContent) => void (store.entry = content),
   }
   return store
 }
 
-const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
-  new Response(status === 304 ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } })
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 
 function setup(responses: (Response | Error)[], store = memoryStore()) {
   const calls: { url: string; init: RequestInit }[] = []
@@ -46,12 +47,12 @@ function setup(responses: (Response | Error)[], store = memoryStore()) {
 describe('legal loader', () => {
   it('renders instantly: the stored copy first, the bundle when there is nothing stored', () => {
     expect(setup([]).loader.cached()).toEqual({ content: BUNDLED_LEGAL, source: 'bundle' })
-    const stored = setup([], memoryStore({ etag: 'W/"1"', content: CONTENT }))
+    const stored = setup([], memoryStore(CONTENT))
     expect(stored.loader.cached()).toEqual({ content: CONTENT, source: 'cache' })
   })
 
   it('fetches the public endpoint with no Authorization header and no credentials', async () => {
-    const { loader, calls } = setup([json(200, CONTENT, { ETag: 'W/"abc"' })])
+    const { loader, calls } = setup([json(200, CONTENT)])
     await loader.refresh()
     expect(calls).toHaveLength(1)
     expect(calls[0]!.url).toBe('http://api.test/v1/legal')
@@ -61,20 +62,34 @@ describe('legal loader', () => {
     expect(calls[0]!.init.credentials).toBe('omit')
   })
 
-  it('stores the payload with its ETag, then revalidates with If-None-Match', async () => {
-    const { loader, store } = setup([json(200, CONTENT, { ETag: 'W/"abc"' })])
+  it('keeps what it got for the next visit, and leaves asking for changes to the browser', async () => {
+    const { loader, store, calls } = setup([json(200, CONTENT)])
     await expect(loader.refresh()).resolves.toEqual({ content: CONTENT, source: 'network' })
-    expect(store.entry).toEqual({ etag: 'W/"abc"', content: CONTENT })
-
-    const next = setup([json(304, null)], memoryStore(store.entry))
-    await expect(next.loader.refresh()).resolves.toEqual({ content: CONTENT, source: 'cache' })
-    expect((next.calls[0]!.init.headers as Record<string, string>)['If-None-Match']).toBe('W/"abc"')
+    expect(store.entry).toEqual(CONTENT)
+    // A header of our own would need a permission from the server first, and "max-age" would answer instead of it.
+    expect(calls[0]!.init.cache).toBe('no-cache')
+    expect(calls[0]!.init.headers).toEqual({ Accept: 'application/json' })
   })
 
-  it('sends no If-None-Match when nothing is stored', async () => {
-    const { loader, calls } = setup([json(200, CONTENT)])
-    await loader.refresh()
-    expect(calls[0]!.init.headers as Record<string, string>).not.toHaveProperty('If-None-Match')
+  // Up to December 2026 the privacy text said "nothing stored". Whoever had it kept saw it on the new page.
+  it('anOlderCopyOfTheTextsIsNotUsed', async () => {
+    const before = { ...CONTENT, updated: '2026-01-01' }
+    const { updated: _, ...undated } = CONTENT
+    for (const old of [before, undated as LegalContent]) {
+      const kept = setup([new TypeError('Failed to fetch')], memoryStore(old))
+      if (old === before) expect(kept.loader.cached()).toEqual({ content: BUNDLED_LEGAL, source: 'bundle' })
+      // Nor one that a cache on the way still had.
+      const received = setup([json(200, old)])
+      await expect(received.loader.refresh()).resolves.toEqual({ content: BUNDLED_LEGAL, source: 'bundle' })
+      expect(received.store.entry).toBeNull()
+    }
+    // As the old website kept it.
+    localStorage.setItem(LEGAL_KEY, JSON.stringify({ etag: 'W/"1"', content: undated }))
+    expect(createLegalLoader({ baseUrl: 'http://api.test' }).cached().source).toBe('bundle')
+    localStorage.clear()
+    // The same date is the same text, and a later one is news.
+    const same = { ...CONTENT, updated: BUNDLED_LEGAL.updated }
+    expect(setup([], memoryStore(same)).loader.cached()).toEqual({ content: same, source: 'cache' })
   })
 
   it('fetches at most once per app load', async () => {
@@ -86,10 +101,10 @@ describe('legal loader', () => {
   })
 
   it('falls back to the stored copy on a network error or a bad status, and keeps it stored', async () => {
-    const store = memoryStore({ etag: 'W/"1"', content: CONTENT })
+    const store = memoryStore(CONTENT)
     const offline = setup([new TypeError('Failed to fetch')], store)
     await expect(offline.loader.refresh()).resolves.toEqual({ content: CONTENT, source: 'cache' })
-    expect(store.entry?.content).toEqual(CONTENT)
+    expect(store.entry).toEqual(CONTENT)
 
     const down = setup([json(503, { error: { code: 'server_error', message: 'x' } })], store)
     await expect(down.loader.refresh()).resolves.toEqual({ content: CONTENT, source: 'cache' })
@@ -110,11 +125,6 @@ describe('legal loader', () => {
     await expect(loader.refresh()).resolves.toEqual({ content: BUNDLED_LEGAL, source: 'bundle' })
     expect(store.entry).toBeNull()
   })
-
-  it('a 304 with nothing stored still yields something to render', async () => {
-    const { loader } = setup([json(304, null)])
-    await expect(loader.refresh()).resolves.toEqual({ content: BUNDLED_LEGAL, source: 'bundle' })
-  })
 })
 
 describe('content validation and browser storage', () => {
@@ -126,6 +136,7 @@ describe('content validation and browser storage', () => {
     expect(isLegalContent({ ...CONTENT, disclaimer: [{ heading: 'x' }] })).toBe(false)
     expect(isLegalContent({ ...CONTENT, attributions: 'none' })).toBe(false)
     expect(isLegalContent({ ...CONTENT, year: '2026' })).toBe(false)
+    expect(isLegalContent({ ...CONTENT, updated: undefined })).toBe(false)
   })
 
   it('takes a contact link only when it is a plain https address', () => {
@@ -141,8 +152,8 @@ describe('content validation and browser storage', () => {
   it('round-trips through localStorage and survives junk', () => {
     localStorage.clear()
     expect(localLegalStore.read()).toBeNull()
-    localLegalStore.write({ etag: 'W/"x"', content: CONTENT })
-    expect(localLegalStore.read()).toEqual({ etag: 'W/"x"', content: CONTENT })
+    localLegalStore.write(CONTENT)
+    expect(localLegalStore.read()).toEqual(CONTENT)
     expect(Object.keys(localStorage)).toEqual([LEGAL_KEY])
 
     localStorage.setItem(LEGAL_KEY, 'not json')
@@ -150,12 +161,6 @@ describe('content validation and browser storage', () => {
     localStorage.setItem(LEGAL_KEY, JSON.stringify({ etag: 1, content: { app: 'x' } }))
     expect(localLegalStore.read()).toBeNull()
     localStorage.clear()
-  })
-
-  it('a missing ETag is stored as null, not as the string "null"', async () => {
-    const { loader, store } = setup([json(200, CONTENT)])
-    await loader.refresh()
-    expect(store.entry?.etag).toBeNull()
   })
 
   it('the bundled copy is complete — the panel works offline on a first run', () => {

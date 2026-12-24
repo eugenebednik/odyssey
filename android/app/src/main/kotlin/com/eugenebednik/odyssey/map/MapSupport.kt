@@ -1,40 +1,74 @@
 package com.eugenebednik.odyssey.map
 
-import android.provider.Settings
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.eugenebednik.odyssey.core.Coordinate
+import com.eugenebednik.odyssey.core.FlatMapCamera
+import com.eugenebednik.odyssey.core.GeoBounds
+import com.eugenebednik.odyssey.core.MapPadding
+import com.eugenebednik.odyssey.core.MapPoint
+import com.eugenebednik.odyssey.core.MapScene
+import com.eugenebednik.odyssey.core.MapSize
+import com.eugenebednik.odyssey.core.PinLabels
+import com.eugenebednik.odyssey.core.PinToPlace
+import com.eugenebednik.odyssey.core.PlacedPin
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.log2
 import kotlin.math.roundToInt
 
 /**
  * What a map reports on every camera change, so the layers drawn above it stay anchored to
- * geography: where the user is on screen, and how long the search radius is there. Both in
- * pixels of the map's own layout.
+ * geography: where a coordinate is on screen, and how long a distance is there. Both in pixels of
+ * the map's own layout.
  */
-data class MapViewport(val userPoint: Offset, val radiusPx: Float)
+@Stable
+class MapProjection(private val metersPerPixel: Double, private val project: (Coordinate) -> Offset) {
+    fun point(at: Coordinate): Offset = project(at)
+    fun length(meters: Double): Float = (meters / metersPerPixel).toFloat()
+}
+
+/** Which pins keep their number, which have a name, and which are a dot: worked out for where they are now. */
+@Composable
+internal fun placePins(scene: MapScene, size: MapSize, padding: MapPadding, names: Boolean, at: (Coordinate) -> MapPoint): Map<String, PlacedPin> {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val called = scene.pins.map { it.name }
+    // By name and not by pin: the same places are other pins once the day has become a group trip.
+    val widths = remember(called, names, density) {
+        if (!names) emptyMap() else called.associateWith { with(density) { measurer.measure(it, pinNameStyle).size.width.toDp().value.toDouble() } }
+    }
+    val pins = scene.pins.map { PinToPlace(it.id, at(it.at), it.rank, widths[it.name] ?: 0.0) }
+    val you = scene.marks.firstOrNull()?.let { at(it.at) }
+    return remember(pins, size, padding, names, you) { PinLabels.place(pins, padding.freeRect(size), names, you) }
+}
+
+/** Google's zoom level for a scale on screen: at level 0 the world is 256 dp wide. */
+internal fun zoomFor(metersPerPoint: Double, latitude: Double): Float =
+    log2(2 * PI * 6_378_137 / 256 * cos(latitude * PI / 180) / metersPerPoint).toFloat()
 
 /**
- * The phone's "Remove animations" setting (animator duration scale 0), Android's counterpart of
- * Reduce Motion. Endless animations (the radar sweep, the rings, the pulse, the marching route)
- * are not started at all under it, rather than left to the system to freeze.
+ * The view that shows all of [bounds] in the free part of the map, with room for the pins above
+ * their places. The same for both maps. [FlatMapCamera.center] is the middle of the free part.
  */
-@Composable
-internal fun rememberReduceMotion(): Boolean {
-    val context = LocalContext.current
-    return remember(context) {
-        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
-    }
+internal fun fitting(bounds: GeoBounds, size: MapSize, padding: MapPadding): FlatMapCamera {
+    val room = padding.forFitting(size)
+    val fit = FlatMapCamera.fitting(bounds, size, room)
+    return FlatMapCamera(fit.coordinate(FlatMapCamera.focus(size, padding), size, room), fit.metersPerPoint)
 }
 
 /**
@@ -71,4 +105,3 @@ internal fun Modifier.softShadow(color: Color, radius: Dp, cornerRadius: Dp, off
         canvas.nativeCanvas.drawRoundRect(0f, 0f, size.width, size.height, corner, corner, paint)
     }
 }
-

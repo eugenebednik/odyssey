@@ -115,6 +115,30 @@ describe('OpenAI (default provider)', function () use ($at, $plan, $candidates) 
     ]);
 });
 
+it('asks which stops are a meal, tells the stays people chose, and keeps our own defaults out of it', function () use ($at) {
+    $reply = ['headline' => 'Art, then lunch.', 'stops' => [
+        ['id' => 'a', 'dwellMinutes' => 90, 'meal' => false, 'note' => 'Quiet early.'],
+        ['id' => 'b', 'dwellMinutes' => 75, 'meal' => true, 'note' => 'Lunch.'],
+    ]];
+    Http::fake(['api.openai.com/*' => Http::response(openaiReply($reply)), 'generativelanguage.googleapis.com/*' => Http::response(geminiReply($reply))]);
+    $stops = [
+        ['id' => 'a', 'name' => 'City Museum', 'kind' => 'Museum', 'openToday' => ['10:00–18:00'], 'defaultDwell' => 90, 'defaultMeal' => false, 'chosenStay' => 150],
+        ['id' => 'b', 'name' => 'Tasca', 'kind' => 'Portuguese', 'openToday' => ['12:00–15:00'], 'defaultDwell' => 45, 'defaultMeal' => false],
+    ];
+
+    foreach ([openai(), gemini()] as $llm) {
+        expect($llm->adviseDay($stops, [[0, 5, 5], [5, 0, 5], [5, 5, 0]], $at, 'walk', null)->meals)->toBe(['a' => false, 'b' => true]);
+    }
+
+    Http::assertSentCount(2);
+    foreach (Http::recorded() as [$request]) {
+        // Read as text: the two providers put the same words in different places.
+        expect($text = json_encode($request->data(), JSON_UNESCAPED_SLASHES))->toContain('chosenStay')->toContain('150')
+            ->not->toContain('defaultDwell')->not->toContain('defaultMeal')
+            ->and(preg_match('/"meal":\{"type":"(boolean|BOOLEAN)"\}/', $text))->toBe(1);
+    }
+});
+
 describe('Gemini (alternative provider)', function () use ($at, $plan, $candidates) {
     it('plans with a Gemini-flavoured schema and the key in a header', function () use ($at, $plan) {
         Http::fake(['generativelanguage.googleapis.com/*' => Http::response(geminiReply($plan))]);

@@ -24,7 +24,8 @@ class ContextService
             'context',
             ['conditions', $coordinates->rounded(2)->toArray()],
             fn () => $this->provider->conditions($coordinates),
-            fn (array $value) => $value['temperatureC'] !== null,
+            // An answer without the clock at the place is not kept either: whoever asks again needs it.
+            fn (array $value) => $value['temperatureC'] !== null && $value['timeZone'] !== null,
         );
 
         $celsius = $conditions['temperatureC'];

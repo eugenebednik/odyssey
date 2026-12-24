@@ -62,10 +62,10 @@ abstract class StructuredLlm implements DayPlanner, LlmProvider
         $data = $this->generate(
             'day_plan',
             Prompts::daySystem(),
-            Prompts::dayUser(array_map(fn (array $s) => array_diff_key($s, ['defaultDwell' => 1]), $stops), $minutes, $at, $mode, $locationLabel),
+            Prompts::dayUser(array_map(fn (array $s) => array_diff_key($s, ['defaultDwell' => 1, 'defaultMeal' => 1]), $stops), $minutes, $at, $mode, $locationLabel),
             Prompts::daySchema(),
         );
 
-        return DayAdvice::fromUntrusted($data, array_column($stops, 'defaultDwell', 'id'));
+        return DayAdvice::fromUntrusted($data, array_column($stops, 'defaultDwell', 'id'), array_column($stops, 'defaultMeal', 'id'));
     }
 }

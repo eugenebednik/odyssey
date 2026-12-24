@@ -60,6 +60,14 @@ it('treats GPS jitter, case and whitespace as the same request', function () {
     expect($places->calls)->toBe(1);
 });
 
+it('answers both time formats from one cached search', function () {
+    $places = countingPlaces();
+
+    expect(search(['timeFormat' => '12h'])->json('summary'))->toEndWith('2:20 PM.')
+        ->and(search(['timeFormat' => '24h'])->json('summary'))->toEndWith('14:20.')
+        ->and($places->calls)->toBe(1);
+});
+
 it('recomputes opening status and distance on a cache hit', function () {
     $places = countingPlaces();
 
@@ -245,4 +253,23 @@ it('caches weather per ~1 km cell', function () {
     $this->postJson('/v1/context', $body(38.9000), $headers)->assertOk();
 
     expect($provider->calls)->toBe(2);
+});
+
+it('does not keep an answer without the clock at the place', function () {
+    $provider = new class implements ContextProvider
+    {
+        public ?string $timeZone = null;
+
+        public function conditions(Coordinates $coordinates): array
+        {
+            return ['temperatureC' => 19.5, 'condition' => 'Cloudy', 'timeZone' => $this->timeZone];
+        }
+    };
+    app()->instance(ContextProvider::class, $provider);
+    app()->forgetInstance(ContextService::class);
+    $ask = fn () => $this->postJson('/v1/context', ['location' => ['lat' => 38.7118, 'lng' => -9.13], 'localTime' => '2026-09-20T14:20'], bearer())->assertOk();
+
+    $ask()->assertJsonPath('timeZone', null)->assertJsonPath('weather.temperatureC', 19.5);
+    $provider->timeZone = 'Europe/Lisbon';
+    $ask()->assertJsonPath('timeZone', 'Europe/Lisbon');
 });

@@ -1,43 +1,48 @@
 package com.eugenebednik.odyssey.theme
 
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.text.input.maxLengthTrim
+import androidx.compose.foundation.text.input.selectAll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -45,79 +50,117 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.drawscope.Stroke
-import kotlin.math.min
 
-// region Glass
+// region Glass and glow
 
-/**
- * `.ody-glass`: the panel tint over the map, a 1dp hairline and a deep shadow. Compose has no
- * backdrop blur, so the tint is a little denser than the iPhone's to keep text readable.
- */
-fun Modifier.glass(shape: Shape, tint: Float = 0.86f): Modifier = this
-    .shadow(20.dp, shape, ambientColor = Color.Black.copy(alpha = 0.6f), spotColor = Color.Black.copy(alpha = 0.6f))
+/** `.ody-glass`: the panel tint over the map, a 1dp hairline and a deep shadow. */
+fun Modifier.glass(shape: Shape): Modifier = this
+    .shadow(18.dp, shape, ambientColor = Color.Black.copy(alpha = 0.6f), spotColor = Color.Black.copy(alpha = 0.6f))
     .clip(shape)
-    .background(Nocturne.glassTint.copy(alpha = tint))
-    .border(
-        BorderStroke(1.dp, Brush.verticalGradient(listOf(Nocturne.hairline(0.16f), Nocturne.hairline(0.10f)))),
-        shape,
-    )
+    .background(Nocturne.glass)
+    .border(1.dp, Brush.verticalGradient(listOf(Nocturne.hairline(0.14f), Nocturne.hairline(0.08f))), shape)
 
-fun Modifier.glass(cornerRadius: Dp, tint: Float = 0.86f) = glass(RoundedCornerShape(cornerRadius), tint)
-
-/** Top corners only: the bottom sheet. */
-val SheetShape = RoundedCornerShape(topStart = Nocturne.Radius.sheet, topEnd = Nocturne.Radius.sheet)
-
-/** `.ody-hair`: accent hairline that fades out at both ends. */
+/** `.ody-hair`: accent hairline that fades out at both ends, along the top of a panel. */
 @Composable
-fun AccentHairline(modifier: Modifier = Modifier, opacity: Float = 1f) {
+fun AccentHairline(modifier: Modifier = Modifier) {
     Box(
         modifier
             .fillMaxWidth()
             .height(1.dp)
-            .alpha(opacity)
-            .background(
-                Brush.horizontalGradient(
-                    0f to Color.Transparent, 0.3f to Nocturne.accent, 0.7f to Nocturne.accent, 1f to Color.Transparent,
-                ),
-            )
+            .background(Brush.horizontalGradient(0f to Color.Transparent, 0.3f to Nocturne.accent, 0.7f to Nocturne.accent, 1f to Color.Transparent))
             .clearAndSetSemantics { },
     )
 }
 
-/** A soft accent halo behind a shape: the glow the design asks for instead of fills. */
-fun Modifier.glow(color: Color, radius: Dp, cornerRadius: Dp): Modifier = drawBehind {
-    val spread = radius.toPx()
+/**
+ * A soft halo around a shape, and nothing inside it: the glow the design asks for instead of fills.
+ * It is for the one next thing to press. Whatever else is accent has a line and no halo.
+ */
+fun Modifier.halo(color: Color, radius: Dp, cornerRadius: Dp): Modifier = semantics { this[Glows] = true }.drawBehind {
     val corner = cornerRadius.toPx()
-    for (step in 1..4) {
-        val grow = spread * step / 4
-        drawRoundRect(
-            color = color.copy(alpha = color.alpha / (step * 2.5f)),
-            topLeft = Offset(-grow / 2, -grow / 2),
-            size = androidx.compose.ui.geometry.Size(size.width + grow, size.height + grow),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(corner + grow / 2),
-        )
+    val inside = Path().apply { addRoundRect(RoundRect(0f, 0f, size.width, size.height, CornerRadius(corner))) }
+    clipPath(inside, ClipOp.Difference) {
+        for (step in 1..STEPS) {
+            val grow = radius.toPx() * step / STEPS
+            drawRoundRect(
+                color = color.copy(alpha = color.alpha / STEPS * (1.4f - step.toFloat() / STEPS)),
+                topLeft = Offset(-grow, -grow),
+                size = Size(size.width + grow * 2, size.height + grow * 2),
+                cornerRadius = CornerRadius(corner + grow),
+            )
+        }
+    }
+}
+
+private const val STEPS = 8
+
+/** Set by every [halo]. Read by the tests, which allow only one on a screen. */
+val Glows = SemanticsPropertyKey<Boolean>("Glows")
+
+// endregion
+
+// region Words
+
+/** The heading of a screen. TalkBack goes here after each step: see `StepFocus`. */
+@Composable
+fun Heading(text: String, modifier: Modifier = Modifier, small: Boolean = false) {
+    Text(text, style = if (small) OdyType.h2 else OdyType.h1, modifier = modifier.semantics { heading() })
+}
+
+@Composable
+fun Sub(text: String, modifier: Modifier = Modifier, color: Color = Nocturne.textTertiary) {
+    Text(text, style = OdyType.sub.copy(color = color), modifier = modifier)
+}
+
+@Composable
+fun Small(text: String, modifier: Modifier = Modifier, color: Color = Nocturne.muted) {
+    Text(text, style = OdyType.small.copy(color = color), modifier = modifier)
+}
+
+/** What is wrong with what was just typed or pressed: in amber, in words, and read out at once. */
+@Composable
+fun Wrong(text: String, modifier: Modifier = Modifier) {
+    Text(text, style = OdyType.sub.copy(color = Nocturne.warning), modifier = modifier.semantics { liveRegion = LiveRegionMode.Assertive })
+}
+
+/**
+ * A sentence with a link at its end. The link is a button of its own: what is lower than a finger needs
+ * is reached from around it as well, which Compose sees to.
+ */
+@Composable
+fun SentenceLink(
+    text: String, link: String, onClick: () -> Unit, modifier: Modifier = Modifier, color: Color = Nocturne.muted, size: Double = 13.0, enabled: Boolean = true, label: String? = null,
+) {
+    FlowRow(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+        Text(text, style = OdyType.body(size, color = color))
+        LinkButton(link, onClick, enabled = enabled, label = label, size = size + 0.5, minHeight = 34.dp)
     }
 }
 
@@ -125,192 +168,178 @@ fun Modifier.glow(color: Color, radius: Dp, cornerRadius: Dp): Modifier = drawBe
 
 // region Buttons
 
-/** "Glow button": outlined accent with a soft halo. The primary action on any screen. */
+/**
+ * A button of the full height. [glow] is for the one next thing on a screen. A [detail] stands
+ * small under the words.
+ */
 @Composable
-fun GlowButton(
+fun OdyButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true,
+    glow: Boolean = false,
+    detail: String? = null,
     icon: ImageVector? = null,
-    fillWidth: Boolean = false,
+    enabled: Boolean = true,
+    /** No outline: the way out beside the one that glows. */
+    plain: Boolean = false,
+    minHeight: Dp = 50.dp,
+    size: Double = 15.5,
+    label: String? = null,
+    /** It deletes something: amber, and never lit. */
+    danger: Boolean = false,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val shape = RoundedCornerShape(Nocturne.Radius.button)
+    val lit = glow && enabled
     Row(
         modifier
-            .defaultMinSize(minHeight = Nocturne.hitTarget)
-            .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
-            .alpha(if (enabled) 1f else 0.45f)
-            .glow(Nocturne.accent(if (pressed) 0.45f else 0.28f), 18.dp, Nocturne.Radius.button)
+            .then(if (lit) Modifier.halo(Nocturne.accent(if (pressed) 0.6f else 0.42f), 14.dp, Nocturne.Radius.button) else Modifier)
             .clip(shape)
-            .background(Nocturne.accent(if (pressed) 0.28f else 0.08f))
-            .border(1.dp, Nocturne.accent, shape)
+            .background(
+                when {
+                    lit -> Nocturne.accent(if (pressed) 0.24f else 0.12f)
+                    pressed -> Nocturne.text.copy(alpha = 0.10f)
+                    else -> Color.Transparent
+                },
+            )
+            .then(if (plain) Modifier else Modifier.border(1.dp, if (lit) Nocturne.accent else if (danger) Nocturne.warning.copy(alpha = 0.5f) else Nocturne.hairline(0.16f), shape))
             .clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.Center,
+            .semantics {
+                if (label != null) contentDescription = label
+            }
+            .defaultMinSize(minHeight = minHeight)
+            .alpha(if (enabled) 1f else 0.5f)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (icon != null) {
-            Icon(icon, contentDescription = null, tint = Nocturne.accent, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(8.dp))
+        val color = if (danger) Nocturne.warning else if (lit || plain) Nocturne.accentText else Nocturne.text
+        if (icon != null) OdyIcon(icon, color)
+        Column(Modifier.weight(1f, fill = false), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(text, style = OdyType.body(size, FontWeight.Medium, color), textAlign = TextAlign.Center)
+            if (detail != null) Text(detail, style = OdyType.body(12.5, color = Nocturne.textTertiary), textAlign = TextAlign.Center)
         }
-        // Two lines rather than a cut-off label at Android's largest text sizes.
-        Text(text, style = OdyType.body(14, FontWeight.Medium, Nocturne.accent), maxLines = 2, textAlign = TextAlign.Center)
     }
 }
 
-/** Nocturne `.btn-secondary`: transparent with a divider-coloured outline. */
+/** Words that can be pressed. No outline, but a target of the full size. */
 @Composable
-fun SecondaryButton(
+fun LinkButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true,
     icon: ImageVector? = null,
-    fillWidth: Boolean = false,
-    color: Color = Nocturne.text,
+    enabled: Boolean = true,
+    color: Color = Nocturne.accentTextStrong,
+    /** For a screen reader, where the words alone do not say what they are about. */
+    label: String? = null,
+    size: Double = 14.0,
+    minHeight: Dp = Nocturne.hitTarget,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    Row(
+        modifier
+            // Its words stand in line with the text above them, so what shows the press reaches out.
+            .drawBehind {
+                val out = 7.dp.toPx()
+                if (pressed) drawRoundRect(Nocturne.accent(0.16f), Offset(-out, 0f), Size(this.size.width + 2 * out, this.size.height), CornerRadius(10.dp.toPx()))
+            }
+            .clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { if (label != null) contentDescription = label }
+            .defaultMinSize(minHeight = minHeight)
+            .alpha(if (enabled) 1f else 0.5f)
+            .padding(vertical = if (minHeight < Nocturne.hitTarget) 2.dp else 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) OdyIcon(icon, color, size = 16.dp)
+        Text(text, style = OdyType.body(size, FontWeight.Medium, color), modifier = Modifier.weight(1f, fill = false))
+    }
+}
+
+/** One of a few answers: the one that holds now has a tick and an accent line. */
+@Composable
+fun OptionButton(text: String, detail: String?, chosen: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, centred: Boolean = false, icon: ImageVector? = null) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val shape = RoundedCornerShape(12.dp)
     Row(
         modifier
-            .defaultMinSize(minHeight = Nocturne.hitTarget)
-            .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
-            .alpha(if (enabled) 1f else 0.45f)
             .clip(shape)
-            .background(Nocturne.text.copy(alpha = if (pressed) 0.14f else 0f))
-            .border(1.dp, Nocturne.hairline(0.16f), shape)
-            .clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
+            .background(Nocturne.accent(if (pressed) 0.2f else if (chosen) 0.12f else 0f))
+            .border(1.dp, if (chosen) Nocturne.accent else Nocturne.hairline(), shape)
+            .selectable(chosen, interaction, indication = null, role = Role.RadioButton, onClick = onClick)
+            .defaultMinSize(minHeight = Nocturne.hitTarget)
+            .padding(horizontal = if (centred) 4.dp else 14.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (icon != null) {
-            Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(8.dp))
+        if (icon != null) OdyIcon(icon, if (chosen) Nocturne.accentText else Nocturne.textTertiary)
+        Column(Modifier.weight(1f), horizontalAlignment = if (centred) Alignment.CenterHorizontally else Alignment.Start) {
+            Text(text, style = OdyType.body(14.5, FontWeight.Medium, if (chosen) Nocturne.accentText else Nocturne.text))
+            if (detail != null) Text(detail, style = OdyType.body(12.5, color = Nocturne.textTertiary))
         }
-        Text(text, style = OdyType.body(14, FontWeight.Medium, color), maxLines = 1)
+        if (chosen && !centred) OdyIcon(OdyIcons.check, Nocturne.accentText, size = 16.dp)
     }
 }
 
-/** Nocturne `.btn-ghost`: accent text, no border. Still a full-size touch target. */
+/** A line of a list that leads somewhere. */
 @Composable
-fun GhostButton(
+fun ListRow(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    color: Color = Nocturne.accent,
+    detail: String? = null,
+    icon: ImageVector? = null,
     enabled: Boolean = true,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    Box(
+    Row(
         modifier
+            .fillMaxWidth()
+            .background(Nocturne.accent(if (pressed) 0.12f else 0f))
+            .clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
             .defaultMinSize(minHeight = Nocturne.hitTarget)
-            .alpha(if (enabled) 1f else 0.45f)
-            .clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
+            .alpha(if (enabled) 1f else 0.5f)
+            .padding(vertical = 9.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text,
-            style = OdyType.body(12, FontWeight.Medium, color),
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(Nocturne.accent(if (pressed) 0.18f else 0f))
-                .padding(horizontal = 6.dp, vertical = 6.dp),
-        )
+        if (icon != null) OdyIcon(icon, Nocturne.accentTextStrong)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(text, style = OdyType.body(15))
+            if (detail != null) Small(detail)
+        }
+        OdyIcon(OdyIcons.forward, Nocturne.muted, size = 16.dp)
     }
 }
 
-/** `.ody-chip2`: accent-outlined pill. The visual stays 30dp tall; the touch target is full size. */
 @Composable
-fun ChipButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, solid: Boolean = false) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    Box(
-        modifier
-            .defaultMinSize(minHeight = Nocturne.hitTarget)
-            .clickable(interaction, indication = null, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text,
-            style = OdyType.body(12, color = Nocturne.accentText),
-            maxLines = 1,
-            modifier = Modifier
-                .then(if (pressed) Modifier.glow(Nocturne.accent(0.35f), 8.dp, 15.dp) else Modifier)
-                .clip(CircleShape)
-                .background(if (solid) Nocturne.glassTint.copy(alpha = 0.85f) else Nocturne.accent(0.06f))
-                .border(1.dp, Nocturne.accent(0.35f), CircleShape)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-        )
-    }
+fun Divider() {
+    Box(Modifier.fillMaxWidth().height(1.dp).background(Nocturne.hairline(0.09f)))
 }
 
-/**
- * Compact Nocturne segmented control: mono labels (optionally with a glyph), an accent hairline
- * under the active side, 30dp tall visually with a full-size touch target per segment.
- */
-data class Segment<T>(val value: T, val label: String, val accessibilityName: String, val icon: ImageVector? = null)
-
+/** Two sides of one setting. */
 @Composable
-fun <T> OdySegmentedControl(
-    segments: List<Segment<T>>,
-    selection: T,
-    onSelect: (T) -> Unit,
-    modifier: Modifier = Modifier,
-    solid: Boolean = false,
-) {
-    val fill = if (solid) Nocturne.glassTint.copy(alpha = 0.85f) else Nocturne.accent(0.06f)
-    val stroke = Nocturne.accent(0.35f)
-    // The 30dp capsule is drawn behind the segments rather than laid out as a sibling, so the
-    // control is exactly as wide as its segments and never takes a row's spare width.
-    Box(
-        modifier.drawBehind {
-            val height = min(30.dp.toPx(), size.height)
-            val top = (size.height - height) / 2
-            val line = 1.dp.toPx()
-            drawRoundRect(fill, topLeft = Offset(0f, top), size = Size(size.width, height), cornerRadius = CornerRadius(height / 2))
-            drawRoundRect(
-                stroke,
-                topLeft = Offset(line / 2, top + line / 2),
-                size = Size(size.width - line, height - line),
-                cornerRadius = CornerRadius((height - line) / 2),
-                style = Stroke(line),
-            )
-        },
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(Modifier.selectableGroup()) {
-            segments.forEach { segment ->
-                val active = segment.value == selection
-                val color = if (active) Nocturne.accentText else Nocturne.mutedDim
-                Box(
-                    Modifier
-                        .defaultMinSize(minHeight = Nocturne.hitTarget)
-                        .selectable(selected = active, role = Role.RadioButton, onClick = { onSelect(segment.value) })
-                        .semantics { contentDescription = segment.accessibilityName }
-                        .padding(horizontal = 9.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (segment.icon != null) {
-                            Icon(segment.icon, contentDescription = null, tint = color, modifier = Modifier.size(12.dp))
-                            Spacer(Modifier.width(4.dp))
-                        }
-                        Text(segment.label.uppercase(), style = OdyType.mono(color, 10, 0.1))
-                    }
-                    AccentHairline(
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(start = 5.dp, end = 5.dp, bottom = 13.dp)
-                            .width(24.dp),
-                        opacity = if (active) 1f else 0f,
-                    )
-                }
+fun <T> TwoWay(options: List<Pair<T, String>>, selection: T, onSelect: (T) -> Unit, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(11.dp)
+    Row(modifier.clip(shape).border(1.dp, Nocturne.hairline(), shape).selectableGroup().width(IntrinsicSize.Max).height(IntrinsicSize.Min)) {
+        for ((value, name) in options) {
+            val chosen = value == selection
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .then(if (chosen) Modifier.background(Nocturne.accent(0.16f), shape).border(1.dp, Nocturne.accent, shape) else Modifier)
+                    .selectable(chosen, role = Role.RadioButton, onClick = { onSelect(value) })
+                    .defaultMinSize(minWidth = 60.dp, minHeight = Nocturne.hitTarget)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(name, style = OdyType.body(13.5, FontWeight.Medium, if (chosen) Nocturne.accentText else Nocturne.textTertiary), softWrap = false)
             }
         }
     }
@@ -321,54 +350,74 @@ fun <T> OdySegmentedControl(
 // region Input
 
 /**
- * `.ody-in`: 52dp glass field, accent caret, glow on focus. [trailing] sits inside the field,
- * on the right, for its button. The text lives in [state], which the screen owns.
+ * A field of the design: glass, an accent caret, a brighter line while it has the focus. [trailing]
+ * stands inside it on the right, or under it with large text. The text lives in [state], which the
+ * screen owns.
  */
 @Composable
 fun OdyTextField(
     state: TextFieldState,
     placeholder: String,
+    /** What a screen reader calls it: a placeholder goes away with the first letter. */
+    label: String,
     modifier: Modifier = Modifier,
-    imeAction: ImeAction = ImeAction.Go,
-    keyboardType: KeyboardType = KeyboardType.Text,
-    /** [KeyboardCapitalization.Words] for a person's name. */
+    imeAction: ImeAction = ImeAction.Search,
     capitalization: KeyboardCapitalization = KeyboardCapitalization.None,
-    fill: Color = Nocturne.inputFill,
+    autoCorrect: Boolean = false,
+    maxLength: Int = 200,
+    /** The old words go with the first letter of the new ones. */
+    selectOnFocus: Boolean = false,
     onSubmit: () -> Unit = {},
-    trailing: (@Composable () -> Unit)? = null,
+    trailing: (@Composable (Modifier) -> Unit)? = null,
 ) {
+    val below = trailing != null && textBreaks().large
     var focused by remember { mutableStateOf(false) }
+    if (selectOnFocus) {
+        LaunchedEffect(focused) {
+            if (!focused || state.text.isEmpty()) return@LaunchedEffect
+            // The press that gave it the focus also puts the cursor somewhere: after that.
+            withFrameNanos { }
+            state.edit { selectAll() }
+        }
+    }
     val shape = RoundedCornerShape(Nocturne.Radius.input)
-    BasicTextField(
-        state = state,
-        lineLimits = TextFieldLineLimits.SingleLine,
-        textStyle = OdyType.body(15),
-        cursorBrush = SolidColor(Nocturne.accent),
-        keyboardOptions = KeyboardOptions(capitalization = capitalization, imeAction = imeAction, keyboardType = keyboardType, autoCorrectEnabled = false),
-        onKeyboardAction = { onSubmit() },
-        modifier = modifier
-            .glow(Nocturne.accent(if (focused) 0.25f else 0.08f), if (focused) 20.dp else 12.dp, Nocturne.Radius.input)
-            .onFocusChanged { focused = it.isFocused },
-        decorator = { inner ->
-            Row(
-                Modifier
-                    .defaultMinSize(minHeight = 52.dp)
-                    .clip(shape)
-                    .background(fill)
-                    .border(1.dp, if (focused) Nocturne.accent else Nocturne.accent(0.28f), shape)
-                    .padding(start = 18.dp, end = if (trailing != null) 4.dp else 18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.weight(1f)) {
-                    if (state.text.isEmpty()) {
-                        Text(placeholder, style = OdyType.body(15, color = Nocturne.mutedDim), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val field = @Composable { inner: Modifier ->
+        BasicTextField(
+            state = state,
+            lineLimits = TextFieldLineLimits.SingleLine,
+            inputTransformation = InputTransformation.maxLengthTrim(maxLength),
+            textStyle = OdyType.body(16),
+            cursorBrush = SolidColor(Nocturne.accentTextStrong),
+            keyboardOptions = KeyboardOptions(capitalization = capitalization, imeAction = imeAction, autoCorrectEnabled = autoCorrect),
+            onKeyboardAction = { onSubmit() },
+            modifier = inner.onFocusChanged { focused = it.isFocused }.semantics { contentDescription = label },
+            decorator = { text ->
+                Row(
+                    Modifier
+                        .defaultMinSize(minHeight = 54.dp)
+                        .clip(shape)
+                        .background(Nocturne.inputFill)
+                        .border(1.dp, if (focused) Nocturne.accent else Nocturne.accent(0.4f), shape)
+                        .padding(start = 16.dp, end = if (trailing != null && !below) 4.dp else 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                        if (state.text.isEmpty()) Text(placeholder, style = OdyType.body(16, color = Nocturne.muted), modifier = Modifier.clearAndSetSemantics { })
+                        text()
                     }
-                    inner()
+                    if (trailing != null && !below) trailing(Modifier)
                 }
-                trailing?.invoke()
-            }
-        },
-    )
+            },
+        )
+    }
+    if (below) {
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            field(Modifier.fillMaxWidth())
+            trailing(Modifier.fillMaxWidth())
+        }
+    } else {
+        field(modifier.fillMaxWidth())
+    }
 }
 
 // endregion
@@ -379,122 +428,76 @@ fun OdyTextField(
 @Composable
 fun LogoMark(size: Dp = 22.dp) {
     Box(
-        Modifier
-            .size(size)
-            .glow(Nocturne.accent(0.5f), 10.dp, size / 2)
-            .border(1.5.dp, Nocturne.accent, CircleShape)
-            .clearAndSetSemantics { },
+        Modifier.size(size).border(1.5.dp, Nocturne.accent, CircleShape).clearAndSetSemantics { },
         contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.size(size * 0.46f).clip(CircleShape).background(Nocturne.accent))
+        Box(Modifier.size(size * 0.4f).clip(CircleShape).background(Nocturne.accentTextStrong))
     }
 }
 
 @Composable
-fun StatusDot(color: Color, size: Dp = 6.dp) {
-    Box(
-        Modifier
-            .size(size)
-            .glow(color.copy(alpha = 0.7f), 6.dp, size / 2)
-            .clip(CircleShape)
-            .background(color)
-            .clearAndSetSemantics { },
-    )
-}
-
-/** Three pulsing dots (`odyDots`, 1.2s, staggered .2s). */
-@Composable
-fun PulsingDots(reduceMotion: Boolean = false) {
-    val transition = rememberInfiniteTransition(label = "dots")
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.clearAndSetSemantics { }) {
-        repeat(3) { index ->
-            val alpha by transition.animateFloat(
-                initialValue = 0.2f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(tween(600, delayMillis = index * 200), RepeatMode.Reverse),
-                label = "dot$index",
-            )
-            Box(
-                Modifier
-                    .size(5.dp)
-                    .alpha(if (reduceMotion) 0.8f else alpha)
-                    .clip(CircleShape)
-                    .background(Nocturne.accent),
-            )
-        }
+fun Brand(modifier: Modifier = Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        LogoMark()
+        Text("Odyssey", style = OdyType.body(16, FontWeight.Medium))
     }
 }
 
-/** 2dp shimmer bar under the thinking steps (`odyShimmer`, 1.4s). */
+/** The number of a row or a stop, the same as on its pin. */
 @Composable
-fun ShimmerBar(modifier: Modifier = Modifier, reduceMotion: Boolean = false) {
-    val transition = rememberInfiniteTransition(label = "shimmer")
-    val phase by transition.animateFloat(
-        initialValue = -1f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing)),
-        label = "phase",
-    )
+fun NumberBadge(text: String, modifier: Modifier = Modifier, lit: Boolean = false, tick: Boolean = false) {
+    val shape = RoundedCornerShape(9.dp)
+    // As large as its number: that grows with the text.
     Box(
-        modifier
-            .fillMaxWidth()
-            .height(2.dp)
-            .clip(CircleShape)
-            .alpha(0.7f)
-            .drawBehind {
-                val shift = if (reduceMotion) 0f else phase * size.width
-                drawRect(
-                    Brush.horizontalGradient(
-                        listOf(Color.Transparent, Nocturne.accent, Color.Transparent),
-                        startX = shift,
-                        endX = shift + size.width,
-                    ),
-                )
-            }
-            .clearAndSetSemantics { },
-    )
-}
-
-/** Stat tile: mono label over an 18sp value (Weather / Daylight / Distance…). */
-@Composable
-fun StatTile(label: String, value: String, modifier: Modifier = Modifier, caption: String? = null) {
-    val shape = RoundedCornerShape(12.dp)
-    Column(
         modifier
             .clip(shape)
-            .background(Nocturne.text.copy(alpha = 0.03f))
-            .border(1.dp, Nocturne.hairline(0.08f), shape)
-            .padding(horizontal = 12.dp, vertical = 10.dp)
-            .semantics(mergeDescendants = true) { },
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+            .background(Nocturne.canvas.copy(alpha = if (lit) 1f else 0f))
+            .background(if (lit) Color.Transparent else Nocturne.text.copy(alpha = 0.07f))
+            .then(if (lit) Modifier.border(1.dp, Nocturne.accent, shape) else Modifier)
+            .defaultMinSize(30.dp, 30.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        MonoLabel(label)
-        Text(value, style = OdyType.body(18, FontWeight.Medium), maxLines = 1)
-        if (caption != null) {
-            Text(caption, style = OdyType.body(11, color = Nocturne.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (tick) OdyIcon(OdyIcons.check, Nocturne.accentText, size = 16.dp) else Text(text, style = OdyType.number(if (lit) Nocturne.accentText else Nocturne.text))
+    }
+}
+
+/** The one line that moves while something is asked for. It stands still with "Remove animations". */
+@Composable
+fun BusyLine(modifier: Modifier = Modifier, still: Boolean = reducedMotion()) {
+    val line = modifier.fillMaxWidth().height(2.dp).clip(CircleShape).clearAndSetSemantics { }
+    val brush = listOf(Color.Transparent, Nocturne.accent, Color.Transparent)
+    if (still) {
+        Box(line.background(Brush.horizontalGradient(brush)))
+        return
+    }
+    val phase by rememberInfiniteTransition(label = "busy").animateFloat(-1f, 1f, infiniteRepeatable(tween(1400, easing = LinearEasing)), label = "busy")
+    Box(line.drawBehind { drawRect(Brush.horizontalGradient(brush, startX = phase * size.width, endX = (phase + 1) * size.width)) })
+}
+
+/** A quiet note in the panel: what is under way, a trip that runs, a message. */
+@Composable
+fun Strip(text: AnnotatedString, modifier: Modifier = Modifier, trailing: (@Composable () -> Unit)? = null) {
+    val shape = RoundedCornerShape(12.dp)
+    val box = modifier.fillMaxWidth().clip(shape).background(Nocturne.accent(0.12f)).defaultMinSize(minHeight = 44.dp)
+    val words = @Composable { inner: Modifier -> Text(text, style = OdyType.body(13.5, color = Nocturne.textSecondary), modifier = inner) }
+    if (textBreaks().large && trailing != null) {
+        Column(box.padding(start = 12.dp, end = 12.dp, top = 9.dp)) {
+            words(Modifier)
+            trailing()
+        }
+    } else {
+        Row(box.padding(start = 12.dp, end = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            words(Modifier.weight(1f).padding(vertical = 9.dp))
+            trailing?.invoke()
         }
     }
 }
 
-/** The `.ody-mono` micro label, uppercased. */
+/** A thin outline around things that belong together. Amber when something went wrong in it. */
 @Composable
-fun MonoLabel(text: String, modifier: Modifier = Modifier, color: Color = Nocturne.mutedDim, size: Int = 10) {
-    Text(text.uppercase(), style = OdyType.mono(color, size), modifier = modifier, maxLines = 1, overflow = TextOverflow.Ellipsis)
+fun OutlinedBox(modifier: Modifier = Modifier, color: Color = Nocturne.hairline(), content: @Composable ColumnScope.() -> Unit) {
+    val shape = RoundedCornerShape(Nocturne.Radius.row)
+    Column(modifier.fillMaxWidth().clip(shape).border(1.dp, color, shape).padding(12.dp), content = content)
 }
-
-/** The drag handle at the top of the sheet: 36 × 4, #595d6c. */
-@Composable
-fun SheetHandle(modifier: Modifier = Modifier) {
-    Box(
-        modifier
-            .width(36.dp)
-            .height(4.dp)
-            .clip(CircleShape)
-            .background(Nocturne.mutedDeep),
-    )
-}
-
-/** Small helper so screens can size text in sp from plain numbers. */
-val Int.textSp get() = this.sp
 
 // endregion

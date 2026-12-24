@@ -9,8 +9,8 @@ return [
 
     'paths' => ['v1/*', 'healthz'],
 
-    // Group trips added PUT (send my position) and DELETE (stop sharing, leave, end a trip).
-    'allowed_methods' => ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    // Group trips added PUT (send my position), PATCH (the last day) and DELETE (stop sharing, leave, end a trip).
+    'allowed_methods' => ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
 
     'allowed_origins' => array_values(array_filter(array_map(
         'trim', explode(',', (string) env('CORS_ALLOWED_ORIGINS', 'http://localhost:3000')),

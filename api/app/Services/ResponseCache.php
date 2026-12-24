@@ -30,13 +30,13 @@ class ResponseCache
      */
     public function remember(string $bucket, array $keyParts, Closure $compute, ?Closure $shouldStore = null): array
     {
-        $ttl = (int) ($this->config['ttl'][$bucket] ?? 0);
+        $ttl = $this->ttl($bucket);
 
-        if (! $this->config['enabled'] || $ttl <= 0) {
+        if ($ttl <= 0) {
             return $compute();
         }
 
-        $key = $this->config['prefix'].$bucket.':'.hash('sha256', json_encode($keyParts, JSON_THROW_ON_ERROR));
+        $key = $this->key($bucket, $keyParts);
 
         try {
             $hit = $this->cache->store($this->config['store'])->get($key);
@@ -60,5 +60,66 @@ class ResponseCache
         }
 
         return $value;
+    }
+
+    /**
+     * What is kept for several requests at once. Those that are not kept are left out.
+     *
+     * @param  array<array-key, array<int|string, mixed>>  $keys  key parts per name
+     * @return array<array-key, array<int|string, mixed>> per name
+     */
+    public function known(string $bucket, array $keys): array
+    {
+        if ($this->ttl($bucket) <= 0 || $keys === []) {
+            return [];
+        }
+
+        $hashed = array_map(fn (array $parts) => $this->key($bucket, $parts), $keys);
+
+        try {
+            $hits = $this->cache->store($this->config['store'])->many(array_values($hashed));
+        } catch (Throwable $e) {
+            Log::warning('Cache read failed; continuing without cache.', ['error' => $e::class]);
+
+            return [];
+        }
+
+        return array_filter(array_map(fn (string $key) => $hits[$key] ?? null, $hashed), 'is_array');
+    }
+
+    /**
+     * Keeps several answers at once.
+     *
+     * @param  array<array-key, array<int|string, mixed>>  $keys  key parts per name
+     * @param  array<array-key, array<int|string, mixed>>  $values  per name
+     */
+    public function keep(string $bucket, array $keys, array $values): void
+    {
+        if ($this->ttl($bucket) <= 0 || $values === []) {
+            return;
+        }
+
+        $entries = [];
+        foreach ($values as $name => $value) {
+            $entries[$this->key($bucket, $keys[$name])] = $value;
+        }
+
+        try {
+            $this->cache->store($this->config['store'])->putMany($entries, $this->ttl($bucket));
+        } catch (Throwable $e) {
+            Log::warning('Cache write failed.', ['error' => $e::class]);
+        }
+    }
+
+    /** Seconds; 0 when nothing is to be kept. */
+    private function ttl(string $bucket): int
+    {
+        return $this->config['enabled'] ? (int) ($this->config['ttl'][$bucket] ?? 0) : 0;
+    }
+
+    /** @param array<int|string, mixed> $parts */
+    private function key(string $bucket, array $parts): string
+    {
+        return $this->config['prefix'].$bucket.':'.hash('sha256', json_encode($parts, JSON_THROW_ON_ERROR));
     }
 }

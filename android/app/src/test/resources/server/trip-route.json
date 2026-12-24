@@ -1,0 +1,14 @@
+{
+ "stop": {
+  "index": 0,
+  "name": "Maritime Museum",
+  "lat": 40.719343,
+  "lng": -73.990957,
+  "arrive": "12:54",
+  "depart": "14:24"
+ },
+ "minutes": 14,
+ "distanceMeters": 1144,
+ "encodedPolyline": null,
+ "estimated": false
+}

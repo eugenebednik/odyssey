@@ -1,7 +1,7 @@
 import Foundation
 
 // Accounts and group trips. Everything here is optional to the app: planning works signed out
-// and stores nothing. Signing in unlocks hosting a trip and keeping a plan, and nothing else.
+// and our servers store nothing for it. Signing in unlocks starting a trip, and nothing else.
 
 public struct Account: Codable, Sendable, Equatable, Identifiable {
     public let id: String
@@ -39,20 +39,26 @@ public struct TripMember: Codable, Sendable, Equatable, Identifiable {
     public let sharing: Bool
     public let position: TripPosition?
 
-    /// What to show beside the name: the same three states the web panel shows.
-    public var status: String {
-        if position != nil { return "On the map" }
-        return sharing ? "Gone quiet" : "Not sharing"
+    /// "Ana, started the trip", "Ana (you)"
+    public var title: String {
+        displayName + (isHost ? ", started the trip" : "") + (isYou ? " (you)" : "")
+    }
+
+    /// Beside the name.
+    public var status: String { position != nil ? "On the map" : "Not on the map" }
+
+    var offTheMap: TripMember {
+        TripMember(id: id, displayName: displayName, isHost: isHost, isYou: isYou, sharing: false, position: nil)
     }
 }
 
-/// One stop in a plan a trip is sharing.
+/// One stop of a day a trip is sharing, or of one sent as a link.
 ///
-/// Deliberately thinner than `PlanStop`: what a group needs from a shared plan is the order and
-/// the names, and the rest (legs, waits, warnings) is computed against a position nobody else
-/// is standing at.
-public struct SharedPlanStop: Codable, Sendable, Equatable {
+/// Deliberately thinner than `PlanStop`: what a group needs is the order, the names and the times,
+/// and the rest (legs, waits, warnings) is about a position nobody else is standing at.
+public struct TripStop: Codable, Sendable, Equatable, TimedStop {
     public let name: String
+    public let kind: String?
     public let lat: Double
     public let lng: Double
     /// "HH:MM", and absent on plans shared before the timetable was kept. What lets a member
@@ -60,10 +66,9 @@ public struct SharedPlanStop: Codable, Sendable, Equatable {
     public let arrive: String?
     public let depart: String?
 
-    // Spelled out because the app target builds a plan to hand over, and a synthesised
-    // memberwise initialiser is internal to this package.
-    public init(name: String, lat: Double, lng: Double, arrive: String? = nil, depart: String? = nil) {
+    public init(name: String, kind: String? = nil, lat: Double, lng: Double, arrive: String? = nil, depart: String? = nil) {
         self.name = name
+        self.kind = kind
         self.lat = lat
         self.lng = lng
         self.arrive = arrive
@@ -71,6 +76,44 @@ public struct SharedPlanStop: Codable, Sendable, Equatable {
     }
 
     public var coordinate: Coordinate { Coordinate(lat: lat, lng: lng) }
+    public var starts: String? { arrive }
+    public var ends: String? { depart }
+}
+
+/// What a trip or a link keeps of a day: never where it starts, and no route, which would show it.
+public struct TripPlan: Codable, Sendable, Equatable {
+    public let date: String?
+    public let mode: TravelMode?
+    /// The zone the times are in, from `POST /v1/context`. It decides which stop is next. A link
+    /// does not keep it.
+    public let timeZone: String?
+    /// When the day sets off. A day that does so shortly before midnight has its first stop on the
+    /// next morning.
+    public let startTime: String?
+    public let stops: [TripStop]
+
+    public init(date: String? = nil, mode: TravelMode? = nil, timeZone: String? = nil, startTime: String? = nil, stops: [TripStop]) {
+        self.date = date
+        self.mode = mode
+        self.timeZone = timeZone
+        self.startTime = startTime
+        self.stops = stops
+    }
+
+    /// The parts of a planned day that a group or a friend gets to see.
+    public init(_ plan: DayPlan, timeZone: String?) {
+        self.init(date: plan.date, mode: plan.mode, timeZone: timeZone, startTime: plan.startTime, stops: plan.stops.map { stop in
+            TripStop(
+                name: String(stop.name.prefix(120)), kind: String(stop.kind.prefix(80)),
+                lat: stop.location.lat, lng: stop.location.lng, arrive: stop.arrive, depart: stop.depart
+            )
+        })
+    }
+
+    /// The same day on that clock, unless it is on one of its own.
+    func on(clockOf zone: String?) -> TripPlan {
+        TripPlan(date: date, mode: mode, timeZone: timeZone ?? zone, startTime: startTime, stops: stops)
+    }
 }
 
 /// A member's own way to where the group is going.
@@ -97,31 +140,35 @@ public struct MemberRoute: Codable, Sendable, Equatable {
     public let estimated: Bool
 }
 
-public struct SharedPlanPayload: Codable, Sendable, Equatable {
-    public let stops: [SharedPlanStop]
-
-    public init(stops: [SharedPlanStop]) {
-        self.stops = stops
-    }
-}
-
 /// The one day plan a trip is sharing, and who put it there.
 public struct SharedPlan: Codable, Sendable, Equatable {
     public let title: String
     public let setBy: String
     public let setAt: String
-    public let plan: SharedPlanPayload
+    public let plan: TripPlan
 }
 
 public struct Trip: Codable, Sendable, Equatable, Identifiable {
     public let code: String
     public let name: String
     public let shareUrl: String
+    /// When it is deleted, and every pass to it with it.
     public let expiresAt: String
+    /// "2026-12-28". A date at the place, so it reads the same in every country. Nil = none was set.
+    public internal(set) var lastDay: String?
+    /// The zone that date is in.
+    public internal(set) var timeZone: String?
+    /// The moment it is over, for everybody at once. The server works it out; to be measured against
+    /// `now`.
+    public internal(set) var endsAt: Date?
+    /// That moment had passed when the server answered.
+    public internal(set) var over: Bool?
+    /// The server's time as it answered: a phone's own clock may be wrong.
+    public internal(set) var now: Date?
     public let youAreHost: Bool
     /// Absent on older responses, so decoding must not depend on it.
     public let sharedPlan: SharedPlan?
-    public let members: [TripMember]
+    public internal(set) var members: [TripMember]
 
     public var id: String { code }
 
@@ -131,6 +178,14 @@ public struct Trip: Codable, Sendable, Equatable, Identifiable {
     public var you: TripMember? { members.first(where: { $0.isYou }) }
 
     public var shareURL: URL? { URL(string: shareUrl) }
+
+    /// The trip once it is over: nobody is on its map.
+    var ended: Trip {
+        var trip = self
+        trip.over = true
+        trip.members = members.map(\.offTheMap)
+        return trip
+    }
 }
 
 /// Joining or creating hands back the pass that proves membership on later calls.
@@ -139,10 +194,12 @@ public struct TripResponse: Codable, Sendable, Equatable {
     public let tripToken: String
 }
 
-public struct SavedPlanSummary: Codable, Sendable, Equatable, Identifiable {
-    public let id: String
-    public let title: String
-    public let savedAt: String
+/// Every other answer that carries the trip. `tripToken` is a new pass, to be kept in place of the
+/// old one: the day the trip is deleted has moved, and a pass ends with it. Nil = the old one is
+/// still right.
+public struct TripAnswer: Codable, Sendable, Equatable {
+    public let trip: Trip
+    public var tripToken: String?
 }
 
 /// What the sign-in endpoint hands back: a session token that carries the account.

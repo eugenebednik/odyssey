@@ -23,6 +23,8 @@ class VenueSearchRequest extends ApiRequest
             'radius.unit' => ['required', 'string', 'in:km,mi'],
             'query' => ['required', 'string', 'min:1', 'max:200'],
             'limit' => ['sometimes', 'integer', 'between:1,20'],
+            // Only affects times written into sentences (summary, blurb); hours stay HH:mm.
+            'timeFormat' => ['sometimes', 'string', 'in:12h,24h'],
         ];
     }
 

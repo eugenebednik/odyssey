@@ -1,7 +1,6 @@
 package com.eugenebednik.odyssey.services
 
 import android.app.Activity
-import android.util.Base64
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
@@ -11,9 +10,35 @@ import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import java.security.SecureRandom
+import java.util.Base64
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+
+/** Who somebody is, as Google says. The API checks the token before believing any of it. */
+data class Identity(val idToken: String, val displayName: String?)
+
+/** Why nobody is signed in. The message is for the person who pressed the button. */
+sealed class SignInFailure(message: String) : Exception(message) {
+    /** They backed out. Not an error worth a word. */
+    data object Cancelled : SignInFailure("Sign-in was cancelled.")
+    class Because(message: String) : SignInFailure(message)
+}
+
+/** Made for one attempt, and to be found again in what comes back. */
+private fun randomToken(): String {
+    val bytes = ByteArray(24).also { SecureRandom().nextBytes(it) }
+    return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+}
+
+/**
+ * The nonce rides inside the token as a claim: a token that does not carry ours does not answer this
+ * attempt. Read without verifying anything, which is the API's to do.
+ */
+private fun nonceClaim(idToken: String): String? = runCatching {
+    val json = Base64.getUrlDecoder().decode(idToken.split(".")[1]).decodeToString()
+    Json.parseToJsonElement(json).jsonObject["nonce"]?.jsonPrimitive?.content
+}.getOrNull()
 
 /**
  * Sign in with Google, through Android's own account sheet (Credential Manager). Odyssey never
@@ -22,21 +47,8 @@ import kotlinx.serialization.json.jsonPrimitive
  * Nothing here decides who anybody is.
  */
 class GoogleSignIn(private val webClientId: String = AppConfig.googleWebClientId) {
-    sealed class Failure(message: String) : Exception(message) {
-        data object NotConfigured : Failure("Sign-in with Google is not set up in this build.")
-        data object Cancelled : Failure("Sign-in was cancelled.")
-
-        /** The phone has no Google account to offer. */
-        data object NoAccount : Failure("Add a Google account to this phone in Settings, then try again.")
-        data class Unusable(val reason: String) : Failure(reason)
-    }
-
-    data class Identity(val idToken: String, val displayName: String?)
-
-    val isConfigured: Boolean get() = webClientId.isNotEmpty()
-
     suspend fun signIn(activity: Activity): Identity {
-        if (!isConfigured) throw Failure.NotConfigured
+        if (webClientId.isEmpty()) throw SignInFailure.Because("Signing in with Google isn't set up in this build yet.")
         val nonce = randomToken()
         // The explicit "Sign in with Google" sheet: the person picks the account every time.
         // Phones get handed round, and joining a trip as the wrong person is worse than a tap.
@@ -46,31 +58,20 @@ class GoogleSignIn(private val webClientId: String = AppConfig.googleWebClientId
         val credential = try {
             CredentialManager.create(activity).getCredential(activity, request).credential
         } catch (_: GetCredentialCancellationException) {
-            throw Failure.Cancelled
+            throw SignInFailure.Cancelled
         } catch (_: NoCredentialException) {
-            throw Failure.NoAccount
-        } catch (error: GetCredentialException) {
-            throw Failure.Unusable(error.message ?: "Google sign-in did not finish.")
+            throw SignInFailure.Because("Add a Google account in Settings, then try again.")
+        } catch (_: GetCredentialException) {
+            throw SignInFailure.Because("Could not sign in with Google. Try again.")
         }
 
         if (credential !is CustomCredential || credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-            throw Failure.Unusable("Google answered with something other than a sign-in.")
+            throw SignInFailure.Because("Could not sign in with Google. Try again.")
         }
         val google = GoogleIdTokenCredential.createFrom(credential.data)
         // The nonce rides inside the token as a claim: a token that does not carry ours does
         // not answer this attempt.
-        if (nonceClaim(google.idToken) != nonce) throw Failure.Unusable("That sign-in did not match this attempt. Try again.")
+        if (nonceClaim(google.idToken) != nonce) throw SignInFailure.Because("That sign-in did not match this attempt. Try again.")
         return Identity(google.idToken, google.displayName)
     }
-
-    private fun randomToken(): String {
-        val bytes = ByteArray(24).also { SecureRandom().nextBytes(it) }
-        return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-    }
-
-    private fun nonceClaim(idToken: String): String? = runCatching {
-        val payload = idToken.split(".")[1]
-        val json = Base64.decode(payload, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING).decodeToString()
-        Json.parseToJsonElement(json).jsonObject["nonce"]?.jsonPrimitive?.content
-    }.getOrNull()
 }

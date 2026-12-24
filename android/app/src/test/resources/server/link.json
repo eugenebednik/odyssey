@@ -1,0 +1,39 @@
+{
+ "sharedPlan": {
+  "id": "CKGJZ4NKRW",
+  "title": "Museums and lunch in SoHo",
+  "shareUrl": "https://odyssey.example/p/CKGJZ4NKRW",
+  "sharedAt": "2026-12-23T17:39:30Z",
+  "expiresAt": "2027-01-22T20:02:11Z",
+  "plan": {
+   "stops": [
+    {
+     "name": "Maritime Museum",
+     "lat": 40.719343,
+     "lng": -73.990957,
+     "kind": "History",
+     "arrive": "12:54",
+     "depart": "14:24"
+    },
+    {
+     "name": "City Museum of Art",
+     "lat": 40.725893,
+     "lng": -73.997604,
+     "kind": "Art museum",
+     "arrive": "14:39",
+     "depart": "16:09"
+    },
+    {
+     "name": "Market Hall",
+     "lat": 40.725,
+     "lng": -73.999604,
+     "kind": "Food hall",
+     "arrive": "16:12",
+     "depart": "16:52"
+    }
+   ],
+   "date": "2026-12-23",
+   "mode": "walk"
+  }
+ }
+}

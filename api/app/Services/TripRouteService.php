@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Contracts\RoutePlanner;
 use App\Domain\Coordinates;
+use App\Domain\Timetable;
 use App\Exceptions\ApiException;
 use App\Models\Trip;
 use Carbon\CarbonImmutable;
@@ -16,7 +17,9 @@ use Carbon\CarbonImmutable;
  * stop should I be at, and how do I get there from where I am standing?
  *
  * Deciding *which* stop lives here rather than in each client, because three clients each
- * reading a timetable is three chances to disagree about where the group is.
+ * reading a timetable is three chances to disagree about where the group is. For the same reason
+ * "now" is read off the clock at the place of the plan, not off the phone of whoever asks: one
+ * that is still on the time at home would send its owner to another stop than everybody else.
  */
 class TripRouteService
 {
@@ -30,13 +33,15 @@ class TripRouteService
     {
         $stops = $this->stops($trip);
 
-        $index = $stopIndex ?? self::nextByClock($stops, $localTime);
+        $index = $stopIndex ?? self::nextByClock($trip->shared_plan, self::minuteOfPlan($trip->shared_plan, $localTime));
         $stop = $stops[$index] ?? null;
 
         if ($stop === null) {
             throw new ApiException(422, 'validation_failed', 'That stop is not in this trip\'s plan.');
         }
 
+        // Never through the ResponseCache: the line begins where the person stands, and somebody who
+        // walks asks again and again. Kept answers would be a trail of positions.
         $leg = $this->routes->leg($origin, new Coordinates((float) $stop['lat'], (float) $stop['lng']), $mode);
 
         return [
@@ -56,31 +61,50 @@ class TripRouteService
     }
 
     /**
+     * Minutes since midnight of the day the plan is for: below 0 before that day, above 1440
+     * after it. A plan without a date is taken to be for today.
+     *
+     * @param  array<string, mixed>  $plan
+     */
+    private static function minuteOfPlan(array $plan, CarbonImmutable $localTime): int
+    {
+        $now = isset($plan['timeZone']) ? CarbonImmutable::now((string) $plan['timeZone']) : $localTime;
+        $days = isset($plan['date'])
+            ? (int) round((strtotime($now->format('Y-m-d').' UTC') - strtotime($plan['date'].' UTC')) / 86_400)
+            : 0;
+
+        return $days * Timetable::DAY + $now->hour * 60 + $now->minute;
+    }
+
+    /**
      * The stop the group is due at now, or the next one they are due at.
      *
      * Past the last departure everyone is still sent to the final stop: the group has not
      * evaporated, and "you have missed everything" helps nobody find them.
      *
-     * @param  list<array<string, mixed>>  $stops
+     * @param  array<string, mixed>  $plan
+     * @param  int  $now  see minuteOfPlan()
      */
-    private static function nextByClock(array $stops, CarbonImmutable $localTime): int
+    private static function nextByClock(array $plan, int $now): int
     {
-        $now = $localTime->format('H:i');
+        $times = Timetable::of($plan);
+        $start = Timetable::minuteOf($plan['startTime'] ?? null) ?? $times[0]['arrive'] ?? $times[0]['depart'] ?? 0;
+        $end = Timetable::end($plan);
 
-        foreach ($stops as $index => $stop) {
-            $depart = is_string($stop['depart'] ?? null) ? $stop['depart'] : null;
+        // Without a date, half past midnight is the end of last night rather than the wait for
+        // tonight, as long as that end is the nearer of the two.
+        if (! isset($plan['date']) && $end >= Timetable::DAY && $now + Timetable::DAY - $end < $start - $now) {
+            $now += Timetable::DAY;
+        }
 
+        foreach ($times as $index => ['depart' => $depart]) {
             // No timetable at all: the start is the only answer anyone can give.
-            if ($depart === null) {
-                return $index;
-            }
-
-            if ($now < $depart) {
+            if ($depart === null || $now < $depart) {
                 return $index;
             }
         }
 
-        return max(0, count($stops) - 1);
+        return max(0, count($times) - 1);
     }
 
     /** @return list<array<string, mixed>> */

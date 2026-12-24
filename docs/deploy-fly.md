@@ -61,27 +61,27 @@ Attaching sets `DATABASE_URL` on the API, which `config/database.php` prefers ov
 `DB_*` variables. Migrations run on boot from the container entrypoint, so the first deploy
 after this creates the schema by itself.
 
-Trips and shared plan links delete themselves 30 days out, and that happens on its own:
-`PruneExpiredTrips` is a terminable middleware that runs `trips:prune` and `plans:prune-shared`
-after a response has already been sent, at most once an hour, behind an atomic cache lock so two
-machines cannot both start one.
+Nobody is shown a position once its trip is over, or once it is five minutes old: the API sees to that in
+every answer. The rows themselves are cleared by `trips:prune` (positions nobody is shown any more, and
+trips 30 days after their last day) and `plans:prune-shared` (plan links after 30 days). Two things run them:
 
-That shape is deliberate. The API scales to zero, so `schedule:work` would mean paying for a
-machine to stay awake purely to run one command an hour; this rides on a request that was
-going to wake it anyway and never delays a caller.
+- **Every request.** `PruneExpiredTrips` is a terminable middleware: after an answer has gone out it runs
+  both, at most once a minute, behind an atomic cache lock so two machines cannot both start. The API scales
+  to zero, so `schedule:work` would mean paying for a machine to stay awake purely to run two commands. While
+  it is awake, Fly's own health check (every 30 seconds) is enough.
+- **Every hour, a request from GitHub.** An API nobody calls sleeps, and erases nothing: when a trip ends in
+  the night, its last positions would lie there until somebody uses Odyssey again.
+  `.github/workflows/wake-for-cleanup.yml` asks for `/healthz` once an hour, which wakes the machine for a few
+  minutes. It needs no secret, costs nothing at GitHub while the repository is public, and can be started by
+  hand (Actions, Wake for clean-up, Run workflow). It works once it is on `main`.
 
-It is not a guarantee by itself — an API nobody calls never prunes, and the rows would sit
-there. For a deployment that must delete on time regardless of traffic, add a scheduled
-machine:
+The privacy policy says "a few hours later at most" and not "within the hour", because of what can go wrong:
 
-```sh
-flyctl machine run --schedule hourly --app odyssey-planner-api \
-  --command "sh -c 'php /app/artisan trips:prune && php /app/artisan plans:prune-shared'" <image>
-```
-
-An expired trip always *stops working* on time either way — the API refuses it. What pruning
-removes is the stored rows, including every member's last position, which is what the privacy
-policy says goes.
+- GitHub starts scheduled runs late when it is busy, and leaves some out. The next one makes up for it.
+- **After 60 days without any activity in the repository, GitHub switches the schedule off.** It emails first.
+  Turn it on again under Actions, Wake for clean-up, Enable workflow; until then only visitors wake the API.
+- When the API does not answer, the run fails and GitHub emails whoever last changed the workflow's `cron` line.
+- The address is written out in the workflow. A test in `api/` fails when it is not the app in `fly/api.toml`.
 
 Sign-in needs its own configuration: see `docs/sign-in-setup.md`.
 

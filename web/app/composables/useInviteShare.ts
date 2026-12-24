@@ -1,48 +1,34 @@
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
+import { isTouch } from '~/lib/browserDeps'
+import { copyText } from '~/lib/clipboard'
+import { usePlannerStore } from '~/stores/planner'
 
 /**
  * Sending a trip's invite link, the same way wherever the button is.
  *
- * A phone hands it to the system share sheet (Messages, WhatsApp, Mail). Anything else copies
- * it. When the clipboard refuses, which some browsers do without asking, the link is shown in a
- * field to select instead: a button that silently does nothing leaves no way to invite anyone.
+ * A phone hands it to the system share menu (Messages, WhatsApp, Mail). Anything else copies it and
+ * says so. When the clipboard refuses, which some browsers do without asking, the link is there to
+ * select by hand instead: a button that silently does nothing leaves no way to invite anyone.
  */
 export function useInviteShare() {
-  const copied = ref(false)
-  /** The clipboard refused: show the link to select by hand. */
-  const showLink = ref(false)
-
-  const canShareNatively = computed(() =>
-    typeof navigator !== 'undefined' && typeof navigator.share === 'function'
-    && typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-    && window.matchMedia('(pointer: coarse)').matches,
-  )
+  const planner = usePlannerStore()
+  /** Neither shared nor copied: to be shown in a field. */
+  const link = ref<string | null>(null)
 
   async function share(trip: { name: string, shareUrl: string }): Promise<void> {
-    if (canShareNatively.value) {
+    link.value = null
+    if (isTouch() && typeof navigator.share === 'function') {
       try {
         await navigator.share({ title: trip.name, text: `Join ${trip.name} on Odyssey`, url: trip.shareUrl })
         return
       } catch (err) {
-        // Closing the share sheet is a choice, not a failure.
+        // Closing the share menu is a choice, not a failure.
         if (err instanceof DOMException && err.name === 'AbortError') return
       }
     }
-    try {
-      await navigator.clipboard.writeText(trip.shareUrl)
-      copied.value = true
-      showLink.value = false
-      setTimeout(() => (copied.value = false), 2000)
-    } catch {
-      showLink.value = true
-    }
+    if (await copyText(trip.shareUrl)) planner.tell({ text: 'The invite is copied. Paste it into a message.', seconds: 6 })
+    else link.value = trip.shareUrl
   }
 
-  function selectAll(event: Event): void {
-    (event.target as HTMLInputElement).select()
-  }
-
-  const label = computed(() => (copied.value ? 'Link copied' : canShareNatively.value ? 'Share invite link' : 'Copy invite link'))
-
-  return { copied, showLink, canShareNatively, share, selectAll, label }
+  return { share, link }
 }

@@ -1,0 +1,25 @@
+{
+ "results": [
+  {
+   "label": "Springfield",
+   "detail": "Illinois, United States",
+   "city": "Springfield",
+   "lat": 39.7817,
+   "lng": -89.6501
+  },
+  {
+   "label": "Springfield",
+   "detail": "Missouri, United States",
+   "city": "Springfield",
+   "lat": 37.209,
+   "lng": -93.2923
+  },
+  {
+   "label": "Springfield",
+   "detail": "Massachusetts, United States",
+   "city": "Springfield",
+   "lat": 42.1015,
+   "lng": -72.5898
+  }
+ ]
+}

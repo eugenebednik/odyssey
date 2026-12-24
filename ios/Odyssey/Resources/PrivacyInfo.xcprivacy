@@ -24,8 +24,9 @@
 		</dict>
 	</array>
 	<!-- Only what our server keeps. A search sends a location but keeps nothing, so by Apple's
-	     definition it is not collected. Everything below exists only after someone signs in,
-	     or turns on sharing in a group trip. -->
+	     definition it is not collected; nor is the day that is kept on the phone itself.
+	     Everything below exists only after someone signs in, turns on sharing in a group
+	     trip, or sends a day as a link. -->
 	<key>NSPrivacyCollectedDataTypes</key>
 	<array>
 		<!-- A trip member's latest position, beside their name, while sharing is on. -->
@@ -79,7 +80,7 @@
 				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
 			</array>
 		</dict>
-		<!-- Saved plans, trip names and the day plan a trip shares. -->
+		<!-- Trip names, the day plan a trip shares, and a day sent as a link. -->
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
 			<string>NSPrivacyCollectedDataTypeOtherUserContent</string>

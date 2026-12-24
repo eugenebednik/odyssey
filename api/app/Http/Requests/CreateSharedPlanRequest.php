@@ -11,6 +11,8 @@ class CreateSharedPlanRequest extends ApiRequest
             'title' => ['required', 'string', 'min:1', 'max:80'],
             'plan' => ['required', 'array'],
             'plan.date' => ['sometimes', 'nullable', 'date_format:Y-m-d'],
+            // Not kept, see SharedPlanService: it only says whether the first stop is on the next morning.
+            'plan.startTime' => ['sometimes', 'nullable', 'string', 'date_format:H:i'],
             'plan.mode' => ['sometimes', 'nullable', 'string', 'in:walk,drive'],
             // The same bounds a trip's plan has: one person cannot make something absurd that
             // everyone opening the link then has to load.

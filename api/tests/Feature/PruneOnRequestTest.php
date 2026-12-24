@@ -35,7 +35,7 @@ it('deletes plan links past their 30 days on the same pass', function () {
     expect(SharedPlan::pluck('id')->all())->toBe(['BCDEFGHJKM']);
 });
 
-it('does the work at most once an hour, however many requests arrive', function () {
+it('does the work at most once a minute, however many requests arrive', function () {
     trip(now()->subMinute());
     test()->postJson('/v1/session', ['client' => 'web'])->assertCreated();
     expect(Trip::count())->toBe(0);
@@ -46,6 +46,37 @@ it('does the work at most once an hour, however many requests arrive', function 
     test()->postJson('/v1/session', ['client' => 'web'])->assertCreated();
 
     expect(Trip::count())->toBe(1);
+
+    test()->travel(61)->seconds();
+    test()->postJson('/v1/session', ['client' => 'web'])->assertCreated();
+    expect(Trip::count())->toBe(0);
+});
+
+// The API sleeps when nobody uses Odyssey, so a workflow asks for this page every hour. Nothing else
+// is needed for the clean-up to run: no token, no trip, no JSON header.
+it('does all of it when the health page is asked for, as the hourly wake-up does', function () {
+    trip(now()->subMinute());
+    $over = trip(now()->addDays(30));
+    $over->forceFill(['ends_at' => now()->subMinute()])->save();
+    $running = trip(now()->addDays(30));
+    TripMember::where('trip_id', $running->id)->update(['position_at' => now()->subMinutes(5)]);
+    expect(TripMember::whereNotNull('latitude')->count())->toBe(3);
+
+    test()->get('/healthz')->assertOk()->assertExactJson(['status' => 'ok']);
+
+    expect(Trip::pluck('id')->sort()->values()->all())->toBe(collect([$over->id, $running->id])->sort()->values()->all())
+        ->and(TripMember::whereNotNull('latitude')->orWhereNotNull('position_at')->count())->toBe(0);
+});
+
+it('is woken at the address the API really has', function () {
+    $read = fn (string $path) => @file_get_contents(base_path("../$path"));
+    $workflow = $read('.github/workflows/wake-for-cleanup.yml');
+    if ($workflow === false) {
+        $this->markTestSkipped('Only this folder is here.');
+    }
+
+    expect(preg_match("/^app = '(.+)'$/m", $read('fly/api.toml'), $app))->toBe(1)
+        ->and($workflow)->toContain("https://{$app[1]}.fly.dev/healthz\n")->toMatch("/cron: '[1-5]?[1-9] \* \* \* \*'/");
 });
 
 // Pruning runs after the response has already gone out. If it throws, the caller has been

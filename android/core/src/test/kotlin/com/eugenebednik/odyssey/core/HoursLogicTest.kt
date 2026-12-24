@@ -1,181 +1,170 @@
 package com.eugenebednik.odyssey.core
 
-import kotlin.math.abs
+import java.time.Instant
+import java.time.ZoneId
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 
-// Twin of HoursLogicTests.swift: hours status, copy and bar geometry.
+// Twin of web/tests/unit/hours.test.ts.
 class HoursLogicTest {
-    private fun at(hour: Int, minute: Int = 0) = hour * 60 + minute
-    private fun hours(vararg windows: Pair<String, String>, status: HoursStatus = HoursStatus.Open, alwaysOpen: Boolean = false) =
-        Fixtures.hours(windows.toList(), status, alwaysOpen)
+    private val museum = makeHours()
 
-    // region Parsing
+    private fun at(hour: Int, minute: Int = 0) = hour * 60 + minute
+    private fun kind(hours: Hours, minutes: Int, date: String = DATE) = HoursLogic.status(hours, date, minutes).kind
+
+    /** What a row says about a place with these hours. 23 December 2026 is a Wednesday, and today. */
+    private fun says(hours: Hours, minutes: Int, date: String = DATE) =
+        HoursLogic.status(hours, date, minutes).text(DATE, TimeFormat.H12).replace(NBSP, " ")
 
     @Test
-    fun `parses clock text`() {
-        val cases = listOf("00:00" to 0, "08:00" to 480, "14:20" to 860, "23:59" to 1439, "24:00" to 1440)
-        for ((text, expected) in cases) assertEquals(expected, HoursLogic.minutes(text), text)
+    fun `open well before closing, and from the opening minute on`() {
+        assertEquals(PlaceStatus(StatusKind.Open, DATE, opens = null, closes = "18:00"), HoursLogic.status(museum, DATE, at(12, 40)))
+        assertEquals("Open until 6 PM", says(museum, at(12, 40)))
+        assertEquals(StatusKind.Open, kind(museum, at(10)))
     }
 
     @Test
-    fun `rejects malformed clock text`() {
-        for (text in listOf("", "8:00", "08:0", "25:00", "24:01", "12:60", "ab:cd", "12-30", "12:30:00")) {
-            assertNull(HoursLogic.minutes(text), "'$text'")
+    fun `closes soon in the last ninety minutes both ends included`() {
+        assertEquals(StatusKind.Open, kind(museum, at(16, 29)))
+        assertEquals(StatusKind.Soon, kind(museum, at(16, 30)))
+        assertEquals("Closes soon, at 6 PM", says(museum, at(17, 59)))
+    }
+
+    @Test
+    fun `opens later says until when, so that a visit can be thought of`() {
+        assertEquals("Opens at 10 AM, closes 6 PM", says(museum, at(9)))
+        assertEquals(PlaceStatus(StatusKind.Later, DATE, opens = "10:00", closes = "18:00"), HoursLogic.status(museum, DATE, at(9)))
+    }
+
+    @Test
+    fun `closed since, closed today, and closed on another day`() {
+        assertEquals("Closed since 6 PM", says(museum, at(18)))
+        assertEquals("Closed today", says(makeHours(emptyList()), at(12)))
+        assertEquals("Closed on Thursday", says(makeHours(emptyList()), at(12), "2026-12-24"))
+    }
+
+    @Test
+    fun `a midnight close is the end of the day`() {
+        assertEquals("Opens at 5 PM, closes 12 AM", says(KITCHEN.hours, at(12, 40)))
+        assertEquals("Open until 24:00", HoursLogic.status(KITCHEN.hours, DATE, at(20)).text(DATE, TimeFormat.H24))
+        assertEquals(StatusKind.Soon, kind(KITCHEN.hours, at(22, 30)))
+    }
+
+    @Test
+    fun `always open, and open around the clock from one day to the next`() {
+        val allDay = makeHours(listOf(window("00:00", "24:00")))
+        assertEquals("Open 24 hours", says(allDay.copy(alwaysOpen = true), at(3)))
+        assertEquals("Open 24 hours", says(allDay, at(23, 30)))
+        // Without a word about that date, "always" is what is known.
+        assertEquals("Open 24 hours", says(UNKNOWN_HOURS.copy(alwaysOpen = true), at(3)))
+    }
+
+    @Test
+    fun openPastMidnightIsNotOpen24Hours() {
+        // Today and tomorrow around the clock, and shut the day after.
+        val twoDays = makeHours(listOf(window("00:00", "24:00"))).onDates("2026-12-25" to emptyList())
+        assertEquals("Open past midnight", says(twoDays, at(12)))
+        assertEquals("Open until 12 AM", says(twoDays, at(12), "2026-12-24"))
+        // Opens at ten this morning, and then stays open all of tomorrow.
+        val sinceTen = makeHours(listOf(window("00:00", "24:00"))).onDates(DATE to listOf(window("10:00", "24:00")))
+        assertEquals("Open past midnight", says(sinceTen, at(12)))
+        // An ordinary week with a Sunday off is no "24 hours" either, whatever the seven dates say.
+        assertEquals("Open past midnight", says(makeHours(listOf(window("00:00", "24:00"))).onWeekdays(7 to emptyList()).copy(week = null), at(12)))
+        // And until two is until two.
+        assertEquals("Open until 2 AM", says(makeHours(listOf(window("18:00", "02:00"))), at(20)))
+    }
+
+    @Test
+    fun `shut on a holiday also when it never closes otherwise`() {
+        val hours = makeHours(listOf(window("00:00", "24:00"))).copy(alwaysOpen = true).onDates("2026-12-24" to emptyList(), "2026-12-25" to listOf(window("12:00", "18:00")))
+        assertEquals("Open until 12 AM", says(hours, at(12)))
+        assertEquals(StatusKind.Closed, HoursLogic.status(hours, "2026-12-24", at(12)).kind)
+        assertEquals(StatusKind.Later, HoursLogic.status(hours, "2026-12-25", at(9)).kind)
+        assertEquals("18:00", HoursLogic.status(hours, "2026-12-25", at(12)).closes)
+    }
+
+    @Test
+    fun `a day in two halves`() {
+        val bistro = makeHours(listOf(window("19:00", "23:00"), window("12:00", "15:00")))
+        assertEquals("Open until 3 PM", says(bistro, at(12, 30)))
+        assertEquals("Opens at 7 PM, closes 11 PM", says(bistro, at(16)))
+        assertEquals("Closed since 11 PM", says(bistro, at(23, 10)))
+    }
+
+    @Test
+    fun `no hours at all is not closed`() {
+        assertEquals("Hours unknown", says(UNKNOWN_HOURS, at(12)))
+        // Nor is a list without that day.
+        assertEquals("Hours unknown", says(museum.copy(usual = null), at(12), "2027-02-01"))
+    }
+
+    @Test
+    fun `goes by the windows, not by what was true when the list was made`() {
+        assertEquals(StatusKind.Open, kind(museum.copy(status = HoursStatus.Closed, statusText = "Closed for today"), at(12)))
+    }
+
+    @Test
+    fun hoursAfterMidnightBelongToYesterday() {
+        // Shut on Wednesdays; on Tuesday it was open until 2 in the morning.
+        val weekly = makeHours(listOf(window("18:00", "02:00"))).onWeekdays(3 to emptyList()).copy(week = null)
+        assertEquals(PlaceStatus(StatusKind.Open, DATE, closes = "02:00"), HoursLogic.status(weekly, DATE, at(0, 15)))
+        assertEquals("Closes soon, at 2 AM", says(weekly, at(1)))
+        // Not "closed since 2 AM": today it does not open.
+        assertEquals("Closed today", says(weekly, at(2)))
+        assertEquals("Closed today", says(weekly, at(23, 30)))
+        // The evening before, the same window is one piece.
+        assertEquals("Open until 2 AM", says(weekly, at(23), "2026-12-22"))
+        assertEquals("Opens at 6 PM, closes 2 AM", says(weekly, at(17), "2026-12-22"))
+
+        // The dated week knows about last night's holiday; the ordinary week must not contradict it.
+        val holiday = makeHours(listOf(window("18:00", "02:00"))).onDates("2026-12-24" to emptyList())
+        assertEquals(StatusKind.Later, kind(holiday, at(1), "2026-12-25"))
+        assertEquals(StatusKind.Soon, kind(holiday, at(1), "2026-12-24"))
+    }
+
+    @Test
+    fun `takes the hours of the date itself, then of its weekday`() {
+        val hours = museum.onWeekdays(1 to emptyList()).onDates("2026-12-25" to listOf(window("12:00", "16:00")))
+        assertEquals(listOf(window("12:00", "16:00")), HoursLogic.windowsOn(hours, "2026-12-25"))
+        assertEquals(emptyList(), HoursLogic.windowsOn(hours, "2027-01-04"))
+        assertEquals(listOf(window("10:00", "18:00")), HoursLogic.windowsOn(hours, "2027-01-05"))
+        assertNull(HoursLogic.windowsOn(UNKNOWN_HOURS, DATE))
+    }
+
+    @Test
+    fun daylightSavingNight() {
+        // New York, Sunday 8 March 2026: after 1:59 comes 3:00. And 1 November: 1 AM comes twice.
+        val bar = makeHours(listOf(window("18:00", "04:00"))).copy(week = null)
+        val expected = mapOf(
+            "2026-03-08T06:59:00Z" to ("2026-03-08T01:59" to StatusKind.Open), "2026-03-08T07:00:00Z" to ("2026-03-08T03:00" to StatusKind.Soon),
+            "2026-03-08T08:00:00Z" to ("2026-03-08T04:00" to StatusKind.Later), "2026-11-01T05:30:00Z" to ("2026-11-01T01:30" to StatusKind.Open),
+            "2026-11-01T06:30:00Z" to ("2026-11-01T01:30" to StatusKind.Open), "2026-11-01T09:00:00Z" to ("2026-11-01T04:00" to StatusKind.Later),
+        )
+        for ((instant, status) in expected) {
+            val local = WallClock.of(Instant.parse(instant), ZoneId.of(NEW_YORK))
+            assertEquals(status, local.localTimeString to HoursLogic.status(bar, local).kind, instant)
         }
     }
 
     @Test
-    fun `renders clock text`() {
-        val cases = listOf(0 to "00:00", 605 to "10:05", 1440 to "24:00", 1560 to "02:00", 1439 to "23:59")
-        for ((minutes, expected) in cases) assertEquals(expected, HoursLogic.clockText(minutes), "$minutes")
-    }
-
-    // endregion
-
-    // region Status: strings must match the prototype exactly
-
-    @Test
-    fun `open well before closing`() {
-        val derived = HoursLogic.derive(hours("10:00" to "18:00"), at(14, 20))
-        assertEquals(DerivedHours(HoursStatus.Open, "Open until 18:00", "10:00–18:00"), derived)
-        assertFalse(derived.isClosed)
-    }
-
-    @Test
-    fun `closing soon at exactly ninety minutes`() {
-        val hours = hours("10:00" to "18:00")
-        assertEquals(HoursStatus.ClosingSoon, HoursLogic.derive(hours, at(16, 30)).status)
-        assertEquals("Closing soon · 18:00", HoursLogic.derive(hours, at(16, 30)).statusText)
-        assertEquals(HoursStatus.Open, HoursLogic.derive(hours, at(16, 29)).status)
-        assertEquals(HoursStatus.ClosingSoon, HoursLogic.derive(hours, at(17, 59)).status)
-    }
-
-    @Test
-    fun `opens later today`() {
-        val derived = HoursLogic.derive(hours("17:00" to "24:00"), at(14, 20))
-        assertEquals(HoursStatus.Closed, derived.status)
-        assertEquals("Opens 17:00", derived.statusText)
-        assertEquals("17:00–24:00", derived.hoursText)
-        assertTrue(derived.isClosed)
-    }
-
-    @Test
-    fun `closed for today after last window`() {
-        val hours = hours("10:00" to "17:00")
-        assertEquals("Closed for today", HoursLogic.derive(hours, at(17, 0)).statusText)
-        assertEquals(HoursStatus.Closed, HoursLogic.derive(hours, at(17, 0)).status)
-        assertEquals(HoursStatus.Closed, HoursLogic.derive(hours, at(22, 0)).status)
-    }
-
-    @Test
-    fun `opens exactly at opening minute`() {
-        val hours = hours("10:00" to "18:00")
-        assertEquals("Opens 10:00", HoursLogic.derive(hours, at(9, 59)).statusText)
-        assertEquals("Open until 18:00", HoursLogic.derive(hours, at(10, 0)).statusText)
-    }
-
-    @Test
-    fun `always open`() {
-        val derived = HoursLogic.derive(hours(alwaysOpen = true), at(3, 0))
-        assertEquals(DerivedHours(HoursStatus.Open, "Always open", "Open 24h"), derived)
-    }
-
-    @Test
-    fun `closes at midnight renders as 2400`() {
-        assertEquals("Open until 24:00", HoursLogic.derive(hours("12:00" to "24:00"), at(20, 0)).statusText)
-        val zero = HoursLogic.derive(hours("12:00" to "00:00"), at(23, 0))
-        assertEquals(HoursStatus.ClosingSoon, zero.status)
-        assertEquals("Closing soon · 24:00", zero.statusText)
-    }
-
-    @Test
-    fun `after midnight close`() {
-        val hours = hours("18:00" to "02:00")
-        assertEquals("Open until 02:00", HoursLogic.derive(hours, at(23, 0)).statusText)
-        assertEquals("Opens 18:00", HoursLogic.derive(hours, at(14, 0)).statusText)
-        // Small hours: still inside last night's window.
-        assertEquals(HoursStatus.Open, HoursLogic.derive(hours, at(0, 15)).status)
-        assertEquals("Closing soon · 02:00", HoursLogic.derive(hours, at(1, 0)).statusText)
-        assertEquals("Opens 18:00", HoursLogic.derive(hours, at(2, 0)).statusText)
-    }
-
-    @Test
-    fun `split service picks the right window`() {
-        val hours = hours("19:00" to "23:00", "12:00" to "15:00")
-        assertEquals("Opens 12:00", HoursLogic.derive(hours, at(11, 0)).statusText)
-        assertEquals("Open until 15:00", HoursLogic.derive(hours, at(13, 0)).statusText)
-        assertEquals("Opens 19:00", HoursLogic.derive(hours, at(16, 0)).statusText)
-        assertEquals("Closing soon · 23:00", HoursLogic.derive(hours, at(22, 0)).statusText)
-        assertEquals("Closed for today", HoursLogic.derive(hours, at(23, 30)).statusText)
-        assertEquals("12:00–15:00, 19:00–23:00", HoursLogic.derive(hours, at(13, 0)).hoursText)
-    }
-
-    @Test
-    fun `no windows means closed all day or unknown`() {
-        val closed = HoursLogic.derive(hours(status = HoursStatus.Closed), at(12))
-        assertEquals(DerivedHours(HoursStatus.Closed, "Closed for today", ""), closed)
-
-        val unknown = HoursLogic.derive(hours(status = HoursStatus.Unknown), at(12))
-        assertEquals(DerivedHours(HoursStatus.Unknown, "Hours unknown", ""), unknown)
-        assertFalse(unknown.isClosed)
-    }
-
-    @Test
-    fun `malformed windows are ignored`() {
-        assertEquals("Open until 18:00", HoursLogic.derive(hours("nope" to "18:00", "10:00" to "18:00"), at(12)).statusText)
-        assertEquals(HoursStatus.Unknown, HoursLogic.derive(hours("nope" to "x", status = HoursStatus.Unknown), at(12)).status)
-    }
-
-    @Test
-    fun `derives from wall clock`() {
-        assertEquals("Open until 18:00", HoursLogic.derive(hours("10:00" to "18:00"), Fixtures.afternoon).statusText)
-    }
-
-    @Test
-    fun `server status is ignored when windows are known`() {
-        // The user moved the time setter: the stale server status must not win.
-        assertEquals(HoursStatus.Closed, HoursLogic.derive(hours("10:00" to "18:00", status = HoursStatus.Open), at(20)).status)
-    }
-
-    // endregion
-
-    // region Bar geometry (08:00–24:00 scale)
-
-    @Test
-    fun `bar segment matches the prototype`() {
-        // Prototype: barL = (open-8)/16*100, barW = (close-open)/16*100
-        assertEquals(listOf(HoursBarSegment(12.5, 50.0)), HoursLogic.barSegments(hours("10:00" to "18:00")))
-    }
-
-    @Test
-    fun `bar clips before eight and after midnight`() {
-        assertEquals(listOf(HoursBarSegment(0.0, 25.0)), HoursLogic.barSegments(hours("06:00" to "12:00")))
-        assertEquals(listOf(HoursBarSegment(75.0, 25.0)), HoursLogic.barSegments(hours("20:00" to "02:00")))
-        assertTrue(HoursLogic.barSegments(hours("05:00" to "07:30")).isEmpty())
-    }
-
-    @Test
-    fun `bar for always open split and empty`() {
-        assertEquals(listOf(HoursBarSegment(0.0, 100.0)), HoursLogic.barSegments(hours(alwaysOpen = true)))
-        assertTrue(HoursLogic.barSegments(hours()).isEmpty())
+    fun `open first then later then unknown then closed in the server's order`() {
+        fun venue(id: String, hours: Hours) = ART.copy(id = id, hours = hours)
+        val venues = listOf(
+            venue("closed", makeHours(emptyList())), venue("unknown", UNKNOWN_HOURS), venue("later", KITCHEN.hours),
+            venue("soon", makeHours(listOf(window("09:00", "13:00")))), venue("open", makeHours()),
+            venue("closed too", makeHours(listOf(window("08:00", "09:00")))), venue("open too", makeHours()),
+        )
         assertEquals(
-            listOf(HoursBarSegment(25.0, 25.0), HoursBarSegment(75.0, 25.0)),
-            HoursLogic.barSegments(hours("12:00" to "16:00", "20:00" to "24:00")),
+            listOf("soon", "open", "open too", "later", "unknown", "closed", "closed too"),
+            HoursLogic.sorted(venues, WallClock.parse("${DATE}T12:40")!!).map { it.id },
         )
     }
 
     @Test
-    fun `now marker position and clamping`() {
-        assertEquals(50.0, HoursLogic.nowMarker(at(16)))
-        assertEquals(0.0, HoursLogic.nowMarker(at(8)))
-        assertEquals(0.0, HoursLogic.nowMarker(at(3)))
-        assertEquals(100.0, HoursLogic.nowMarker(1440))
-        assertTrue(abs(HoursLogic.nowMarker(at(14, 20)) - 39.5833) < 0.001)
+    fun `reads a time, and nothing that is none`() {
+        assertEquals(listOf(0, 1440, 18 * 60 + 5), listOf("00:00", "24:00", "18:05").map(HoursLogic::minutes))
+        for (other in listOf("", "noon", "25:00", "24:01", "12:60", "12", "-1:00")) assertNull(HoursLogic.minutes(other), other)
+        assertEquals(listOf("18:00", "02:00", "00:00"), listOf(1080, 1560, 1440).map(HoursLogic::clockText))
     }
-
-    // endregion
 }

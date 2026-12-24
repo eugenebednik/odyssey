@@ -1,44 +1,56 @@
 package com.eugenebednik.odyssey.core
 
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
 import kotlinx.serialization.Serializable
 
 // The seams between :core and the phone. The app implements each one with Android services
 // (fused location, SharedPreferences, the keystore); the tests implement them with fakes.
 
 sealed class LocationError(message: String) : Exception(message) {
+    /** Refused, or switched off for the whole phone. */
     data object Denied : LocationError("Location permission denied")
+
+    /** It cannot tell right now: a tunnel, a lift. A watch goes on all the same. */
     data object Unavailable : LocationError("Location unavailable")
-    data object TimedOut : LocationError("Location timed out")
 }
 
 /** Device location, one fix at a time. */
 fun interface LocationProviding {
-    /** Throws a [LocationError] when there is no fix to give. */
+    /**
+     * Asks for the permission first when it is needed, and may take for ever while the phone's own
+     * question is on screen: that has no deadline. Throws a [LocationError] when there is no fix to
+     * give.
+     */
     suspend fun currentLocation(): Coordinate
 }
 
-/** Preferences only (radius, units, clock, mode): never locations, prompts or results. */
+/** What somebody chose. Null = never chosen, so the default of their phone's region applies. */
+data class Prefs(
+    val units: UnitSystem? = null,
+    val timeFormat: TimeFormat? = null,
+    /** Its own choice: not tied to miles or kilometres. */
+    val temperatureUnit: TemperatureUnit? = null,
+    val reach: Reach? = null,
+)
+
+/** Choices only: never locations, words or results. */
 interface PreferencesStoring {
-    fun loadRadius(): Radius?
-    fun saveRadius(radius: Radius)
-    fun loadTravelMode(): TravelMode?
-    fun saveTravelMode(mode: TravelMode)
-    fun loadTimeFormat(): TimeFormat?
-    fun saveTimeFormat(format: TimeFormat)
-    fun loadTemperatureUnit(): TemperatureUnit?
-    fun saveTemperatureUnit(unit: TemperatureUnit)
+    fun load(): Prefs
+    fun save(prefs: Prefs)
 }
 
 /**
- * Continuous device fixes, for sharing your position inside a group trip.
+ * Continuous device fixes, while Odyssey is on screen: for the person's own pin, and for sharing
+ * where they are inside a group trip.
  *
- * Separate from [LocationProviding], which is one-shot: this one keeps reporting until the
- * caller stops it.
+ * Both can listen at once. One watch of the device is shared between them, and a second listener is
+ * told the latest fix right away: somebody who stands still would otherwise not be heard of.
  */
 interface LocationWatching {
-    /** Starts reporting. Returns a handle; stopping it stops the updates. */
+    /**
+     * Starts reporting, on the main thread, until the handle is stopped. Accuracy is in metres, null
+     * when the phone could not say. After [LocationError.Denied] nothing more comes; an error that is
+     * no [LocationError] means that this phone has no location at all.
+     */
     fun watch(onFix: (Coordinate, Int?) -> Unit, onError: (Throwable) -> Unit): LocationWatch
 }
 
@@ -46,39 +58,41 @@ fun interface LocationWatch {
     fun stop()
 }
 
-/** One trip pass per trip, so relaunching does not make you a second pin on the map. */
+/** A trip by the code of its link and its name: nothing that grants access. */
+@Serializable
+data class KnownTrip(
+    val code: String,
+    val name: String,
+    /** When it is over, as far as this phone knows. From then on only the Menu leads to it. */
+    val endsAt: String? = null,
+)
+
+/**
+ * One trip pass per trip, so relaunching does not make you a second pin on the map. It grants nothing
+ * beyond that one trip and holds no position.
+ */
 interface TripPassStoring {
     fun pass(code: String): String?
     fun setPass(pass: String?, code: String)
-}
 
-/** A trip somebody left, kept so that leaving is not a dead end. */
-@Serializable
-data class LeftTrip(val code: String, val name: String)
+    /** Every pass on this phone, by the code of its trip. */
+    fun all(): Map<String, String>
+
+    /** The trips this phone is in, the one opened last first, so that neither closing Odyssey nor another trip loses the way back. */
+    fun opened(): List<KnownTrip>
+    fun rememberOpened(trips: List<KnownTrip>)
+
+    /** All of it: somebody signed out, and this phone may be somebody else's next. */
+    fun clear()
+}
 
 /**
  * Remembers the last trip this device left, so "you can rejoin later" is a button rather than a
  * hope that somebody still has the link.
  */
 interface LeftTripStoring {
-    fun left(): LeftTrip?
-    fun remember(trip: LeftTrip?)
-}
-
-/** A day plan someone wants to start a group trip from, kept while they sign in. */
-data class PendingTripPlan(val title: String, val stops: List<SharedPlanStop>)
-
-/** How often the app sends its own position, and how often it asks where everyone else is. */
-object TripTiming {
-    val ping: Duration = 5.seconds
-    val refresh: Duration = 5.seconds
-
-    /**
-     * Permission can be granted and still produce no position: a phone indoors, or an emulator
-     * with no location set. Without a deadline the switch would sit there claiming to share
-     * while nothing was being sent.
-     */
-    val firstFix: Duration = 20.seconds
+    fun left(): KnownTrip?
+    fun remember(trip: KnownTrip?)
 }
 
 /**

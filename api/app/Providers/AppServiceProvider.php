@@ -149,6 +149,7 @@ class AppServiceProvider extends ServiceProvider
                 $app->make(RoutePlanner::class),
                 new HeuristicLlm,
                 new EstimatedTravel,
+                $app->make(ResponseCache::class),
             );
         });
 
@@ -184,7 +185,11 @@ class AppServiceProvider extends ServiceProvider
         )->by($name.'|'.$request->ip());
 
         RateLimiter::for('global', $byIp('global'));
-        RateLimiter::for('search', $byIp('search'));
+        // Changing a day by hand asks no model, and somebody tapping "stay longer" must not use up
+        // their searches with it. Only on the one path: the flag says nothing anywhere else.
+        RateLimiter::for('search', fn (Request $request) => $byIp(
+            $request->is('v1/plans') && $request->boolean('keepOrder') ? 'plan_edit' : 'search',
+        )($request));
         RateLimiter::for('session', $byIp('session'));
 
         // Trip traffic is counted per member, with a wide per-IP ceiling behind it, because a
@@ -195,14 +200,16 @@ class AppServiceProvider extends ServiceProvider
         // ResolveTripMember has established who this is, the counting has already happened.
         // Verifying here costs a signature check and no query, and a pass that does not verify
         // falls back to the address, so hammering with forged passes is still bounded.
-        RateLimiter::for('trip', function (Request $request) {
-            return [
-                Limit::perMinute(max(1, (int) config('odyssey.rate_limits.trip_member')))
-                    ->by('trip-member|'.($this->tripMemberId($request) ?? 'ip:'.$request->ip())),
-                Limit::perMinute(max(1, (int) config('odyssey.rate_limits.trip_ip')))
-                    ->by('trip-ip|'.$request->ip()),
-            ];
-        });
+        $byMember = fn (string $name) => fn (Request $request) => [
+            Limit::perMinute(max(1, (int) config("odyssey.rate_limits.{$name}_member")))
+                ->by("$name-member|".($this->tripMemberId($request) ?? 'ip:'.$request->ip())),
+            Limit::perMinute(max(1, (int) config("odyssey.rate_limits.{$name}_ip")))
+                ->by("$name-ip|".$request->ip()),
+        ];
+
+        RateLimiter::for('trip', $byMember('trip'));
+        // On top of that one: each way to the group is a route somebody pays for.
+        RateLimiter::for('trip_route', $byMember('trip_route'));
     }
 
     /** The member a trip pass names, or null if there is no valid pass to read it from. */

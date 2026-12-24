@@ -1,10 +1,13 @@
 import { BUNDLED_LEGAL } from './legalBundle'
 
-// About / Legal text, held server-side so the web and iPhone apps cannot drift apart. It changes
-// about never, so it is fetched at most once per load, kept with its ETag, and revalidated in the
-// background — a 304 costs nothing and keeps the copyright year current on its own.
+// About / Legal text, held server-side so the website and the apps cannot drift apart. It is fetched at
+// most once per load, in the background, and kept for the next visit. The website ships with a copy of
+// its own, and it and its privacy text belong together: a copy that is older than that one, kept by an
+// earlier visit or by a cache on the way, tells people something that is no longer true. It is not used.
 
 export interface LegalContent {
+  /** The date the texts were last changed: which of two copies is the newer one. */
+  updated: string
   app: string
   tagline: string
   authors: string[]
@@ -21,30 +24,24 @@ export interface LegalContent {
 
 export const LEGAL_KEY = 'odyssey.legal'
 
-interface Cached {
-  etag: string | null
-  content: LegalContent
-}
-
-/** Storage can throw (private mode, blocked site data); the panel must work regardless. */
+/** Storage can throw (private mode, blocked site data); the pages must work regardless. */
 export interface LegalStore {
-  read: () => Cached | null
-  write: (entry: Cached) => void
+  read: () => LegalContent | null
+  write: (content: LegalContent) => void
 }
 
 export const localLegalStore: LegalStore = {
   read() {
     try {
-      const raw = localStorage.getItem(LEGAL_KEY)
-      const parsed = raw ? (JSON.parse(raw) as Partial<Cached>) : null
-      return isLegalContent(parsed?.content) ? { etag: typeof parsed!.etag === 'string' ? parsed!.etag : null, content: parsed!.content! } : null
+      const parsed = JSON.parse(localStorage.getItem(LEGAL_KEY) ?? 'null') as { content?: unknown } | null
+      return isLegalContent(parsed?.content) ? parsed.content : null
     } catch {
       return null
     }
   },
-  write(entry) {
+  write(content) {
     try {
-      localStorage.setItem(LEGAL_KEY, JSON.stringify(entry))
+      localStorage.setItem(LEGAL_KEY, JSON.stringify({ content }))
     } catch {
       // ignore
     }
@@ -58,6 +55,7 @@ export function isLegalContent(value: unknown): value is LegalContent {
   const c = value as LegalContent | null
   return (
     !!c &&
+    typeof c.updated === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(c.updated) &&
     typeof c.app === 'string' &&
     typeof c.tagline === 'string' &&
     typeof c.copyright === 'string' &&
@@ -93,8 +91,11 @@ export interface LegalLoaderOptions {
   store?: LegalStore
 }
 
+/** Not one from before the texts this website came with. Up to December 2026 they carried no date at all. */
+const isCurrent = (content: LegalContent): boolean => content.updated >= BUNDLED_LEGAL.updated
+
 /**
- * Renders instantly from the stored copy (or the bundle), then revalidates in the background.
+ * Renders instantly from the stored copy (or the bundle), then looks for a newer one in the background.
  * Public endpoint: no session token is ever attached.
  */
 export function createLegalLoader(options: LegalLoaderOptions) {
@@ -105,8 +106,8 @@ export function createLegalLoader(options: LegalLoaderOptions) {
 
   /** The copy to show immediately, without waiting for the network. */
   function cached(): LegalLoad {
-    const entry = store.read()
-    return entry ? { content: entry.content, source: 'cache' } : { content: BUNDLED_LEGAL, source: 'bundle' }
+    const kept = store.read()
+    return kept && isCurrent(kept) ? { content: kept, source: 'cache' } : { content: BUNDLED_LEGAL, source: 'bundle' }
   }
 
   /** At most one request per app load; later calls reuse it. */
@@ -116,23 +117,20 @@ export function createLegalLoader(options: LegalLoaderOptions) {
   }
 
   async function revalidate(): Promise<LegalLoad> {
-    const entry = store.read()
     const response = await fetchImpl(`${baseUrl}/v1/legal`, {
       method: 'GET',
-      headers: { Accept: 'application/json', ...(entry?.etag ? { 'If-None-Match': entry.etag } : {}) },
+      headers: { Accept: 'application/json' },
       credentials: 'omit',
+      // The browser asks whether its own copy is still the right one, and answers 304 for us.
+      cache: 'no-cache',
     })
-    // 304: what we hold is still current.
-    if (response.status === 304 && entry) return { content: entry.content, source: 'cache' }
     if (!response.ok) return cached()
 
     const payload: unknown = await response.json().catch(() => null)
-    if (!isLegalContent(payload)) return cached()
-    store.write({ etag: response.headers.get('ETag'), content: payload })
+    if (!isLegalContent(payload) || !isCurrent(payload)) return cached()
+    store.write(payload)
     return { content: payload, source: 'network' }
   }
 
   return { cached, refresh }
 }
-
-export type LegalLoader = ReturnType<typeof createLegalLoader>

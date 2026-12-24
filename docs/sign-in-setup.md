@@ -10,8 +10,12 @@ verifier that accepts `mock:<subject>:<email>:<name>`, so the whole flow works l
 is refused in production, because a verifier that believes whatever it is told is an open door
 to every account.
 
-Signing in is only needed to **host a group trip** or **save a plan**. Searching, planning and
-exporting a PDF work signed out and store nothing.
+Signing in is only needed to **start a group trip**. Searching, planning, exporting a PDF and sending
+a day as a link work signed out, and so does joining a trip.
+
+**Who offers what:** the website (on every device) and the iPhone app offer Apple and Google, the
+Android app only Google. Apple and Google make two separate accounts, so somebody who signed up with
+Apple finds their trips on the website, not in the Android app.
 
 ## What you need to create
 
@@ -21,6 +25,7 @@ exporting a PDF work signed out and store nothing.
 | Apple | Services ID (for the web app) | `APPLE_CLIENT_IDS` (comma-separated) |
 | Google | OAuth client — iOS | `GOOGLE_OAUTH_CLIENT_IDS` |
 | Google | OAuth client — Web | `GOOGLE_OAUTH_CLIENT_IDS` (comma-separated) |
+| Google | OAuth client — Android | nowhere: Google only wants to know the app (`docs/play-store.md` § 4) |
 
 These are **audiences**, not secrets: they say which apps' tokens we accept. A genuine Apple
 token minted for somebody else's app is still not ours to trust, which is what checking them
@@ -53,9 +58,10 @@ be listed or one of the two platforms will be rejected.
 
 The iPhone uses the system's Sign in with Apple button (`ios/Odyssey/Services/AppleSignIn.swift`).
 The web uses Apple's own popup through `appleid.auth.js` (`web/app/components/AppleSignInButton.vue`),
-with the Services ID from step 3 as `NUXT_PUBLIC_APPLE_SERVICES_ID` (set in `fly/web.toml`). It
-exists since 23 December 2026, with the domains and return URLs above. With no Services ID the web
-hides its Apple button outside development, where it reaches the mock verifier instead. If Apple
+with the Services ID from step 3 as `NUXT_PUBLIC_APPLE_SERVICES_ID` (set in `fly/web.toml`; for
+Docker in the root `.env`). It exists since 23 December 2026, with the domains and return URLs above.
+The button is always there. With no Services ID it says that signing in with Apple is not set up,
+except in development, where it reaches the mock verifier instead. If Apple
 asks you to verify a domain with a file, put it in `web/public/.well-known/` so it is served from
 the site's root.
 
@@ -66,6 +72,9 @@ Sign in with Apple to get a first authorisation back while testing.
 
 **Apple may hide the email.** People can choose a private relay address, or withhold it. That is
 fine: accounts are keyed on Apple's id for the person, not on email.
+
+The Android app has no Sign in with Apple (removed in December 2026), so no Services ID, domain or
+return address is needed for it.
 
 ## 2. Google
 
@@ -125,7 +134,9 @@ Apple or Google and the rest do not.
 
 ## Deleting an account
 
-`DELETE /v1/me` erases the account, every trip it hosts, everyone's position inside those trips,
-its own name and position in the trips of others, and its saved plans. It is exposed in both apps
-and it is not reversible. Odyssey does not "deactivate" accounts — there is nothing left afterwards
-to reactivate.
+`DELETE /v1/me` erases the account, every trip it hosts with everyone's position inside, and the
+person's name and last position in the trips they joined: those joined while signed in, and those the
+client holds a pass for and sends along, which were joined before signing in. All of it happens in one step,
+or none of it. The website and both apps have it in the
+Menu, under Your account → Delete my account, and it is not reversible. Odyssey does not
+"deactivate" accounts — there is nothing left afterwards to reactivate.

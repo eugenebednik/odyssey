@@ -38,7 +38,7 @@ class SharedPlanService
         return SharedPlan::create([
             'id' => $id,
             'title' => $title,
-            'payload' => self::clean($plan),
+            'payload' => self::clean(self::datedByFirstStop($plan)),
             'expires_at' => CarbonImmutable::now()->addDays(self::LIFETIME_DAYS),
         ]);
     }
@@ -84,6 +84,25 @@ class SharedPlanService
     public function prune(): int
     {
         return SharedPlan::where('expires_at', '<=', CarbonImmutable::now())->delete();
+    }
+
+    /**
+     * A day that sets off at 23:55 has its first stop on the next morning, and only `startTime` tells.
+     * A link does not keep that one: with the time of the first stop it says how far from there the
+     * sharer started. So the date becomes that of the first stop, and the times climb from it.
+     *
+     * @param  array<string, mixed>  $plan
+     * @return array<string, mixed>
+     */
+    private static function datedByFirstStop(array $plan): array
+    {
+        $first = $plan['stops'][0]['arrive'] ?? $plan['stops'][0]['depart'] ?? null;
+
+        if (isset($plan['date'], $plan['startTime'], $first) && $first < $plan['startTime']) {
+            $plan['date'] = CarbonImmutable::parse($plan['date'])->addDay()->format('Y-m-d');
+        }
+
+        return $plan;
     }
 
     /**

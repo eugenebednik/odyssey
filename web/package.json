@@ -13,7 +13,8 @@
     "postinstall": "nuxt prepare",
     "typecheck": "nuxt typecheck && vue-tsc --noEmit -p tests/tsconfig.json",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:built": "node --test tests/built.mjs"
   },
   "dependencies": {
     "@googlemaps/js-api-loader": "^2.1.1",

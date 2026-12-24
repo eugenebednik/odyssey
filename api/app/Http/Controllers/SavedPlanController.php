@@ -2,7 +2,7 @@
 
 namespace App\Http\Controllers;
 
-use App\Http\Requests\SavePlanRequest;
+use App\Exceptions\ApiException;
 use App\Models\User;
 use App\Services\SavedPlanService;
 use Illuminate\Http\JsonResponse;
@@ -12,15 +12,10 @@ class SavedPlanController extends Controller
 {
     public function __construct(private readonly SavedPlanService $plans) {}
 
-    public function store(SavePlanRequest $request): JsonResponse
+    /** A day is kept on the phone or in the browser now, or sent as a link. */
+    public function store(): never
     {
-        $plan = $this->plans->save(
-            $this->account($request),
-            (string) $request->input('title'),
-            (array) $request->input('plan'),
-        );
-
-        return response()->json(['plan' => $this->plans->present($plan)], 201);
+        throw new ApiException(410, 'saving_ended', 'Days are no longer kept in your account. Send yours as a link instead.');
     }
 
     public function index(Request $request): JsonResponse

@@ -29,7 +29,7 @@ describe('error envelope', function () {
 
     it('rejects oversized bodies before doing any work', function () {
         $this->call('POST', '/v1/session', [], [], [], ['CONTENT_TYPE' => 'application/json'],
-            json_encode(['client' => 'web', 'padding' => str_repeat('x', 17_000)]))
+            json_encode(['client' => 'web', 'padding' => str_repeat('x', 33_000)]))
             ->assertStatus(413)
             ->assertJsonPath('error.code', 'payload_too_large');
     });
@@ -85,6 +85,16 @@ describe('CORS', function () {
             ->and($response->headers->get('Access-Control-Allow-Origin'))->toBe('http://localhost:3000')
             ->and(strtolower($response->headers->get('Access-Control-Allow-Headers')))->toContain('authorization')
             ->and($response->headers->get('Access-Control-Allow-Credentials'))->toBeNull();
+    });
+
+    it('lets the website use every method the contract has', function () use ($preflight) {
+        $allowed = $preflight('http://localhost:3000')->headers->get('Access-Control-Allow-Methods');
+
+        foreach (Route::getRoutes()->getRoutes() as $route) {
+            foreach (array_diff($route->methods(), ['HEAD']) as $method) {
+                expect($allowed)->toContain($method);
+            }
+        }
     });
 
     it('does not allow other origins', function () use ($preflight) {
@@ -177,6 +187,8 @@ it('exposes no routes beyond the contract', function () {
         'GET|HEAD v1/plans/shared/{id}',
         'GET|HEAD v1/trips',
         'GET|HEAD v1/trips/{code}',
+        'GET|HEAD v1/trips/{code}/open',
+        'PATCH v1/trips/{code}',
         'POST v1/auth/sign-in',
         'POST v1/context',
         'POST v1/locations/reverse',

@@ -3,7 +3,7 @@ package com.eugenebednik.odyssey.core
 import kotlinx.serialization.Serializable
 
 // Accounts and group trips. Everything here is optional to the app: planning works signed out
-// and stores nothing. Signing in unlocks hosting a trip and keeping a plan, and nothing else.
+// and stores nothing on the server. Signing in is needed to start a trip, and for nothing else.
 
 @Serializable
 data class Account(
@@ -34,34 +34,33 @@ data class TripMember(
     val sharing: Boolean,
     val position: TripPosition? = null,
 ) {
-    /** What to show beside the name: the same three states the web panel shows. */
-    val status: String
-        get() = when {
-            position != null -> "On the map"
-            sharing -> "Gone quiet"
-            else -> "Not sharing"
-        }
+    /** "Ana, started the trip", "Ana (you)" */
+    val title: String get() = displayName + (if (isHost) ", started the trip" else "") + (if (isYou) " (you)" else "")
+
+    /** What to show beside the name. */
+    val status: String get() = if (position != null) "On the map" else "Not on the map"
 }
 
 /**
  * One stop in a plan a trip is sharing.
  *
- * Deliberately thinner than [PlanStop]: what a group needs from a shared plan is the order and
- * the names, and the rest (legs, waits, warnings) is computed against a position nobody else is
- * standing at.
+ * Deliberately thinner than [PlanStop]: what a group needs from a shared plan is the order, the
+ * names and the times, and the rest (legs, waits, warnings) is computed against a position nobody
+ * else is standing at.
  */
 @Serializable
-data class SharedPlanStop(
+data class TripStop(
     val name: String,
+    val kind: String? = null,
     val lat: Double,
     val lng: Double,
     /**
      * "HH:MM", and absent on plans shared before the timetable was kept. What lets a member
      * arriving late be sent to the stop the group is at *now* rather than to the start.
      */
-    val arrive: String? = null,
-    val depart: String? = null,
-) {
+    override val arrive: String? = null,
+    override val depart: String? = null,
+) : TimedStop {
     val coordinate: Coordinate get() = Coordinate(lat, lng)
 }
 
@@ -93,19 +92,43 @@ data class MemberRoute(
     }
 }
 
+/** What a trip or a link keeps of a day: never where it starts, and no route, which would show it. */
 @Serializable
-data class SharedPlanPayload(val stops: List<SharedPlanStop>)
+data class TripPlan(
+    /** Missing in a plan sent by an app from before there was one. Then it is today's. */
+    override val date: String? = null,
+    val mode: TravelMode? = null,
+    /** The zone the times are in, from `POST /v1/context`. It decides which stop is next. */
+    val timeZone: String? = null,
+    /**
+     * When the day sets off. It says no place, and only it tells that the first stop of a day which
+     * sets off at 23:55 is on the next morning. A link does not keep it.
+     */
+    override val startTime: String? = null,
+    override val stops: List<TripStop>,
+) : TimedDay
 
 /** The one day plan a trip is sharing, and who put it there. */
 @Serializable
-data class SharedPlan(val title: String, val setBy: String, val setAt: String, val plan: SharedPlanPayload)
+data class SharedPlan(val title: String, val setBy: String, val setAt: String, val plan: TripPlan)
 
 @Serializable
 data class Trip(
     val code: String,
     val name: String,
     val shareUrl: String,
+    /** When it is deleted, and every pass to it with it. */
     val expiresAt: String,
+    /** "2026-12-28". A date at the place, so it reads the same in every country. Null = none was set. */
+    val lastDay: String? = null,
+    /** The zone that date is in. */
+    val timeZone: String? = null,
+    /** The moment it is over, for everybody at once. The server works it out; to be measured against [now]. */
+    val endsAt: String? = null,
+    /** That moment had passed when the server answered. */
+    val over: Boolean = false,
+    /** The server's time as it answered: a phone's own clock may be wrong. */
+    val now: String? = null,
     val youAreHost: Boolean,
     /** Absent on older responses, so decoding must not depend on it. */
     val sharedPlan: SharedPlan? = null,
@@ -123,8 +146,12 @@ data class Trip(
 @Serializable
 data class TripResponse(val trip: Trip, val tripToken: String)
 
+/**
+ * Every other answer that carries the trip. [tripToken] is a new pass, to be kept in place of the old one:
+ * the day the trip is deleted has moved, and a pass ends with it. Null = the old one is still right.
+ */
 @Serializable
-data class SavedPlanSummary(val id: String, val title: String, val savedAt: String)
+data class TripAnswer(val trip: Trip, val tripToken: String? = null)
 
 /** What the sign-in endpoint hands back: a session token that carries the account. */
 @Serializable

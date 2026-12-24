@@ -1,63 +1,53 @@
-import type { VenueView } from '~/lib/planner'
+import type { MapScene } from '~/lib/mapScene'
+import { freeRect, type Padding, type Point, type Size } from '~/lib/mapCamera'
+import { NAME_MAX_PX, NAMES_FROM_PX, placePins, type PlacedPin } from '~/lib/pinLabels'
 
-/**
- * Pin DOM for Google's AdvancedMarkerElement, which takes a real element rather than a Vue
- * component. Same classes as the placeholder map's pins. Text goes in via textContent only —
- * venue names come from the network.
- */
-export function buildPinElement(view: VenueView, mobile: boolean): HTMLElement {
-  const pin = document.createElement('div')
-  pin.className = 'ody-pin is-marker'
-  pin.setAttribute('role', 'button')
+const FONT = '500 12.5px Inter, system-ui, sans-serif'
+const widths = new Map<string, number>()
+let ruler: CanvasRenderingContext2D | null | undefined
 
-  const head = document.createElement('div')
-  if (mobile) {
-    head.className = 'ody-pin-badge'
-    head.textContent = view.n2
-  } else {
-    head.className = 'ody-pin-label'
-    const n = document.createElement('span')
-    n.className = 'ody-pin-n'
-    n.textContent = view.n2
-    const name = document.createElement('span')
-    name.textContent = view.venue.name
-    const dot = document.createElement('span')
-    dot.className = 'ody-pin-dot'
-    head.append(n, name, dot)
-  }
-
-  // Desktop only: hover / focus explains what the place is known for, without crowding the pin.
-  if (!mobile && view.venue.knownFor) {
-    const tip = document.createElement('span')
-    tip.className = 'ody-glass ody-pin-tip'
-    tip.textContent = `${view.venue.name} · ${view.venue.knownFor}`
-    pin.append(tip)
-    pin.tabIndex = 0
-  }
-
-  const stem = document.createElement('div')
-  stem.className = 'ody-pin-stem'
-  pin.append(head, stem)
-  updatePinElement(pin, view)
-  return pin
+/** How wide a name is on its pin (`.ody-pin-name`), in px. */
+export function nameWidth(name: string): number {
+  const known = widths.get(name)
+  if (known !== undefined) return known
+  ruler ??= document.createElement('canvas').getContext('2d')
+  if (ruler) ruler.font = FONT
+  // Without a canvas: about what a letter takes.
+  const width = Math.min(NAME_MAX_PX, Math.ceil(ruler ? ruler.measureText(name).width : name.length * 6.6))
+  // Measured with the letters of another font while ours is on its way: good for now, not to be kept.
+  if (document.fonts?.check(FONT, name) ?? true) widths.set(name, width)
+  return width
 }
 
-export function updatePinElement(pin: HTMLElement, view: VenueView): void {
-  pin.classList.toggle('is-selected', view.selected)
-  pin.classList.toggle('is-closed', view.status.isClosed && !view.selected && view.planOrder === null)
-  // Ticked for the day: a small accent tick. In a plan: the badge becomes the visiting order and
-  // everything outside the plan dims.
-  pin.classList.toggle('is-picked', view.picked)
-  pin.classList.toggle('is-planned', view.planOrder !== null)
-  pin.classList.toggle('is-dimmed', view.dimmed)
-  const n = pin.querySelector<HTMLElement>('.ody-pin-n') ?? pin.querySelector<HTMLElement>('.ody-pin-badge')
-  if (n) n.textContent = view.planOrder !== null ? String(view.planOrder).padStart(2, '0') : view.n2
-  pin.setAttribute('aria-label', `${view.planOrder !== null ? `Stop ${view.planOrder}: ` : ''}${view.venue.name} — ${view.status.statusText}`)
-  pin.setAttribute('aria-pressed', String(view.selected))
-  const dot = pin.querySelector<HTMLElement>('.ody-pin-dot')
-  if (dot) {
-    const color = view.selected ? '#161826' : view.status.dot
-    dot.style.background = color
-    dot.style.boxShadow = `0 0 6px ${color}`
+/**
+ * Which pins of a scene show a name and which are dots, for a map that knows where a place is on
+ * screen. The live map and the placeholder both ask here, so they draw the same.
+ */
+export function layoutPins(scene: MapScene, toPixel: (index: number) => Point | null, mark: Point | null, size: Size, free: Padding): Record<string, PlacedPin> {
+  return placePins(
+    scene.pins.flatMap((pin, index) => {
+      const at = toPixel(index)
+      return at ? [{ id: pin.id, at, rank: pin.rank, nameWidth: nameWidth(pin.name) }] : []
+    }),
+    freeRect(size, free),
+    { names: size.width >= NAMES_FROM_PX, you: mark },
+  )
+}
+
+/** Until the map can say where anything is. */
+export const UNPLACED: PlacedPin = { dot: false, nameShift: null }
+
+/**
+ * What the camera keeps clear around the points it fits: the panels, the pins themselves, which stand
+ * 42 px above their place, and "You" under its dot.
+ */
+export function fitPadding(free: Padding, size: Size): Padding {
+  const width = size.width - free.left - free.right
+  const height = size.height - free.top - free.bottom
+  const side = Math.min(70, Math.max(28, width * 0.08))
+  return {
+    top: free.top + Math.min(72, 42 + height * 0.05), bottom: free.bottom + Math.min(48, Math.max(36, height * 0.08)),
+    // Beside a column there are the zoom buttons, at the lower right.
+    left: free.left + side, right: free.right + (free.left > 0 ? Math.max(84, side) : side),
   }
 }

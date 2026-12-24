@@ -1,21 +1,20 @@
 # Odyssey
 
-A travel companion. It finds where you are, asks what you feel like doing — *"I want to bike
-today"*, *"museums"*, *"I'm here and hungry"* — and shows what is actually open around you, at
-the time you choose, on a live Google Map.
+A travel companion that plans a day out in three steps, on a live Google Map.
 
-- **Location** comes from the device; if unavailable (or wrong — VPNs!) you set it by hand. It
-  can be changed at any time from the pill at the top of the map.
-- **Time** defaults to the device clock and is just as changeable: plan for tonight or tomorrow.
-- **Radius** is the radar on the map: resize it (drag on desktop, slider everywhere), from a few
-  hundred metres up to 100 mi / 160 km.
-- **Units** (metric / imperial), **temperature** (°C / °F), **clock** (12-hour / 24-hour) and
-  **travel mode** (walking / driving times via Google Routes) are each their own setting, one tap
-  away on the main screen.
-- **Plan my day**: tick two to eight results and get the best round trip through them — out,
-  around and back without doubling back, scheduled around opening hours, drawn on the map and
-  exportable as a styled PDF that prints each stop's address and a Google Maps link. The LLM
-  judges how long each stop deserves and writes the notes; an exact optimiser working from real
+1. **Say it.** Tell it in your own words what you feel like doing: *"I want to bike today"*,
+   *"museums"*, *"I'm here and hungry"*. Where you are comes from the device, or you type a place.
+2. **Pick places.** It shows what is actually open around you at the time you choose, and you add the
+   ones you like. When, how far (up to an hour on foot or by car) and where from are each one tap
+   away.
+3. **Your day.** One loop out from where you start and back, in an order that keeps the way short and
+   gets you to each place while it is open. Make a stay longer, move a stop or take one out by hand.
+   Open directions to the next stop, save the day as a PDF, or send it as a link.
+
+- **Group trips**: start one with a day, send the link, and whoever joins can put themselves on the
+  map for the others. Starting one is the only thing that needs an account (Apple or Google; in the
+  Android app Google). Joining needs a name.
+- The LLM judges how long each stop deserves and writes the notes; an exact optimiser working from real
   Google travel times has the last word on the order.
 - Each venue carries its **address**, what it is **known for**, and up to three specific things
   **worth trying** — dishes, drinks, exhibits. Those suggestions are verified server-side against
@@ -24,28 +23,35 @@ the time you choose, on a live Google Map.
 - An **LLM** (Claude Sonnet by default; GPT-5.5 or Gemini optional) interprets the request and
   writes the copy; **Google Places** supplies the facts — coordinates, opening hours, ratings —
   so the venues are real.
-- **No user data is stored.** No accounts, no database, no cookies. Sessions are anonymous,
-  stateless tokens; the cache holds hashed, expiring query results only.
+- **Planning stores nothing on our side.** Sessions are anonymous, stateless tokens; the cache holds
+  hashed, expiring query results only. The day you made stays in your own browser, or on your own
+  phone, until the day after it. The database holds accounts, group trips until 30 days after their last
+  day, each member's *latest* position (never a history) until shortly after the others stop seeing it, and
+  days sent as a link for 30 days. No cookies of ours.
 
 ```
-┌────────────┐   ┌────────────┐        ┌──────────────────────────────┐
-│ web (Nuxt) │   │ iOS (Swift)│        │ Claude / OpenAI / Gemini     │
-└─────┬──────┘   └─────┬──────┘   ┌───▶│ Google Places · Geocoding    │
-      └───────┬────────┘          │    │ Google Routes · Weather      │
-              ▼                   │    └──────────────────────────────┘
-      ┌───────────────────────────┴───────┐    ┌───────┐
-      │ Laravel Octane (FrankenPHP) :8080 │───▶│ Redis │  15-min response cache
-      └───────────────────────────────────┘    └───────┘  + rate limiting
+┌────────────┐ ┌────────────┐ ┌────────────┐  ┌──────────────────────────────┐
+│ web (Nuxt) │ │ iOS (Swift)│ │  Android   │  │ Claude / OpenAI / Gemini     │
+└─────┬──────┘ └─────┬──────┘ └─────┬──────┘  │ Google Places · Geocoding    │
+      └──────────────┼──────────────┘    ┌───▶│ Google Routes · Weather      │
+                     ▼                   │    └──────────────────────────────┘
+      ┌──────────────────────────────────┴┐    ┌──────────┐
+      │ Laravel Octane (FrankenPHP) :8080 │─┬─▶│ Redis    │  15-min response cache + rate limiting
+      └───────────────────────────────────┘ │  └──────────┘
+                                            │  ┌──────────┐
+                                            └─▶│ Postgres │  accounts, group trips, days sent as a link
+                                               └──────────┘
 ```
 
 | Path | What |
 |---|---|
-| `api/` | Laravel 13 API (PHP 8.6, Octane on FrankenPHP, Pest). Stateless; providers behind interfaces with mocks. |
+| `api/` | Laravel 13 API (PHP 8.6, Octane on FrankenPHP, Pest). Providers behind interfaces with mocks. |
 | `web/` | Nuxt 4 single-page app (Vue 3, TypeScript, Vitest). Desktop + mobile web. |
 | `ios/` | SwiftUI iPhone app + `OdysseyKit` Swift package (logic and tests). |
-| `docs/api-contract.md` | The API contract all three implement. **Change it first.** |
-| `design/` | Design handoff (Nocturne, approved options 2a/2b). |
-| `.github/workflows/` | CI on PRs; tag → release → images → deploy on merge to `main`. |
+| `android/` | Kotlin + Compose Android app; its `:core` is OdysseyKit's twin. |
+| `docs/api-contract.md` | The API contract all of them implement. **Change it first.** |
+| `design/` | Design handoff (Nocturne), and the three-step redesign in `2026-12-three-steps/`. |
+| `.github/workflows/` | CI on PRs; tag → release → images → deploy on merge to `main`; an hourly request that wakes the API to clean up. |
 
 ## Run it
 
@@ -67,7 +73,7 @@ venues per intent around wherever you are.
 Copy `.env.example` to `.env` in the repo root, fill in keys, and `docker compose up -d`.
 Each service switches from mock to live as soon as its key is present. **Click-by-click
 instructions, including the optional service account: [`docs/google-setup.md`](docs/google-setup.md).**
-- [`docs/sign-in-setup.md`](docs/sign-in-setup.md) — Sign in with Apple and Google (only needed for group trips and saved plans)
+- [`docs/sign-in-setup.md`](docs/sign-in-setup.md) — Sign in with Apple and Google (only needed to start group trips)
 
 1. **Google Cloud project** — create one at console.cloud.google.com and attach billing.
 2. **Enable APIs** (APIs & Services → Library): *Places API (New)*, *Geocoding API*,
@@ -101,7 +107,9 @@ Everything is an environment variable; the full annotated list is in `api/.env.e
 | `ODYSSEY_CACHE_TTL_SEARCH` | `900` | seconds identical searches are served from Redis |
 | `ODYSSEY_CACHE_COORD_PRECISION` / `ODYSSEY_CACHE_TIME_BUCKET` | `3` / `15` | what counts as "identical": ≈110 m, 15-min slot |
 | `ODYSSEY_CACHE_ENABLED` | `true` | master switch |
-| `ODYSSEY_RATE_LIMIT_GLOBAL` / `_SEARCH` / `_SESSION` | `120` / `12` / `10` | per IP per minute |
+| `ODYSSEY_RATE_LIMIT_GLOBAL` / `_SEARCH` / `_PLAN_EDIT` / `_SESSION` | `120` / `12` / `40` / `30` | per IP per minute |
+| `ODYSSEY_RATE_LIMIT_TRIP_MEMBER` / `_TRIP_IP` | `60` / `900` | group trips, per member and per IP per minute |
+| `ODYSSEY_RATE_LIMIT_TRIP_ROUTE_MEMBER` / `_TRIP_ROUTE_IP` | `30` / `120` | the way to the group, which Google charges for |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:3000` | browser origins allowed to call the API |
 | `TRUSTED_PROXIES` | *(none)* | proxy CIDRs whose `X-Forwarded-For` is trusted |
 | `OCTANE_WORKERS` | `8` | requests the API can have in flight; each worker holds the booted application |
@@ -164,9 +172,9 @@ Without Docker: `cd api && composer install && cp .env.example .env && php artis
 ## Security model
 
 - HTTPS terminates in front of the API; HSTS is sent on secure requests.
-- Every `/v1` endpoint except `POST /v1/session` needs a short-lived signed token (HS256 JWT,
+- Every `/v1` endpoint except `POST /v1/session` and `GET /v1/legal` needs a short-lived signed token (HS256 JWT,
   1 h). Tokens are anonymous and never stored.
-- Strict input validation, 16 KB body limit, JSON only, per-IP rate limits, CORS allow-list,
+- Strict input validation, 32 KB body limit, JSON only, per-IP rate limits, CORS allow-list,
   hardened response headers, no stack traces or upstream details in errors.
 - Coordinates only travel in POST bodies, never in URLs, and are not logged.
 - LLM output is treated as untrusted: it can only pick from venues Google returned, text is

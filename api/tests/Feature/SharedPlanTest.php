@@ -58,6 +58,25 @@ it('keeps only the listed fields, so a starting point posted with the plan is dr
         ->and(json_encode($stored))->not->toContain('38.7223');
 });
 
+// The clients read the times of a link as climbing from 00:00 of its date.
+it('dates a day that sets off shortly before midnight by its first stop, and does not keep when it sets off', function (?string $startTime, array $first, string $date) {
+    $body = sharedPlanBody(['date' => '2026-12-31', 'startTime' => $startTime, 'stops' => [
+        $first + ['name' => 'First bar', 'lat' => 40.72, 'lng' => -74.0],
+        ['name' => 'Last bar', 'lat' => 40.73, 'lng' => -74.0, 'arrive' => '01:15', 'depart' => '02:15'],
+    ]]);
+
+    $id = test()->postJson('/v1/plans/shared', $body, bearer())->assertCreated()->json('sharedPlan.id');
+
+    $plan = test()->getJson('/v1/plans/shared/'.$id, bearer())->assertOk()->json('sharedPlan.plan');
+    expect($plan['date'])->toBe($date)->and($plan)->not->toHaveKey('startTime');
+})->with([
+    'sets off at 23:55, there at 00:05' => ['23:55', ['arrive' => '00:05', 'depart' => '01:05'], '2027-01-01'],
+    'only the end of the first stop is known' => ['23:55', ['depart' => '01:05'], '2027-01-01'],
+    'there before midnight' => ['23:30', ['arrive' => '23:45', 'depart' => '01:05'], '2026-12-31'],
+    'no times at the first stop' => ['23:55', [], '2026-12-31'],
+    'an app that does not say when it sets off' => [null, ['arrive' => '00:05', 'depart' => '01:05'], '2026-12-31'],
+]);
+
 it('turns down a plan with no stops or with nonsense in it', function (array $plan) {
     test()->postJson('/v1/plans/shared', ['title' => 'x', 'plan' => $plan], bearer())->assertStatus(422);
 })->with([
@@ -65,6 +84,7 @@ it('turns down a plan with no stops or with nonsense in it', function (array $pl
     'no coordinates' => [['stops' => [['name' => 'Somewhere']]]],
     'a latitude off the planet' => [['stops' => [['name' => 'x', 'lat' => 91, 'lng' => 0]]]],
     'a time that is not a time' => [['stops' => [['name' => 'x', 'lat' => 1, 'lng' => 1, 'arrive' => 'noon']]]],
+    'a start that is not a time' => [['startTime' => 'late', 'stops' => [['name' => 'x', 'lat' => 1, 'lng' => 1]]]],
     'an unknown mode' => [['mode' => 'teleport', 'stops' => [['name' => 'x', 'lat' => 1, 'lng' => 1]]]],
     'too many stops' => [['stops' => array_fill(0, 26, ['name' => 'x', 'lat' => 1, 'lng' => 1])]],
 ]);

@@ -21,6 +21,8 @@ class GoogleGeocoder implements GeocodingProvider
 
     private const CITY = ['locality', 'postal_town', 'administrative_area_level_2', 'administrative_area_level_1'];
 
+    private const REGION = ['administrative_area_level_1', 'country'];
+
     public function __construct(
         private readonly Http $http,
         private readonly string $apiKey,
@@ -30,21 +32,54 @@ class GoogleGeocoder implements GeocodingProvider
 
     public function search(string $query): array
     {
-        $results = $this->call(['address' => $query]);
-
-        return array_slice(array_values(array_filter(array_map(function (array $result): ?array {
+        $found = [];
+        foreach ($this->call(['address' => $query]) as $result) {
             $lat = $result['geometry']['location']['lat'] ?? null;
             $lng = $result['geometry']['location']['lng'] ?? null;
             if (! is_numeric($lat) || ! is_numeric($lng)) {
-                return null;
+                continue;
             }
 
-            return [
-                'label' => $this->label($result['address_components'] ?? []) ?? ($result['formatted_address'] ?? 'Unknown place'),
-                'lat' => (float) $lat,
-                'lng' => (float) $lng,
+            $components = $result['address_components'] ?? [];
+            $label = $this->label($components) ?? ($result['formatted_address'] ?? 'Unknown place');
+
+            $found[] = [
+                'place' => ['label' => $label, 'detail' => $this->detail($components, $label, self::REGION), 'lat' => (float) $lat, 'lng' => (float) $lng],
+                // What tells it apart when the region does not: the county, and then the whole address.
+                'closer' => [$this->detail($components, $label, ['administrative_area_level_2', ...self::REGION]), $result['formatted_address'] ?? null],
             ];
-        }, $results))), 0, 5);
+        }
+
+        return array_slice(self::toldApart($found), 0, 5);
+    }
+
+    /**
+     * No two results may read the same, or the choice between them is no choice.
+     *
+     * @param  list<array{place: array{label: string, detail: ?string, lat: float, lng: float}, closer: list<?string>}>  $found
+     * @return list<array{label: string, detail: ?string, lat: float, lng: float}>
+     */
+    private static function toldApart(array $found): array
+    {
+        $places = array_column($found, 'place');
+        $read = fn (array $place) => $place['label']."\n".$place['detail'];
+
+        foreach ([0, 1] as $step) {
+            $times = array_count_values(array_map($read, $places));
+            foreach ($places as $i => $place) {
+                if ($times[$read($place)] > 1) {
+                    $places[$i]['detail'] = $found[$i]['closer'][$step] ?? $place['detail'];
+                }
+            }
+        }
+
+        // Still the same words after all that: the same place twice.
+        $kept = [];
+        foreach ($places as $place) {
+            $kept[$read($place)] ??= $place;
+        }
+
+        return array_values($kept);
     }
 
     public function reverse(Coordinates $coordinates): ?string
@@ -85,23 +120,44 @@ class GoogleGeocoder implements GeocodingProvider
         return (array) $response->json('results', []);
     }
 
+    /**
+     * The first name of any of these types.
+     *
+     * @param  list<array<string, mixed>>  $components
+     * @param  list<string>  $wanted
+     */
+    private static function find(array $components, array $wanted): ?string
+    {
+        foreach ($wanted as $type) {
+            foreach ($components as $component) {
+                if (in_array($type, $component['types'] ?? [], true) && is_string($component['long_name'] ?? null)) {
+                    return $component['long_name'];
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Where that is, without repeating the label: "Illinois, United States".
+     *
+     * @param  list<array<string, mixed>>  $components
+     * @param  list<string>  $types  smallest first
+     */
+    private function detail(array $components, string $label, array $types): ?string
+    {
+        $names = array_map(fn (string $type) => self::find($components, [$type]), $types);
+        $names = array_diff(array_unique(array_filter($names)), explode(' · ', $label));
+
+        return $names === [] ? null : implode(', ', $names);
+    }
+
     /** @param list<array<string, mixed>> $components */
     private function label(array $components): ?string
     {
-        $find = function (array $wanted) use ($components): ?string {
-            foreach ($wanted as $type) {
-                foreach ($components as $component) {
-                    if (in_array($type, $component['types'] ?? [], true) && is_string($component['long_name'] ?? null)) {
-                        return $component['long_name'];
-                    }
-                }
-            }
-
-            return null;
-        };
-
-        $area = $find(self::NEIGHBOURHOOD);
-        $city = $find(self::CITY);
+        $area = self::find($components, self::NEIGHBOURHOOD);
+        $city = self::find($components, self::CITY);
 
         return match (true) {
             $area !== null && $city !== null && $area !== $city => "$area · $city",

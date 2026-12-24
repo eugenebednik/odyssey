@@ -1,0 +1,6 @@
+{
+ "error": {
+  "code": "shared_plan_not_found",
+  "message": "That plan link has expired or is not valid."
+ }
+}

@@ -19,6 +19,7 @@ class VenueSearchController extends Controller
             radius: $request->radius(),
             query: Str::squish((string) $request->input('query')),
             limit: (int) $request->input('limit', config('odyssey.search.default_limit')),
+            timeFormat: (string) $request->input('timeFormat', '24h'),
         ));
     }
 }

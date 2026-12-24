@@ -83,9 +83,9 @@ class HeuristicLlm implements DayPlanner, LlmProvider
         return new Curation($summary, array_values($picks));
     }
 
-    /** No opinions of its own: default visit lengths, the given order, no notes. The optimiser does the rest. */
+    /** No opinions of its own: default visit lengths and meals, the given order, no notes. The optimiser does the rest. */
     public function adviseDay(array $stops, array $minutes, LocalDateTime $at, string $mode, ?string $locationLabel): DayAdvice
     {
-        return DayAdvice::fromUntrusted([], array_column($stops, 'defaultDwell', 'id'));
+        return DayAdvice::fromUntrusted([], array_column($stops, 'defaultDwell', 'id'), array_column($stops, 'defaultMeal', 'id'));
     }
 }

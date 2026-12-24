@@ -24,7 +24,7 @@ return Application::configure(basePath: dirname(__DIR__))
             LimitPayloadSize::class,
         ], append: [
             SecurityHeaders::class,
-            // Terminable: deletes expired trips after the response, at most once an hour.
+            // Terminable: clears up trips that are over after the response, at most once a minute.
             PruneExpiredTrips::class,
         ]);
     })

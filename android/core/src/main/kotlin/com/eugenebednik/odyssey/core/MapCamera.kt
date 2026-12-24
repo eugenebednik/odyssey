@@ -12,7 +12,7 @@ import kotlin.math.min
 
 // Camera behaviour shared by both map implementations (Google Maps and the keyless placeholder).
 // The map is always freely pannable / zoomable; the camera is only moved programmatically at
-// well-defined moments, expressed here as commands so the rules are unit-tested.
+// well-defined moments, kept here so the rules are unit-tested.
 
 private const val METERS_PER_DEGREE_LATITUDE = 111_320.0
 
@@ -26,7 +26,7 @@ data class MapSize(val width: Double, val height: Double)
 /** A point on screen, in density-independent points. */
 data class MapPoint(val x: Double, val y: Double)
 
-/** A latitude / longitude box. Does not handle the antimeridian: search radii top out at 160 km. */
+/** A latitude / longitude box. Does not handle the antimeridian: a day lies within an hour's drive. */
 class GeoBounds(south: Double, west: Double, north: Double, east: Double) {
     val south: Double = min(south, north)
     val north: Double = max(south, north)
@@ -79,193 +79,108 @@ class GeoBounds(south: Double, west: Double, north: Double, east: Double) {
     }
 }
 
-/**
- * Screen space covered by chrome: the top controls and the bottom sheet. Pins are framed inside
- * what is left.
- */
-data class MapPadding(
-    val top: Double = 0.0,
-    val bottom: Double = 0.0,
-    /** Covered along the leading edge: the landscape sidebar. Zero in portrait. */
-    val leading: Double = 0.0,
-)
+/** A rectangle on screen, in density-independent points. */
+data class MapRect(val left: Double, val top: Double, val right: Double, val bottom: Double) {
+    val area: Double get() = max(0.0, right - left) * max(0.0, bottom - top)
 
-sealed interface MapCameraCommand {
-    /** Centre on the user and frame the search radius. */
-    data class Frame(val center: Coordinate, val radiusMeters: Double) : MapCameraCommand
-
-    /** Fit these bounds inside the padded viewport (results + user). */
-    data class Fit(val bounds: GeoBounds) : MapCameraCommand
-
-    /** Pan to a coordinate, keeping the zoom (re-centre). */
-    data class MoveTo(val coordinate: Coordinate) : MapCameraCommand
-
-    /** Zoom out to the radar only if it has outgrown the visible area (live radius slider). */
-    data class EnsureRadar(val center: Coordinate, val radiusMeters: Double) : MapCameraCommand
-
-    /**
-     * Bring a coordinate into view: only acted on if it is currently off-screen, in which case
-     * the map fits [bounds] (user + venue, so the route is visible end to end).
-     */
-    data class Reveal(val coordinate: Coordinate, val bounds: GeoBounds) : MapCameraCommand
+    fun touches(other: MapRect): Boolean = left < other.right && right > other.left && top < other.bottom && bottom > other.top
 }
 
-class MapCameraModel {
+/** Screen area covered by what lies over the map, from each edge. Pins are framed inside what is left. */
+data class MapPadding(val top: Double = 0.0, val bottom: Double = 0.0, val leading: Double = 0.0, val trailing: Double = 0.0) {
+    /** The free area as a rectangle of the map, for the names on the pins. */
+    fun freeRect(size: MapSize) = MapRect(leading, top, size.width - trailing, size.height - bottom)
+
     /**
-     * True once the user has dragged / zoomed the map away from a programmatic framing: drives
-     * the re-centre button.
+     * The padding to fit points with: more than the free area itself, so that the pins, which stand
+     * 42 dp above their place, are in it whole.
      */
+    fun forFitting(size: MapSize): MapPadding {
+        val width = size.width - leading - trailing
+        val height = size.height - top - bottom
+        val side = min(70.0, max(28.0, width * 0.08))
+        return MapPadding(
+            top = top + min(72.0, 42 + height * 0.05), bottom = bottom + min(48.0, max(20.0, height * 0.08)),
+            leading = leading + side, trailing = trailing + side,
+        )
+    }
+
+    companion object {
+        /**
+         * What is left of the map beside the things that lie over it (the sheet or the column, the
+         * step bar), from their real rectangles: they are as high and as wide as their content and
+         * the text size make them. Every one of them stands at an edge, so each is cut off on the
+         * side that leaves the most.
+         */
+        fun beside(covers: List<MapRect>, map: MapRect, margin: Double = 28.0): MapPadding {
+            var free = map
+            for (cover in covers.sortedByDescending { it.area }) {
+                if (!cover.touches(free)) continue
+                free = listOf(
+                    free.copy(left = cover.right), free.copy(right = cover.left), free.copy(top = cover.bottom), free.copy(bottom = cover.top),
+                ).maxBy { it.area }
+            }
+            // All of it is covered: then the middle of the map is as good as any other place.
+            if (free.area == 0.0) return MapPadding()
+            return MapPadding(
+                top = free.top - map.top + margin, bottom = map.bottom - free.bottom + margin,
+                leading = free.left - map.left + margin, trailing = map.right - free.right + margin,
+            )
+        }
+    }
+}
+
+/**
+ * When the camera moves by itself: for a new step of the person's own, and when a row, a stop or a
+ * person is opened. Never because of anything else, and closing something leaves a map alone that
+ * the person has moved.
+ */
+class MapCameraModel {
+    /** The person has moved the map away from what the app framed: "Show all" appears. */
     var hasPannedAway: Boolean by mutableStateOf(false)
         private set
 
-    /** Latest programmatic camera move. Views act on it when [commandId] changes. */
-    var command: MapCameraCommand? by mutableStateOf(null)
+    /** What to fit inside the free part of the map. The map acts on it when [moveId] changes. */
+    var target: GeoBounds? by mutableStateOf(null)
         private set
-    var commandId: Int by mutableIntStateOf(0)
+    var moveId: Int by mutableIntStateOf(0)
         private set
 
-    /** Height of the top controls incl. the status bar: measured and set by the view. */
-    var topInset: Double by mutableDoubleStateOf(0.0)
+    private var scene: MapScene? = null
 
-    var user: Coordinate? = null
-        private set
-    var radiusMeters: Double = Radius.Default.meters
-        private set
-    private var results: List<Coordinate> = emptyList()
-
-    // region Reported by the map view
-
-    /** A gesture (not a programmatic animation) moved the camera. */
-    fun userDidMoveMap() {
-        if (user == null) return
-        hasPannedAway = true
-    }
-
-    // endregion
-
-    // region Driven by the planner
-
-    /** A location was set (device fix or manual): centre on it. Null returns to the gate. */
-    fun setUser(user: Coordinate?, radiusMeters: Double) {
-        this.user = user
-        this.radiusMeters = radiusMeters
-        results = emptyList()
-        if (user == null) {
-            command = null
-            hasPannedAway = false
-            return
-        }
-        issue(MapCameraCommand.Frame(user, radiusMeters))
-    }
-
-    /**
-     * The radius changed. Without results the circle is re-framed; with results the search
-     * re-runs and [showResults] follows.
-     */
-    fun setRadius(meters: Double, reframe: Boolean = true) {
-        val grew = meters > radiusMeters
-        radiusMeters = meters
-        val user = user ?: return
-        if (!reframe || results.isNotEmpty()) {
-            // Live slider previews and unit switches leave the camera alone, unless the radar
-            // has outgrown the viewport, which only the view can tell.
-            if (grew) {
-                command = MapCameraCommand.EnsureRadar(user, meters)
-                commandId += 1
+    /** Call whenever the scene changes; null = there is no map now. */
+    fun show(next: MapScene?) {
+        val before = scene
+        scene = next
+        when {
+            next == null -> {
+                target = null
+                hasPannedAway = false
             }
-            return
+            next.step != before?.step || (next.focus != null && next.focus != before.focus) -> showAll()
+            // Somebody came onto the map or left it, or a row was closed.
+            !hasPannedAway && (next.focus != before.focus || next.people.map { it.id } != before.people.map { it.id }) -> showAll()
         }
-        issue(MapCameraCommand.Frame(user, meters))
     }
 
-    /** After a search: fit results + user. No results → back to the radius framing. */
-    fun showResults(venues: List<Coordinate>, includingRadar: Boolean = false) {
-        val user = user ?: return
-        results = venues
-        var bounds = GeoBounds.of(venues + user)
-        if (bounds == null || venues.isEmpty()) {
-            issue(MapCameraCommand.Frame(user, radiusMeters))
-            return
-        }
-        if (includingRadar) {
-            // After a radius change the whole (new) search area should be on screen too.
-            val radar = GeoBounds.around(user, radiusMeters)
-            bounds = bounds.including(radar.southWest).including(radar.northEast)
-        }
-        issue(MapCameraCommand.Fit(bounds))
+    /** The free part of the map has another size: the sheet was pulled, the phone was turned. */
+    fun freeAreaChanged() {
+        if (!hasPannedAway) showAll()
     }
 
-    /** A day plan: fit the whole loop (route geometry, stops and the user). */
-    fun showPlan(route: List<Coordinate>) {
-        val user = user ?: return
-        val bounds = GeoBounds.of(route + user) ?: return
-        issue(MapCameraCommand.Fit(bounds))
+    /** A gesture (not the app's own animation) moved the camera. */
+    fun userDidMoveMap() {
+        if (scene != null) hasPannedAway = true
     }
 
-    /** "Back to results": frame the venues again. */
-    fun showResultsAgain() = showResults(results)
-
-    /** "New request": back to the radius framing around the user. */
-    fun clearResults() {
-        results = emptyList()
-        val user = user ?: return
-        issue(MapCameraCommand.Frame(user, radiusMeters))
-    }
-
-    /**
-     * A venue was selected: bring it into view if needed. Never resets [hasPannedAway]: the view
-     * decides whether any movement happens at all.
-     */
-    fun reveal(venue: Coordinate) {
-        val user = user ?: return
-        val bounds = GeoBounds.of(listOf(user, venue)) ?: return
-        command = MapCameraCommand.Reveal(venue, bounds)
-        commandId += 1
-    }
-
-    /** The re-centre button: back to the user's position, keeping the zoom. */
-    fun recenter() {
-        val user = user ?: return
-        issue(MapCameraCommand.MoveTo(user))
-    }
-
-    private fun issue(new: MapCameraCommand) {
-        command = new
-        commandId += 1
+    /** "Show all" */
+    fun showAll() {
+        val all = GeoBounds.of(scene?.fit ?: return) ?: return
+        // Two places next door to each other are not looked at from ten metres up.
+        val least = GeoBounds.around(all.center, FlatMapCamera.MIN_FIT_SPAN_METERS / 2)
+        target = all.including(least.southWest).including(least.northEast)
+        moveId += 1
         hasPannedAway = false
-    }
-
-    // endregion
-
-    /**
-     * Padding for a given sheet height: the map frames content between the top controls and
-     * the sheet, but stops following the sheet past its "selected" height.
-     */
-    fun padding(sheetHeight: Double): MapPadding =
-        MapPadding(top = max(0.0, topInset), bottom = min(max(0.0, sheetHeight), MAX_BOTTOM_PADDING))
-
-    companion object {
-        /** Pins this close to the edge of the visible region count as off-screen. */
-        const val REVEAL_EDGE_FRACTION = 0.06
-
-        /** The full-height sheet (640) would leave no map to frame; padding stops growing here. */
-        const val MAX_BOTTOM_PADDING = 440.0
-
-        /** Whether the radar no longer fits inside the visible region. Unknown region → true. */
-        fun radarOutgrows(center: Coordinate, radiusMeters: Double, visible: GeoBounds?): Boolean {
-            visible ?: return true
-            val box = GeoBounds.around(center, radiusMeters)
-            return !(visible.contains(box.southWest) && visible.contains(box.northEast))
-        }
-
-        /**
-         * Whether a reveal should move the camera, given the region visible inside the padding.
-         * Unknown region → move, so a selection is never left hidden.
-         */
-        fun needsReveal(coordinate: Coordinate, visible: GeoBounds?): Boolean {
-            visible ?: return true
-            return !visible.insetBy(REVEAL_EDGE_FRACTION).contains(coordinate)
-        }
     }
 }
 
@@ -311,30 +226,6 @@ class FlatMapCamera(val center: Coordinate, metersPerPoint: Double) {
         return FlatMapCamera(center, metersPerPoint / scale)
     }
 
-    fun moved(coordinate: Coordinate) = FlatMapCamera(coordinate, metersPerPoint)
-
-    /** Region visible between the top controls and the sheet. */
-    fun visibleBounds(size: MapSize, padding: MapPadding): GeoBounds {
-        val top = min(padding.top, size.height)
-        val bottom = max(top, size.height - padding.bottom)
-        val northWest = coordinate(MapPoint(padding.leading, top), size, padding)
-        val southEast = coordinate(MapPoint(size.width, bottom), size, padding)
-        return GeoBounds(southEast.lat, northWest.lng, northWest.lat, southEast.lng)
-    }
-
-    /** Applies a programmatic command. A reveal only moves when the target is off-screen. */
-    fun applying(command: MapCameraCommand, size: MapSize, padding: MapPadding): FlatMapCamera = when (command) {
-        is MapCameraCommand.Frame -> fitting(GeoBounds.around(command.center, command.radiusMeters), size, padding, margin = 24.0)
-        is MapCameraCommand.Fit -> fitting(command.bounds, size, padding)
-        is MapCameraCommand.MoveTo -> moved(command.coordinate)
-        is MapCameraCommand.EnsureRadar ->
-            if (!MapCameraModel.radarOutgrows(command.center, command.radiusMeters, visibleBounds(size, padding))) this
-            else fitting(GeoBounds.around(command.center, command.radiusMeters), size, padding, margin = 24.0)
-        is MapCameraCommand.Reveal ->
-            if (!MapCameraModel.needsReveal(command.coordinate, visibleBounds(size, padding))) this
-            else fitting(command.bounds, size, padding)
-    }
-
     override fun equals(other: Any?): Boolean =
         other is FlatMapCamera && center == other.center && metersPerPoint == other.metersPerPoint
 
@@ -345,7 +236,7 @@ class FlatMapCamera(val center: Coordinate, metersPerPoint: Double) {
     companion object {
         const val MIN_METERS_PER_POINT = 0.25
 
-        /** Far enough out for a 160 km radar on a phone. */
+        /** Far enough out for a group spread over a continent. */
         const val MAX_METERS_PER_POINT = 4_000.0
 
         /** Fitting never zooms in tighter than this, however close the pins are. */
@@ -358,19 +249,19 @@ class FlatMapCamera(val center: Coordinate, metersPerPoint: Double) {
 
         /**
          * The point `center` maps to: the middle of the unobscured part of the viewport.
-         * Horizontal matters in landscape, where the sidebar covers the leading edge.
          */
         fun focus(size: MapSize, padding: MapPadding): MapPoint {
             val top = min(padding.top, size.height)
             val bottom = max(top, size.height - padding.bottom)
             val leading = min(padding.leading, size.width)
-            return MapPoint((leading + size.width) / 2, (top + bottom) / 2)
+            val trailing = max(leading, size.width - padding.trailing)
+            return MapPoint((leading + trailing) / 2, (top + bottom) / 2)
         }
 
-        /** Camera that shows all of [bounds] inside the padded viewport with [margin] points to spare. */
-        fun fitting(bounds: GeoBounds, size: MapSize, padding: MapPadding, margin: Double = 36.0): FlatMapCamera {
-            val width = max(40.0, size.width - padding.leading - margin * 2)
-            val height = max(40.0, size.height - padding.top - padding.bottom - margin * 2)
+        /** Camera that shows all of [bounds] inside the free area. */
+        fun fitting(bounds: GeoBounds, size: MapSize, padding: MapPadding): FlatMapCamera {
+            val width = max(40.0, size.width - padding.leading - padding.trailing)
+            val height = max(40.0, size.height - padding.top - padding.bottom)
             val spanX = max(MIN_FIT_SPAN_METERS, bounds.widthMeters)
             val spanY = max(MIN_FIT_SPAN_METERS, bounds.heightMeters)
             return FlatMapCamera(bounds.center, max(spanX / width, spanY / height))

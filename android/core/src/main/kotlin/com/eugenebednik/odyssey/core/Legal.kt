@@ -53,6 +53,8 @@ data class LegalContent(
     val tagline: String,
     val authors: List<String> = emptyList(),
     val year: Int,
+    /** The date the texts last changed, "2026-12-23". Empty in a copy from before they said so. */
+    val updated: String = "",
     /** Computed per request server-side, so the notice stays current on its own. */
     val copyright: String,
     /** Where a privacy or GDPR rights request goes. */
@@ -100,6 +102,7 @@ data class LegalContent(
                 tagline = text("tagline") ?: "",
                 authors = list(obj["authors"], String.serializer()) ?: emptyList(),
                 year = (obj["year"] as? JsonPrimitive)?.intOrNull ?: Year.now().value,
+                updated = text("updated") ?: "",
                 copyright = text("copyright") ?: "",
                 contactUrl = text("contactUrl") ?: "",
                 about = list(obj["about"], String.serializer()) ?: emptyList(),
@@ -123,6 +126,7 @@ data class LegalContent(
                     put("tagline", value.tagline)
                     put("authors", format.encodeToJsonElement(strings, value.authors))
                     put("year", value.year)
+                    put("updated", value.updated)
                     put("copyright", value.copyright)
                     put("contactUrl", value.contactUrl)
                     put("about", format.encodeToJsonElement(strings, value.about))
@@ -136,6 +140,8 @@ data class LegalContent(
     }
 
     companion object {
+        internal const val BUNDLED = "/com/eugenebednik/odyssey/core/legal-bundled.json"
+
         private val fallback = LegalContent(
             app = "Odyssey",
             tagline = "What is open around you, right now.",
@@ -156,7 +162,8 @@ data class LegalContent(
 
         /** The compiled-in JSON itself; empty if the resource is missing from the build. */
         internal val bundledJson: String by lazy {
-            LegalContent::class.java.getResourceAsStream("legal-bundled.json")
+            // By its whole name: a release build renames this class, and with it what is "beside" it.
+            LegalContent::class.java.getResourceAsStream(BUNDLED)
                 ?.use { it.readBytes().decodeToString() }
                 ?: ""
         }
@@ -169,6 +176,11 @@ sealed interface LegalFetch {
 
     /** `304`: the stored copy is still current. */
     data object NotModified : LegalFetch
+}
+
+fun interface LegalFetching {
+    /** Public endpoint: no session, no token. */
+    suspend fun legal(ifNoneMatch: String?): LegalFetch
 }
 
 data class StoredLegal(val content: LegalContent, val etag: String?)
@@ -189,7 +201,7 @@ interface LegalStoring {
  * Feeds the About / Legal panel. Renders instantly from the stored (or bundled) copy and
  * revalidates once per launch in the background, never blocking anything.
  */
-class LegalModel(private val api: OdysseyApi, private val store: LegalStoring) {
+class LegalModel(private val api: LegalFetching, private val store: LegalStoring) {
     var content: LegalContent by mutableStateOf(LegalContent.bundled)
         private set
 
@@ -201,7 +213,9 @@ class LegalModel(private val api: OdysseyApi, private val store: LegalStoring) {
     private var refreshing = false
 
     init {
-        store.load()?.let {
+        // The texts in the app are promises about this version of it. A copy from before they changed,
+        // which an older version left here, is not used.
+        store.load()?.takeIf { it.content.updated >= content.updated }?.let {
             content = it.content
             etag = it.etag
         }
@@ -213,7 +227,8 @@ class LegalModel(private val api: OdysseyApi, private val store: LegalStoring) {
         refreshing = true
         try {
             when (val fetched = api.legal(etag)) {
-                is LegalFetch.Modified -> {
+                // Older when the server is still on the texts from before this version.
+                is LegalFetch.Modified -> if (fetched.content.updated >= LegalContent.bundled.updated) {
                     content = fetched.content
                     etag = fetched.etag
                     store.save(fetched.content, fetched.etag)

@@ -12,12 +12,13 @@ import kotlinx.coroutines.test.runTest
 private val payload = """
 {
   "app": "Odyssey",
+  "updated": "2099-01-01",
   "tagline": "What is open around you, right now.",
   "authors": ["Roman Javadyan", "Eugene Bednik"],
   "year": 2026,
   "copyright": "© 2026 Roman Javadyan and Eugene Bednik. All rights reserved.",
   "about": ["Odyssey is a travel companion.", "Pick a few and it plans the day."],
-  "privacy": ["Odyssey has no accounts and keeps no personal data."],
+  "privacy": ["Planning keeps nothing on our servers."],
   "disclaimer": [ { "heading": "No warranty", "body": "Provided as is." } ],
   "attributions": [ { "name": "Google Maps Platform", "detail": "Maps, places, hours." } ]
 }
@@ -48,7 +49,7 @@ class LegalContentTest {
         assertEquals(2026, content.year)
         assertEquals("© 2026 Roman Javadyan and Eugene Bednik. All rights reserved.", content.copyright)
         assertEquals(2, content.about.size)
-        assertEquals(listOf("Odyssey has no accounts and keeps no personal data."), content.privacy.summary)
+        assertEquals(listOf("Planning keeps nothing on our servers."), content.privacy.summary)
         assertEquals(listOf(LegalSection("No warranty", "Provided as is.")), content.disclaimer)
         assertEquals(listOf(LegalAttribution("Google Maps Platform", "Maps, places, hours.")), content.attributions)
     }
@@ -110,9 +111,21 @@ class LegalContentTest {
         // Every durable thing Odyssey puts on a device. Named rather than counted, so adding one is
         // a deliberate act.
         assertTrue("odyssey.prefs" in names)
+        assertTrue("odyssey.day" in names)
         assertTrue("odyssey.legal" in names)
         assertTrue("Sign-in token" in names)
         assertTrue("Trip pass" in names)
+    }
+
+    // The day is kept on the phone since December 2026: the texts have to say so, and no longer the opposite.
+    @Test
+    fun `the bundled copy says that the day stays on this phone`() {
+        val day = LegalContent.bundled.cookies.detail.first { it.name == "odyssey.day" }
+        assertTrue(day.kind.startsWith("On your device"), day.kind)
+        assertTrue("closing the app does not lose them" in day.purpose, day.purpose)
+        assertTrue("30 days" in day.retention, day.retention)
+        // Saved plans were an older idea of the same, and are gone.
+        assertFalse(LegalContent.bundled.cookies.detail.any { "saved plan" in it.name.lowercase() || "plans" in it.name.lowercase() })
     }
 
     @Test
@@ -205,7 +218,8 @@ class LegalClientTest {
         transport.enqueue(503, """{"error":{"code":"upstream_failed","message":"down"}}""")
         val api = client(transport)
 
-        assertEquals(ApiError.Upstream("down"), errorOf { api.legal(null) })
+        val thrown = errorOf { api.legal(null) }
+        assertEquals("upstream_failed" to 503, thrown?.code to thrown?.status)
     }
 }
 
@@ -237,13 +251,24 @@ class MemoryLegalStore(content: LegalContent? = null, etag: String? = null) : Le
     }
 }
 
+/** Answers what the test says, and keeps which copy was asked about. */
+private class FakeLegal : LegalFetching {
+    var result: Result<LegalFetch> = Result.success(LegalFetch.NotModified)
+    val etags = mutableListOf<String?>()
+
+    override suspend fun legal(ifNoneMatch: String?): LegalFetch {
+        etags += ifNoneMatch
+        return result.getOrThrow()
+    }
+}
+
 // Twin of LegalModelTests in LegalTests.swift: cache first, revalidate once.
 class LegalModelTest {
-    private fun makeModel(api: FakeApi, store: MemoryLegalStore = MemoryLegalStore()) = LegalModel(api, store) to store
+    private fun makeModel(api: FakeLegal, store: MemoryLegalStore = MemoryLegalStore()) = LegalModel(api, store) to store
 
     @Test
     fun `renders the bundled copy before anything is fetched`() {
-        val (model, _) = makeModel(FakeApi())
+        val (model, _) = makeModel(FakeLegal())
         assertEquals(LegalContent.bundled, model.content)
         assertEquals(LegalContent.bundled.copyright, model.copyright)
         assertFalse(model.hasRefreshed)
@@ -251,7 +276,7 @@ class LegalModelTest {
 
     @Test
     fun `renders the stored copy instantly and stores a fresh one`() = runTest {
-        val api = FakeApi()
+        val api = FakeLegal()
         val stored = legal(payload)
         val store = MemoryLegalStore(stored, "W/\"old\"")
         val (model, _) = makeModel(api, store)
@@ -260,22 +285,22 @@ class LegalModelTest {
         assertEquals(stored, model.content)
 
         val fresh = stored.copy(copyright = "© 2027 …")
-        api.legalResult = Result.success(LegalFetch.Modified(fresh, "W/\"new\""))
+        api.result = Result.success(LegalFetch.Modified(fresh, "W/\"new\""))
         model.refreshOnce()
 
         assertEquals("© 2027 …", model.content.copyright)
         assertEquals(fresh, store.saved?.content)
         assertEquals("W/\"new\"", store.saved?.etag)
-        assertEquals(listOf<String?>("W/\"old\""), api.legalETags)
+        assertEquals(listOf<String?>("W/\"old\""), api.etags)
         assertTrue(model.hasRefreshed)
     }
 
     @Test
     fun `a 304 keeps what is already there`() = runTest {
-        val api = FakeApi()
+        val api = FakeLegal()
         val stored = legal(payload)
         val store = MemoryLegalStore(stored, "W/\"abc\"")
-        api.legalResult = Result.success(LegalFetch.NotModified)
+        api.result = Result.success(LegalFetch.NotModified)
         val (model, _) = makeModel(api, store)
 
         model.refreshOnce()
@@ -287,21 +312,40 @@ class LegalModelTest {
     }
 
     @Test
+    fun anOlderCopyOfTheTextsIsNotUsed() = runTest {
+        val bundled = LegalContent.bundled
+        assertTrue(bundled.updated.isNotEmpty())
+        // Up to December 2026 they said nothing about when they were written.
+        for (updated in listOf("", "2026-01-01")) {
+            val old = legal(payload).copy(updated = updated)
+            val api = FakeLegal()
+            val (model, _) = makeModel(api, MemoryLegalStore(old, "W/\"old\""))
+            assertEquals(bundled, model.content, updated)
+            // Not asked "is it still that one", for the answer would be yes.
+            api.result = Result.success(LegalFetch.Modified(old, "W/\"old\""))
+            model.refreshOnce()
+            assertEquals(bundled, model.content, updated)
+        }
+        val newer = legal(payload)
+        assertEquals(newer, makeModel(FakeLegal(), MemoryLegalStore(newer, null)).first.content)
+    }
+
+    @Test
     fun `at most one fetch per launch`() = runTest {
-        val api = FakeApi()
+        val api = FakeLegal()
         val (model, _) = makeModel(api)
 
         model.refreshOnce()
         model.refreshOnce()
         model.refreshOnce()
 
-        assertEquals(1, api.legalETags.size)
+        assertEquals(1, api.etags.size)
     }
 
     @Test
     fun `failure falls back to the stored copy`() = runTest {
-        val api = FakeApi()
-        api.legalResult = Result.failure(ApiError.Transport("offline"))
+        val api = FakeLegal()
+        api.result = Result.failure(offline())
         val stored = legal(payload)
         val (model, store) = makeModel(api, MemoryLegalStore(stored, null))
 
@@ -314,8 +358,8 @@ class LegalModelTest {
 
     @Test
     fun `failure with nothing stored falls back to the bundled copy`() = runTest {
-        val api = FakeApi()
-        api.legalResult = Result.failure(ApiError.Transport("offline"))
+        val api = FakeLegal()
+        api.result = Result.failure(offline())
         val (model, _) = makeModel(api)
 
         model.refreshOnce()

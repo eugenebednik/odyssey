@@ -1,15 +1,45 @@
 <?php
 
 use App\Contracts\ContextProvider;
+use App\Contracts\GeocodingProvider;
 use App\Domain\Coordinates;
 use App\Domain\LocalDateTime;
 use App\Services\ContextService;
+use App\Services\LocationService;
 
 describe('POST /v1/locations/search', function () {
     it('finds a typed place', function () {
         $this->postJson('/v1/locations/search', ['query' => 'Lisbon · Alfama'], bearer())
             ->assertOk()
-            ->assertJsonPath('results.0', ['label' => 'Alfama · Lisbon', 'lat' => 38.7118, 'lng' => -9.13, 'city' => 'Lisbon']);
+            ->assertJsonPath('results.0', ['label' => 'Alfama · Lisbon', 'detail' => 'Portugal', 'city' => 'Lisbon', 'lat' => 38.7118, 'lng' => -9.13]);
+    });
+
+    it('says which place it is when several share a name', function () {
+        $results = $this->postJson('/v1/locations/search', ['query' => 'Springfield'], bearer())->assertOk()->json('results');
+
+        expect(array_unique(array_column($results, 'label')))->toBe(['Springfield'])
+            ->and(array_column($results, 'detail'))->toBe(['Illinois, United States', 'Missouri, United States', 'Massachusetts, United States'])
+            // and naming the state asks for no choice at all
+            ->and($this->postJson('/v1/locations/search', ['query' => 'Springfield, Missouri'], bearer())->json('results.*.detail'))->toBe(['Missouri, United States']);
+    });
+
+    it('answers from a cache filled before there was a detail', function () {
+        app()->instance(GeocodingProvider::class, new class implements GeocodingProvider
+        {
+            public function search(string $query): array
+            {
+                return [['label' => 'Alfama · Lisbon', 'lat' => 38.7118, 'lng' => -9.13]];
+            }
+
+            public function reverse(Coordinates $coordinates): ?string
+            {
+                return null;
+            }
+        });
+        app()->forgetInstance(LocationService::class);
+
+        $this->postJson('/v1/locations/search', ['query' => 'Alfama'], bearer())->assertOk()
+            ->assertJsonPath('results.0', ['label' => 'Alfama · Lisbon', 'detail' => null, 'city' => 'Lisbon', 'lat' => 38.7118, 'lng' => -9.13]);
     });
 
     it('answers 404 when nothing matches', function () {

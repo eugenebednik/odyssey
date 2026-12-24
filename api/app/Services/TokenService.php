@@ -19,7 +19,7 @@ use UnexpectedValueException;
  *    subject that is never stored, so it identifies a client session rather than a person.
  *    Once someone signs in it also carries `uid` and lives much longer.
  *  - trip: proof that the holder is one particular member of one particular group trip. It
- *    expires with the trip, and a guest keeps it so that reloading does not make them a second
+ *    ends on the day the trip is deleted (a new one is handed out when that moves), and a guest keeps it so that reloading does not make them a second
  *    pin on the map.
  *
  * `typ` matters more than it looks: both are signed with the same secret, so without it a trip

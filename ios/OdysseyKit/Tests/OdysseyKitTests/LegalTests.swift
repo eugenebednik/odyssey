@@ -4,6 +4,7 @@ import Testing
 
 private let payload = """
 {
+  "updated": "2099-01-01",
   "app": "Odyssey",
   "tagline": "What is open around you, right now.",
   "authors": ["Roman Javadyan", "Eugene Bednik"],
@@ -101,12 +102,27 @@ struct LegalContentTests {
     @Test func theBundledCopyCarriesTheCookiesTable() {
         let names = LegalContent.bundled.cookies.detail.map(\.name)
 
-        // Every durable thing Odyssey puts on a device, including the two that arrived with
-        // accounts and group trips. Named rather than counted, so adding one is a deliberate act.
+        // Every durable thing Odyssey puts on a device, including the day itself and what
+        // came with accounts and group trips. Named rather than counted, so adding one is a deliberate act.
         #expect(names.contains("odyssey.prefs"))
         #expect(names.contains("odyssey.legal"))
         #expect(names.contains("Sign-in token"))
         #expect(names.contains("Trip pass"))
+        #expect(names.contains("odyssey.day"))
+        #expect(names.contains("The trip you left"))
+    }
+
+    // The day is kept on the phone. A text that says nothing is stored would be untrue, and so
+    // would one that does not say for how long and how to clear it.
+    @Test func theBundledCopySaysThatTheDayStaysOnThisPhone() throws {
+        let bundled = LegalContent.bundled
+        #expect(bundled.privacy.summary.contains { $0.contains("on your own phone") && $0.contains("you can clear them whenever you like") })
+        let section = try #require(bundled.privacy.detail.first { $0.heading == "The day kept on your own device" })
+        #expect(section.body.contains("Clear my day"))
+        #expect(section.body.contains("30 days"))
+        let row = try #require(bundled.cookies.detail.first { $0.name == "odyssey.day" })
+        #expect(row.purpose.contains("Not the words of your searches"))
+        #expect(row.retention.contains("sign out"))
     }
 
     @Test func missingListsDecodeAsEmpty() throws {
@@ -204,7 +220,7 @@ struct LegalClientTests {
         transport.enqueue(503, #"{"error":{"code":"upstream_failed","message":"down"}}"#)
         let api = client(transport)
 
-        await #expect(throws: APIError.upstream(message: "down")) {
+        await #expect(throws: APIError(code: "upstream_failed", status: 503, message: "down")) {
             try await api.legal(ifNoneMatch: nil)
         }
     }
@@ -235,21 +251,40 @@ struct LegalModelTests {
 
         var fresh = stored
         fresh.copyright = "© 2027 …"
-        api.legalResult = .success(.modified(fresh, etag: "W/\"new\""))
+        api.legalTexts.next(.modified(fresh, etag: "W/\"new\""))
         await model.refreshOnce()
 
         #expect(model.content.copyright == "© 2027 …")
         #expect(store.saved?.content == fresh)
         #expect(store.saved?.etag == "W/\"new\"")
-        #expect(api.legalETags == ["W/\"old\""])
+        #expect(api.legalTexts.asked == ["W/\"old\""])
         #expect(model.hasRefreshed)
+    }
+
+    /// A copy from before the texts changed says things about Odyssey that are not true any more.
+    @Test func anOlderCopyOfTheTextsIsNotUsed() async throws {
+        let api = FakeAPI()
+        var old = LegalContent.bundled
+        old.updated = "2026-12-01"
+        old.copyright = "old"
+        let (model, store) = makeModel(api, store: MemoryLegalStore(content: old, etag: "W/\"old\""))
+        #expect(model.content == LegalContent.bundled)
+        // Nor one from a server that is behind, or from one that does not say.
+        for updated in ["2026-12-01", ""] {
+            old.updated = updated
+            api.legalTexts.next(.modified(old, etag: "W/\"older\""))
+            let (next, _) = makeModel(api, store: store)
+            await next.refreshOnce()
+            #expect(next.content == LegalContent.bundled)
+        }
+        #expect(store.saveCount == 0)
     }
 
     @Test func a304KeepsWhatIsAlreadyThere() async throws {
         let api = FakeAPI()
         let stored = try APIClient.decode(LegalContent.self, from: Data(payload.utf8))
         let store = MemoryLegalStore(content: stored, etag: "W/\"abc\"")
-        api.legalResult = .success(.notModified)
+        api.legalTexts.next(.notModified)
         let (model, _) = makeModel(api, store: store)
 
         await model.refreshOnce()
@@ -268,12 +303,12 @@ struct LegalModelTests {
         await model.refreshOnce()
         await model.refreshOnce()
 
-        #expect(api.legalETags.count == 1)
+        #expect(api.legalTexts.count == 1)
     }
 
     @Test func failureFallsBackToTheStoredCopy() async throws {
         let api = FakeAPI()
-        api.legalResult = .failure(APIError.transport(message: "offline"))
+        api.legalTexts.fail(APIError.offline)
         let stored = try APIClient.decode(LegalContent.self, from: Data(payload.utf8))
         let (model, store) = makeModel(api, store: MemoryLegalStore(content: stored, etag: nil))
 
@@ -286,7 +321,7 @@ struct LegalModelTests {
 
     @Test func failureWithNothingStoredFallsBackToTheBundledCopy() async {
         let api = FakeAPI()
-        api.legalResult = .failure(APIError.transport(message: "offline"))
+        api.legalTexts.fail(APIError.offline)
         let (model, _) = makeModel(api)
 
         await model.refreshOnce()

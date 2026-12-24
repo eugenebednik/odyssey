@@ -83,6 +83,21 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    testOptions {
+        // The tests show the real screens on the JVM: no emulator, no device.
+        unitTests {
+            isIncludeAndroidResources = true
+            all {
+                it.maxHeapSize = "2g"
+                // With -PscreenPictures=<folder> the tests also save a picture of each screen there.
+                providers.gradleProperty("screenPictures").orNull?.let { folder ->
+                    it.systemProperty("screenPictures", folder)
+                    it.systemProperty("roborazzi.test.record", "true")
+                }
+            }
+        }
+    }
+
     lint {
         warningsAsErrors = false
         abortOnError = true
@@ -105,12 +120,10 @@ dependencies {
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)
     implementation(libs.compose.material3)
-    implementation(libs.compose.material.icons)
     implementation(libs.compose.ui.tooling.preview)
     debugImplementation(libs.compose.ui.tooling)
     implementation(libs.activity.compose)
     implementation(libs.lifecycle.runtime.compose)
-    implementation(libs.lifecycle.process)
     implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
@@ -122,7 +135,15 @@ dependencies {
     implementation(libs.maps.compose)
     implementation(libs.play.services.location)
     implementation(libs.browser)
+    // The app is compiled against the version it ships with, and not against a far older one that
+    // cannot take the answers of the phone's own menus.
+    constraints { implementation(libs.fragment) }
 
     // JUnit 4: the runner Android's unit-test tasks use without extra set-up.
     testImplementation(kotlin("test-junit"))
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test.junit4)
+    debugImplementation(libs.compose.ui.test.manifest)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.roborazzi)
 }

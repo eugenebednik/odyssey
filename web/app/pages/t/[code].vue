@@ -1,20 +1,11 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
-import { useTripStore } from '~/stores/trip'
-
-// A share link. The screen is the same as the planner — the trip opens over it — so the map,
-// the search and everything else keep working while you are in a trip.
+// The address of a group trip, and of the invitation to it: which of the two it is, the page finds out.
 const route = useRoute()
-const trips = useTripStore()
+const code = String(route.params.code ?? '')
 
-onMounted(() => {
-  void trips.restore()
-  void trips.open(String(route.params.code ?? ''))
-})
-
-useHead({ title: 'Odyssey | Group trip' })
+useHead({ title: 'Odyssey | Group trip', meta: [{ name: 'robots', content: 'noindex' }] })
 </script>
 
 <template>
-  <PlannerScreen />
+  <TripScreen :code="code" />
 </template>

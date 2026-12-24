@@ -1,32 +1,29 @@
-import type { HoursStatus, HoursWindow, VenueHours } from '~/types/api'
-import { formatClock, formatClockRange, hhmmToMinutes, minutesToHhmm, type TimeFormat } from './time'
+import type { HoursWindow, Venue, VenueHours } from '~/types/api'
+import {
+  addDays, datePart, formatClock, hhmmToMinutes, minutesOfDay, minutesToHhmm, weekdayName, weekdayOf, type LocalTime, type TimeFormat,
+} from './time'
 
-/** Closes within this many minutes → "closing soon" (design README, State). */
+/** Closes within this many minutes: "Closes soon". */
 export const CLOSING_SOON_MINUTES = 90
+/** A window from midnight to before this is the night before, not a morning of its own. */
+const EARLY_MORNING = 6 * 60
 
-/** The hours bar runs 08:00–24:00. */
-export const BAR_START = 8 * 60
-export const BAR_END = 24 * 60
+/**
+ * `soon` is open too. `later` opens on that day, but not yet. `closed` is over for that day, so
+ * there is nothing to add; `unknown` is not closed: many parks have no hours at all.
+ */
+export type StatusKind = 'open' | 'soon' | 'later' | 'closed' | 'unknown'
 
-export interface DerivedStatus {
-  status: HoursStatus
-  statusText: string
-  /** Status text colour. */
-  color: string
-  /** Status dot colour. */
-  dot: string
-  isClosed: boolean
-}
-
-const TONES: Record<HoursStatus, { color: string; dot: string }> = {
-  open: { color: '#b5abfc', dot: '#9184d9' },
-  closing_soon: { color: '#e4c78a', dot: '#e4c78a' },
-  closed: { color: '#9397ab', dot: '#595d6c' },
-  unknown: { color: '#9397ab', dot: '#595d6c' },
-}
-
-function make(status: HoursStatus, statusText: string): DerivedStatus {
-  return { status, statusText, ...TONES[status], isClosed: status === 'closed' || status === 'unknown' }
+export interface PlaceStatus {
+  kind: StatusKind
+  /** The day it is about. */
+  date: string
+  /** `HH:mm`, for `later`. */
+  opens: string | null
+  /** `HH:mm`: when it closes or, for `closed`, since when it is. Null = open past midnight, or closed all day. */
+  closes: string | null
+  /** Open around the clock, on every date that is known. */
+  roundTheClock: boolean
 }
 
 interface Span {
@@ -34,71 +31,97 @@ interface Span {
   close: number
 }
 
-/** Windows as minute spans; a close at or before the open rolls past midnight. */
-export function toSpans(today: HoursWindow[]): Span[] {
-  return today
+/** Windows as minutes of their day; a close at or before the open rolls past midnight. */
+function spansOf(windows: HoursWindow[]): Span[] {
+  return windows
     .map((w) => {
       const open = hhmmToMinutes(w.open)
-      const rawClose = hhmmToMinutes(w.close)
-      return { open, close: rawClose <= open ? rawClose + 1440 : rawClose }
+      const close = hhmmToMinutes(w.close)
+      return { open, close: close <= open ? close + 1440 : close }
     })
     .sort((a, b) => a.open - b.open)
 }
 
-/**
- * Re-derives a venue's status for the time the user is planning for, from today's windows.
- * Mirrors the API's rules so moving the time setter never needs a round-trip.
- */
-export function deriveStatus(hours: VenueHours, nowMinutes: number, format: TimeFormat = '24h'): DerivedStatus {
-  if (hours.alwaysOpen) return make('open', 'Always open')
-  if (hours.today.length === 0) {
-    return hours.status === 'unknown' ? make('unknown', 'Hours unavailable') : make('closed', 'Closed for today')
-  }
+/** The windows of a date: that date itself, else its weekday in an ordinary week, else null = unknown. */
+export function windowsOn(hours: VenueHours, date: string): HoursWindow[] | null {
+  return hours.week?.find((day) => day.date === date)?.windows
+    ?? hours.usual?.find((day) => day.weekday === weekdayOf(date))?.windows
+    ?? null
+}
 
-  const spans = toSpans(hours.today)
-  const current = spans.find((s) => nowMinutes >= s.open && nowMinutes < s.close)
+/** The day before or after, from the same list as the day itself: a holiday beats the ordinary week on both sides. */
+function neighbour(hours: VenueHours, date: string, days: 1 | -1): HoursWindow[] {
+  const other = addDays(date, days)
+  if (hours.week?.some((day) => day.date === date)) return hours.week.find((day) => day.date === other)?.windows ?? []
+  return windowsOn(hours, other) ?? []
+}
+
+const isAllDay = (windows: HoursWindow[]) => windows.length === 1 && windows[0]!.open === '00:00' && windows[0]!.close === '24:00'
+/** One that is shut for Christmas is open all day today, but not "24 hours": who reads that comes at Christmas, too. */
+const isRoundTheClock = ({ week, usual }: VenueHours) => [...(week ?? []), ...(usual ?? [])].every((day) => isAllDay(day.windows))
+
+/** Whether a place is open on `date` at `minutes` after midnight, by the clock at the place. */
+export function statusOf(venue: Pick<Venue, 'hours'>, date: string, minutes: number): PlaceStatus {
+  const { hours } = venue
+  const status = (kind: StatusKind, opens: number | null = null, closes: number | null = null): PlaceStatus => ({
+    kind, date,
+    opens: opens === null ? null : minutesToHhmm(opens),
+    // A midnight close is the end of this day, "24:00", not the beginning of it.
+    closes: closes === null ? null : closes === 1440 ? '24:00' : minutesToHhmm(closes),
+    roundTheClock: kind === 'open' && closes === null && isRoundTheClock(hours),
+  })
+
+  const windows = windowsOn(hours, date)
+  // A place that never shuts can still be shut for Christmas: what is known of the date itself comes first.
+  if (hours.alwaysOpen && (windows === null || isAllDay(windows))) return status('open')
+  if (windows === null) return status('unknown')
+
+  // The night before can still be going on: a bar that closes at 2 is open at 1.
+  const lastNight = spansOf(neighbour(hours, date, -1))
+    .map((s) => ({ open: s.open - 1440, close: s.close - 1440 }))
+    .filter((s) => s.close > 0)
+  const spans = [...lastNight, ...spansOf(windows)]
+
+  const current = spans.filter((s) => minutes >= s.open && minutes < s.close).sort((a, b) => b.close - a.close)[0]
   if (current) {
-    // A midnight close reads "24:00" (as the API and the design do), not "00:00".
-    const closes = formatClock(current.close === 1440 ? '24:00' : minutesToHhmm(current.close), format)
-    return current.close - nowMinutes <= CLOSING_SOON_MINUTES
-      ? make('closing_soon', `Closing soon · ${closes}`)
-      : make('open', `Open until ${closes}`)
+    let close = current.close
+    // Midnight is not the end where the next day begins open.
+    if (close === 1440) {
+      const goesOn = spansOf(neighbour(hours, date, 1)).find((s) => s.open === 0)
+      if (goesOn) close += goesOn.close
+    }
+    if (close >= 2880) return status('open')
+    return status(close - minutes <= CLOSING_SOON_MINUTES ? 'soon' : 'open', null, close)
   }
 
-  const next = spans.find((s) => s.open > nowMinutes)
-  return next ? make('closed', `Opens ${formatClock(minutesToHhmm(next.open), format)}`) : make('closed', 'Closed for today')
+  const next = spans.filter((s) => s.open > minutes).sort((a, b) => a.open - b.open)[0]
+  if (next) return status('later', next.open, next.close)
+  // The end of last night is not when a place that stays shut today closed.
+  const ofToday = spans.filter((s) => s.open > 0 || s.close > EARLY_MORNING)
+  return status('closed', null, ofToday.length > 0 ? Math.max(...ofToday.map((s) => s.close)) : null)
 }
 
-/** "10:00–18:00", "Open 24h", "12:00–15:00 · 19:00–23:00", or "—" when unknown. */
-export function hoursText(hours: VenueHours, format: TimeFormat = '24h'): string {
-  if (hours.alwaysOpen) return 'Open 24h'
-  if (hours.today.length === 0) return hours.status === 'unknown' ? '—' : 'Closed'
-  return hours.today.map((w) => formatClockRange(w.open, w.close, format)).join(' · ')
+/** `today` is the date at the place now: "Closed today" is not for another day. */
+export function statusText(status: PlaceStatus, today: string, format: TimeFormat): string {
+  const closes = formatClock(status.closes, format)
+  switch (status.kind) {
+    case 'open': return closes ? `Open until ${closes}` : status.roundTheClock ? 'Open 24 hours' : 'Open past midnight'
+    case 'soon': return `Closes soon, at ${closes}`
+    case 'later': return `Opens at ${formatClock(status.opens, format)}, closes ${closes}`
+    case 'closed':
+      if (closes) return `Closed since ${closes}`
+      return status.date === today ? 'Closed today' : `Closed on ${weekdayName(status.date)}`
+    case 'unknown': return 'Hours unknown'
+  }
 }
 
-export interface BarSegment {
-  /** Percent from the left edge of the track. */
-  left: number
-  /** Percent width. */
-  width: number
-}
+/** What can be visited comes first, in the server's own order; "unknown" is a maybe, so it goes above "closed" only. */
+const RANK: Record<StatusKind, number> = { open: 0, soon: 0, later: 1, unknown: 2, closed: 3 }
 
-const clampPct = (n: number) => Math.min(100, Math.max(0, n))
-
-/** Open windows as segments on the 08:00–24:00 track (clipped to it). */
-export function barSegments(hours: VenueHours): BarSegment[] {
-  const spans: Span[] = hours.alwaysOpen ? [{ open: 0, close: 1440 }] : toSpans(hours.today)
-  const range = BAR_END - BAR_START
-  return spans
-    .map((s) => {
-      const from = Math.max(s.open, BAR_START)
-      const to = Math.min(s.close, BAR_END)
-      return { left: clampPct(((from - BAR_START) / range) * 100), width: clampPct(((to - from) / range) * 100) }
-    })
-    .filter((seg) => seg.width > 0)
-}
-
-/** Position of the white "now" marker on the track, in percent. */
-export function nowMarkerX(nowMinutes: number): number {
-  return clampPct(((nowMinutes - BAR_START) / (BAR_END - BAR_START)) * 100)
+export function sortVenues(venues: Venue[], at: LocalTime): Venue[] {
+  const rank = (venue: Venue) => RANK[statusOf(venue, datePart(at), minutesOfDay(at)).kind]
+  return venues
+    .map((venue, i) => ({ venue, i, rank: rank(venue) }))
+    .sort((a, b) => a.rank - b.rank || a.i - b.i)
+    .map((entry) => entry.venue)
 }

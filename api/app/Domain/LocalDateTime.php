@@ -63,6 +63,12 @@ final readonly class LocalDateTime
         return $this->year * 10_000 + $this->month * 100 + $this->day;
     }
 
+    /** Days since 1970-01-01: dates that can be counted on from. */
+    public function dayNumber(): int
+    {
+        return (int) floor(gmmktime(12, 0, 0, $this->month, $this->day, $this->year) / 86_400);
+    }
+
     public function date(): string
     {
         return sprintf('%04d-%02d-%02d', $this->year, $this->month, $this->day);

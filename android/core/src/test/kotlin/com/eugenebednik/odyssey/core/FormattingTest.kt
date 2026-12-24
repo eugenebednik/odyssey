@@ -1,325 +1,190 @@
 package com.eugenebednik.odyssey.core
 
-import java.time.Instant
-import java.time.ZoneId
+import java.net.URI
+import java.net.URLDecoder
 import java.util.Locale
-import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
-import kotlinx.serialization.json.double
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
-// Twin of FormattingTests.swift: distance, walk, radius and wall-clock formatting.
+// Twin of web/tests/unit/format.test.ts.
 class FormattingTest {
-    // region Distance
+    private fun plain(text: String?) = text?.replace(NBSP, " ")
 
     @Test
-    fun `distance in kilometres`() {
-        val cases = listOf(
-            0.0 to "0 m", 42.4 to "42 m", 350.0 to "350 m", 454.0 to "450 m", 996.0 to "1 km",
-            1000.0 to "1 km", 1200.0 to "1.2 km", 1549.0 to "1.5 km", 12_340.0 to "12.3 km", -5.0 to "0 m",
-        )
-        for ((meters, expected) in cases) assertEquals(expected, Format.distance(meters, DistanceUnit.Km), "$meters m")
+    fun metric() {
+        val expected = mapOf(450.0 to "450 m", 454.0 to "450 m", 3.0 to "10 m", 994.0 to "990 m", 996.0 to "1 km", 1000.0 to "1 km", 1240.0 to "1.2 km")
+        for ((meters, text) in expected) assertEquals(text, Format.distance(meters, DistanceUnit.Km))
     }
 
     @Test
-    fun `distance in miles`() {
-        val cases = listOf(
-            100.0 to "330 ft", 150.0 to "490 ft", 161.0 to "0.1 mi", 804.672 to "0.5 mi",
-            1609.344 to "1 mi", 2000.0 to "1.2 mi", 16_093.44 to "10 mi",
+    fun imperial() {
+        // Under 0.1 mi it is feet, to the nearest 10.
+        val expected = mapOf(1609.344 to "1 mi", 800.0 to "0.5 mi", 161.0 to "0.1 mi", 160.0 to "520 ft", 100.0 to "330 ft", 1.0 to "10 ft")
+        for ((meters, text) in expected) assertEquals(text, Format.distance(meters, DistanceUnit.Mi))
+    }
+
+    @Test
+    fun `how far away somebody is, roughly`() {
+        val metric = mapOf(5_570_400.0 to "5,570 km", 215_000.0 to "220 km", 99_600.0 to "100 km", 17_300.0 to "17 km", 9_640.0 to "9.6 km", 850.0 to "850 m")
+        for ((meters, text) in metric) assertEquals(text, Format.roughDistance(meters, DistanceUnit.Km))
+        assertEquals("3,460 mi", Format.roughDistance(5_570_400.0, DistanceUnit.Mi))
+    }
+
+    @Test
+    fun `miles where people think in miles`() {
+        assertEquals(DistanceUnit.Km to DistanceUnit.Mi, UnitSystem.Metric.distanceUnit to UnitSystem.Imperial.distanceUnit)
+        for (tag in listOf("en-US", "en-GB", "en-LR", "my-MM", "es-US")) assertEquals(UnitSystem.Imperial, UnitSystem.default(Locale.forLanguageTag(tag)), tag)
+        for (tag in listOf("pt-PT", "en-CA", "fr", "", "en-AU")) assertEquals(UnitSystem.Metric, UnitSystem.default(Locale.forLanguageTag(tag)), tag)
+    }
+
+    @Test
+    fun `minutes and hours`() {
+        assertEquals(listOf("0 min", "45 min", "1 h", "1 h 15 min", "5 h 35 min"), listOf(0, 45, 60, 75, 335).map(Format::minutes))
+        assertEquals("30 min walk" to "1 h 15 min drive", Format.travel(30, TravelMode.Walk) to Format.travel(75, TravelMode.Drive))
+    }
+
+    @Test
+    fun `one place, two places`() {
+        assertEquals(listOf("1 place", "2 places", "0 stops"), listOf(Format.plural(1, "place"), Format.plural(2, "place"), Format.plural(0, "stop")))
+    }
+
+    // region When
+
+    /** A Wednesday. */
+    private val now = WallClock.parse("2026-12-23T12:40")!!
+
+    @Test
+    fun `a time by the nearest name its day has`() {
+        val expected = mapOf(
+            null to "Now, 12:40 PM", "2026-12-23T18:00" to "Today, 6 PM", "2026-12-24T10:00" to "Tomorrow, 10 AM", "2026-12-25T11:00" to "Fri, 11 AM",
+            "2026-12-29T11:00" to "Tue, 11 AM",
+            // The next Wednesday is not "Wed", which could be today.
+            "2026-12-30T11:00" to "Dec 30, 11 AM", "2027-01-04T11:00" to "Jan 4, 11 AM",
         )
-        for ((meters, expected) in cases) assertEquals(expected, Format.distance(meters, DistanceUnit.Mi), "$meters m")
+        for ((chosen, text) in expected) assertEquals(text, plain(Format.whenText(chosen?.let(WallClock::parse), now, TimeFormat.H12)))
+    }
+
+    @Test
+    fun `when a day starts, which can be over`() {
+        val now = WallClock.parse("2026-12-23T12:40")!!
+        val expected = mapOf(
+            "2026-12-23T15:25" to "Today, 3:25 PM", "2026-12-24T09:00" to "Tomorrow, 9 AM", "2026-12-22T12:10" to "Yesterday, 12:10 PM",
+            "2026-12-26T09:00" to "Sat, Dec 26, 9 AM", "2026-12-20T09:00" to "Sun, Dec 20, 9 AM",
+        )
+        for ((start, text) in expected) assertEquals(text, plain(Format.dayStart(WallClock.parse(start)!!, now, TimeFormat.H12)))
+    }
+
+    @Test
+    fun `when inside a sentence`() {
+        fun said(local: String, format: TimeFormat) = plain(Format.whenInSentence(WallClock.parse(local)!!, now, format))
+        assertEquals("today, 6 PM", said("2026-12-23T18:00", TimeFormat.H12))
+        assertEquals("tomorrow, 10 AM", said("2026-12-24T10:00", TimeFormat.H12))
+        assertEquals("Fri, Dec 25, 11:00", said("2026-12-25T11:00", TimeFormat.H24))
     }
 
     // endregion
 
-    // region Walk
+    // region What is known about a place
 
     @Test
-    fun `walk text`() {
-        val cases = listOf(0 to "1 min", 6 to "6 min", 59 to "59 min", 60 to "1 h", 65 to "1 h 5 min", 135 to "2 h 15 min")
-        for ((minutes, expected) in cases) assertEquals(expected, Format.walk(minutes), "$minutes min")
+    fun `rating and price in one line, as much of it as there is`() {
+        fun rating(stars: Double?, count: Int?, price: Int?) = Format.rating(ART.copy(rating = stars, ratingCount = count, priceLevel = price))
+        assertEquals("★ 4.8 from 5,210 reviews · medium prices", Format.rating(ART))
+        assertEquals("★ 5.0 from 1 review", rating(5.0, 1, null))
+        assertEquals("★ 4.6 · low prices", rating(4.6, null, 1))
+        assertEquals("very high prices", rating(null, null, 4))
+        assertNull(Format.rating(PARK))
+    }
+
+    // The API gives a level and no currency, so no currency sign can be right everywhere.
+    @Test
+    fun `a price level is words`() {
+        assertEquals(
+            listOf(null, null, "low prices", "medium prices", "high prices", "very high prices", null),
+            listOf(null, 0, 1, 2, 3, 4, 9).map(Format::price),
+        )
     }
 
     @Test
-    fun `walk minutes fallback is eighty metres a minute`() {
-        assertEquals(6, Format.walkMinutes(450.0))
-        assertEquals(1, Format.walkMinutes(80.0))
-        assertEquals(2, Format.walkMinutes(81.0))
-        assertEquals(1, Format.walkMinutes(0.0))
-    }
-
-    @Test
-    fun `small formatters`() {
-        assertEquals("01", Format.index(1))
-        assertEquals("12", Format.index(12))
-        assertEquals("5h 28m", Format.daylight(328))
-        assertEquals("1h 05m", Format.daylight(65))
-        assertEquals("—", Format.daylight(0))
-        assertEquals("38.7118, -9.1300", Format.coordinateLabel(Coordinate(38.7118, -9.13)))
+    fun `says where a tip comes from`() {
+        assertEquals("Try: Water Lilies room (praised in reviews)", Format.tryText(TryThis("Water Lilies room", TryThis.Source.Reviews)))
+        assertEquals("Try: Pastel de nata (widely known)", Format.tryText(TryThis("Pastel de nata", TryThis.Source.WellKnown)))
     }
 
     // endregion
 
-    // region Radius
+    // region The weather
 
     @Test
-    fun `radius to metres`() {
-        assertEquals(2000.0, Radius(2.0, DistanceUnit.Km).meters)
-        assertTrue(abs(Radius(1.0, DistanceUnit.Mi).meters - 1609.344) < 0.0001)
-        assertEquals(5.0, Radius.fromMeters(5000.0, DistanceUnit.Km).value)
-        assertEquals(Radius(2.0, DistanceUnit.Km), Radius.Default)
+    fun `weather in a sentence and short`() {
+        assertEquals("46°F and clear. Dark from 4:32 PM.", plain(Format.weather(makeContext(), TemperatureUnit.Fahrenheit, TimeFormat.H12)))
+        assertEquals("8°C, dark from 16:32.", Format.weather(makeContext(), TemperatureUnit.Celsius, TimeFormat.H24, short = true))
     }
 
     @Test
-    fun `radius validity follows the api limits`() {
-        assertTrue(Radius(0.1, DistanceUnit.Km).isValid)
-        assertTrue(Radius(50.0, DistanceUnit.Km).isValid)
-        assertFalse(Radius(0.09, DistanceUnit.Km).isValid)
-        assertTrue(Radius(160.0, DistanceUnit.Km).isValid)
-        assertFalse(Radius(161.0, DistanceUnit.Km).isValid)
-        assertTrue(Radius(100.0, DistanceUnit.Mi).isValid)
-        assertFalse(Radius(100.1, DistanceUnit.Mi).isValid)
-        assertFalse(Radius(Double.NaN, DistanceUnit.Km).isValid)
-        assertFalse(Radius(-1.0, DistanceUnit.Km).isValid)
-    }
-
-    @Test
-    fun `clamping always lands inside the limits`() {
-        assertEquals(Radius(0.5, DistanceUnit.Km), Radius(0.0, DistanceUnit.Km).clamped())
-        assertEquals(Radius(0.3, DistanceUnit.Mi), Radius(0.0, DistanceUnit.Mi).clamped())
-        assertEquals(Radius(100.0, DistanceUnit.Mi), Radius(900.0, DistanceUnit.Mi).clamped())
-        assertEquals(Radius(160.0, DistanceUnit.Km), Radius(900.0, DistanceUnit.Km).clamped())
-        assertEquals(Radius(2.3, DistanceUnit.Km), Radius(2.26, DistanceUnit.Km).clamped())
-        assertTrue(Radius(Double.POSITIVE_INFINITY, DistanceUnit.Km).clamped().isValid)
-
-        for (unit in DistanceUnit.entries) {
-            for (value in listOf(-3.0, 0.0, 0.01, 0.05, 0.1, 1.0, 31.06, 31.1, 49.99, 50.0, 1e9)) {
-                assertTrue(Radius(value, unit).clamped().isValid, "value $value $unit")
-            }
+    fun `weather without the parts nobody knows`() {
+        fun said(sky: ContextResponse?, short: Boolean) = Format.weather(sky, TemperatureUnit.Celsius, TimeFormat.H24, short)
+        val dark = makeContext().copy(weather = null)
+        val warm = makeContext().copy(daylight = null)
+        assertEquals("Dark from 16:32." to "Dark from 16:32.", said(dark, false) to said(dark, true))
+        assertEquals("8°C and clear." to "8°C.", said(warm, false) to said(warm, true))
+        for (short in listOf(true, false)) {
+            assertNull(said(dark.copy(daylight = null), short))
+            assertNull(said(null, short))
         }
     }
 
     @Test
-    fun `unit conversion keeps the distance`() {
-        assertEquals(Radius(1.2, DistanceUnit.Mi), Radius(2.0, DistanceUnit.Km).converted(DistanceUnit.Mi))
-        assertEquals(Radius(8.0, DistanceUnit.Km), Radius(5.0, DistanceUnit.Mi).converted(DistanceUnit.Km))
-        assertTrue(Radius(50.0, DistanceUnit.Km).converted(DistanceUnit.Mi).isValid)
-        assertEquals(Radius(3.0, DistanceUnit.Km), Radius(3.0, DistanceUnit.Km).converted(DistanceUnit.Km))
-    }
-
-    @Test
-    fun `slider range and display`() {
-        assertEquals(0.5..160.0, Radius(2.0, DistanceUnit.Km).sliderRange)
-        assertEquals(0.3..100.0, Radius(1.0, DistanceUnit.Mi).sliderRange)
-        assertEquals("2 km", Radius(2.0, DistanceUnit.Km).displayText)
-        assertEquals("0.5 mi", Radius(0.5, DistanceUnit.Mi).displayText)
-    }
-
-    @Test
-    fun `snaps to tenths below five and halves above`() {
-        fun snap(value: Double, unit: DistanceUnit) = Radius(value, unit).snapped().value
-        assertEquals(2.3, snap(2.26, DistanceUnit.Km))
-        assertEquals(0.3, snap(0.34, DistanceUnit.Mi))
-        assertEquals(5.0, snap(4.96, DistanceUnit.Km))
-        assertEquals(5.0, snap(5.2, DistanceUnit.Km))
-        assertEquals(5.5, snap(5.3, DistanceUnit.Km))
-        assertEquals(12.5, snap(12.74, DistanceUnit.Mi))
-        assertEquals(50.0, snap(49.9, DistanceUnit.Km))
-        // 1 between 20 and 50, 5 above.
-        assertEquals(20.0, snap(20.4, DistanceUnit.Km))
-        assertEquals(34.0, snap(33.6, DistanceUnit.Km))
-        assertEquals(50.0, snap(52.0, DistanceUnit.Km))
-        assertEquals(55.0, snap(53.0, DistanceUnit.Km))
-        assertEquals(160.0, snap(158.0, DistanceUnit.Km))
-        assertEquals(95.0, snap(97.4, DistanceUnit.Mi))
-        // No binary noise leaks into the value that is sent to the API.
-        assertEquals(0.5, snap(0.1 + 0.2, DistanceUnit.Km))
-        assertEquals(3.3, snap(1.1 * 3, DistanceUnit.Km))
-        assertEquals(0.1, Radius.step(4.9))
-        assertEquals(0.5, Radius.step(5.0))
-        assertEquals(1.0, Radius.step(20.0))
-        assertEquals(5.0, Radius.step(50.0))
-    }
-
-    @Test
-    fun `accessibility steps follow the same grid`() {
-        fun step(value: Double, direction: Int, unit: DistanceUnit = DistanceUnit.Km) = Radius(value, unit).stepped(direction).value
-        assertEquals(2.1, step(2.0, 1))
-        assertEquals(1.9, step(2.0, -1))
-        assertEquals(5.5, step(5.0, 1))
-        assertEquals(4.9, step(5.0, -1))
-        assertEquals(5.0, step(5.5, -1))
-        assertEquals(55.0, step(50.0, 1))
-        assertEquals(49.0, step(50.0, -1))
-        assertEquals(19.5, step(20.0, -1))
-        assertEquals(160.0, step(160.0, 1))
-        assertEquals(0.3, step(0.3, -1, DistanceUnit.Mi))
-    }
-
-    @Test
-    fun `radius scale is non linear and round trips`() {
-        for (unit in DistanceUnit.entries) {
-            val stops = RadiusScale.stops(unit)
-            assertEquals(unit.radiusRange.start, stops.first())
-            assertEquals(unit.radiusRange.endInclusive, stops.last())
-            assertEquals(stops.sorted(), stops)
-            assertEquals(stops.size, stops.toSet().size)
-            // Steps: 0.1 below 5, 0.5 to 20, 1 to 50, 5 above.
-            for ((a, b) in stops.zipWithNext()) {
-                assertTrue(abs((b - a) - RadiusScale.step(a)) < 1e-9, "$a → $b")
-            }
-            // Every stop survives position → value → position.
-            for (stop in stops) {
-                val position = RadiusScale.position(stop, unit)
-                assertTrue(position in 0.0..1.0, "position of $stop")
-                assertEquals(stop, RadiusScale.value(position, unit), "round trip of $stop $unit")
-            }
-        }
-        assertEquals(0.5, RadiusScale.value(0.0, DistanceUnit.Km))
-        assertEquals(160.0, RadiusScale.value(1.0, DistanceUnit.Km))
-        assertEquals(100.0, RadiusScale.value(1.0, DistanceUnit.Mi))
-        assertEquals(0.5, RadiusScale.value(-3.0, DistanceUnit.Km))
-        assertEquals(0.5, RadiusScale.value(Double.NaN, DistanceUnit.Km))
-        // Walkable distances get more than a third of the slider's travel.
-        assertTrue(RadiusScale.position(5.0, DistanceUnit.Km) > 0.35)
-        assertTrue(RadiusScale.position(50.0, DistanceUnit.Km) < 0.85)
-        assertTrue(RadiusScale.stops(DistanceUnit.Km).contains(4.9))
-        assertFalse(RadiusScale.stops(DistanceUnit.Km).contains(5.1))
-    }
-
-    @Test
-    fun `radius hint depends on the travel mode`() {
-        assertEquals("≈ 25 min on foot", Radius(2.0, DistanceUnit.Km).travelHint(TravelMode.Walk))
-        assertEquals("≈ 1 h 3 min on foot", Radius(5.0, DistanceUnit.Km).travelHint(TravelMode.Walk))
-        assertNull(Radius(5.5, DistanceUnit.Km).travelHint(TravelMode.Walk))
-        assertNotNull(Radius(3.0, DistanceUnit.Mi).travelHint(TravelMode.Walk))
-        assertNull(Radius(3.1, DistanceUnit.Mi).travelHint(TravelMode.Walk))
-        // Driving at 50 km/h.
-        assertEquals("≈ 1 h by car", Radius(50.0, DistanceUnit.Km).travelHint(TravelMode.Drive))
-        assertEquals("≈ 3 min by car", Radius(2.0, DistanceUnit.Km).travelHint(TravelMode.Drive))
-        assertEquals("≈ 3 h 14 min by car", Radius(100.0, DistanceUnit.Mi).travelHint(TravelMode.Drive))
-    }
-
-    @Test
-    fun `unit system basics`() {
-        assertEquals(DistanceUnit.Km, UnitSystem.Metric.distanceUnit)
-        assertEquals(DistanceUnit.Mi, UnitSystem.Imperial.distanceUnit)
-        assertEquals(UnitSystem.Imperial, UnitSystem.of(DistanceUnit.Mi))
-        assertEquals(UnitSystem.Metric, UnitSystem.of(DistanceUnit.Km))
-        assertEquals(listOf("KM", "MI"), UnitSystem.entries.map { it.label })
-        assertEquals(Radius(2.0, DistanceUnit.Km), UnitSystem.Metric.defaultRadius)
-        assertEquals(Radius(1.2, DistanceUnit.Mi), UnitSystem.Imperial.defaultRadius)
-        assertEquals(0.5..160.0, DistanceUnit.Km.radiusRange)
-        assertEquals(0.3..100.0, DistanceUnit.Mi.radiusRange)
-        // Both ranges sit inside what the API accepts.
-        for (unit in DistanceUnit.entries) {
-            assertTrue(Radius(unit.radiusRange.start, unit).isValid, "$unit lower bound")
-            assertTrue(Radius(unit.radiusRange.endInclusive, unit).isValid, "$unit upper bound")
-        }
-    }
-
-    @Test
-    fun `first run units follow the locale`() {
-        val cases = listOf(
-            "en-US" to UnitSystem.Imperial, "en-GB" to UnitSystem.Imperial, "pt-PT" to UnitSystem.Metric,
-            "de-DE" to UnitSystem.Metric, "en-CA" to UnitSystem.Metric, "ja-JP" to UnitSystem.Metric,
-        )
-        for ((tag, expected) in cases) assertEquals(expected, UnitSystem.default(Locale.forLanguageTag(tag)), tag)
-    }
-
-    @Test
-    fun `temperature follows the units`() {
-        val weather = Weather(21.6, 70.9, "Clear")
-        assertEquals("22°", Format.temperature(weather, TemperatureUnit.Celsius))
-        assertEquals("71°", Format.temperature(weather, TemperatureUnit.Fahrenheit))
-        assertEquals("—", Format.temperature(null, TemperatureUnit.Celsius))
-    }
-
-    @Test
-    fun `radius codable matches the contract`() {
-        val text = OdysseyJson.encodeToString(Radius.serializer(), Radius(2.5, DistanceUnit.Mi))
-        val obj = OdysseyJson.parseToJsonElement(text).jsonObject
-        assertEquals(2.5, obj["value"]!!.jsonPrimitive.double)
-        assertEquals("mi", obj["unit"]!!.jsonPrimitive.content)
-        assertEquals(Radius(2.5, DistanceUnit.Mi), OdysseyJson.decodeFromString(Radius.serializer(), text))
+    fun `Fahrenheit only where people use it`() {
+        val warm = listOf("en-US", "en-BS", "es-BZ", "en-KY", "en-PW", "en-LR", "en-FM", "en-MH")
+        for (tag in warm) assertEquals(TemperatureUnit.Fahrenheit, TemperatureUnit.default(Locale.forLanguageTag(tag)), tag)
+        for (tag in listOf("en-GB", "de-DE", "ja-JP", "my-MM", "en", "")) assertEquals(TemperatureUnit.Celsius, TemperatureUnit.default(Locale.forLanguageTag(tag)), tag)
     }
 
     // endregion
 
-    // region WallClock
+    // region Directions
 
-    private val lisbon = ZoneId.of("Europe/Lisbon")
+    private val to = MapPlace(Coordinate(38.7139, -9.1334), "ChIJabc")
 
-    @Test
-    fun `local time string from a moment uses the zone`() {
-        // 2026-09-20T13:20:00Z is 14:20 in Lisbon (WEST, UTC+1).
-        val moment = Instant.ofEpochSecond(1_789_910_400)
-        val clock = WallClock.of(moment, lisbon)
-        assertEquals("2026-09-20T14:20", clock.localTimeString)
-        assertEquals("2026-09-20", clock.dateKey)
-        assertEquals("14:20", clock.clockText)
-        assertEquals(860, clock.minutesOfDay)
-
-        assertEquals("2026-09-20T22:20", WallClock.of(moment, ZoneId.of("Asia/Tokyo")).localTimeString)
+    private fun query(url: String) = URI(url).rawQuery.split("&").associate {
+        it.substringBefore("=") to URLDecoder.decode(it.substringAfter("="), "UTF-8")
     }
 
     @Test
-    fun `zero pads every field`() {
-        assertEquals("2026-01-05T07:03", WallClock(2026, 1, 5, 7, 3).localTimeString)
-    }
-
-    @Test
-    fun `parses and round trips`() {
-        val clock = assertNotNull(WallClock.parse("2026-09-20T14:20"))
-        assertEquals(Fixtures.afternoon, clock)
-        assertEquals(clock, WallClock.parse(clock.localTimeString))
-        assertNotNull(WallClock.parse("2028-02-29T00:00"))
-    }
-
-    @Test
-    fun `rejects invalid local time`() {
-        val cases = listOf(
-            "", "2026-09-20", "2026-09-20 14:20", "2026-09-20T14:20:00", "2026-9-20T14:20", "2026-13-01T10:00",
-            "2026-02-30T10:00", "2027-02-29T10:00", "2026-09-20T24:00", "2026-09-20T14:60", "abcd-ef-ghTij:kl",
+    fun `start where the phone is so that no position is in the link`() {
+        val url = Format.directionsUrl(to, TravelMode.Walk)
+        assertEquals("https://www.google.com/maps/dir/", url.substringBefore("?"))
+        assertEquals(
+            mapOf("api" to "1", "destination" to "38.7139,-9.1334", "destination_place_id" to "ChIJabc", "travelmode" to "walking"),
+            query(url),
         )
-        for (text in cases) assertNull(WallClock.parse(text), "'$text'")
     }
 
     @Test
-    fun `converts back to a moment`() {
-        assertEquals(Instant.ofEpochSecond(1_789_910_400), Fixtures.afternoon.toInstant(lisbon))
+    fun `without a way of getting there Google Maps chooses one`() {
+        assertEquals(setOf("api", "destination", "destination_place_id"), query(Format.directionsUrl(to, null)).keys)
     }
 
     @Test
-    fun ordering() {
-        val earlier = WallClock(2026, 9, 20, 9, 0)
-        assertTrue(earlier < Fixtures.afternoon)
-        assertTrue(Fixtures.afternoon < WallClock(2026, 9, 21, 0, 0))
+    fun `from one stop to the next, by car`() {
+        val query = query(Format.directionsUrl(to, TravelMode.Drive, MapPlace(Coordinate(38.7118, -9.13), "ChIJdef")))
+        assertEquals(listOf("38.7118,-9.13", "ChIJdef", "driving"), listOf(query["origin"], query["origin_place_id"], query["travelmode"]))
     }
 
-    // endregion
-
-    // region A plan's date, worded the same as the web
-
     @Test
-    fun `plan date reads as a day and a month`() {
-        assertEquals("Mon 5 Oct", Format.planDate("2026-10-05"))
-        assertEquals("Thu 1 Jan", Format.planDate("2026-01-01"))
+    fun `leaves out made-up place ids`() {
+        val url = Format.directionsUrl(to.copy(id = "mock-museum-1"), TravelMode.Walk, MapPlace(Coordinate(1.0, 2.0), "mock-2"))
+        assertFalse("place_id" in url)
     }
 
-    // A plan shared from the phone is read on the web and the other way round, so a date that
-    // cannot be parsed is passed through rather than guessed at.
     @Test
-    fun `plan date leaves anything unparseable alone`() {
-        assertEquals("", Format.planDate(""))
-        assertEquals("tomorrow", Format.planDate("tomorrow"))
-        assertEquals("2026-13-01", Format.planDate("2026-13-01"))
+    fun `an id is escaped, and cannot add to the link`() {
+        val odd = "a&b=c d#e/é"
+        assertEquals(odd, query(Format.directionsUrl(to.copy(id = odd), TravelMode.Walk))["destination_place_id"])
+        assertEquals("a%2Fb%3Fc", Url.pathSegment("a/b?c"))
     }
 
     // endregion

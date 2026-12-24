@@ -1,7 +1,6 @@
 import Foundation
 
-// "Plan my day" — wire models for POST /v1/plans, plus the pure helpers the plan view needs:
-// polyline decoding and display formatting. The PDF is the website's; the app shares a link.
+// "Plan my day" — wire models for POST /v1/plans and its PDF, and the decoding of the route's line.
 
 // MARK: - Request
 
@@ -17,16 +16,16 @@ public struct PlanOrigin: Codable, Sendable, Equatable {
     }
 }
 
-/// A venue's `hours` exactly as the contract's request shows it (no display text).
+/// Of a venue's hours only what a plan needs: `today` holds the windows of the date being planned.
 public struct PlanStopHours: Codable, Sendable, Equatable {
     public var status: HoursStatus
     public var alwaysOpen: Bool
     public var today: [HoursWindow]
 
-    public init(_ hours: Hours) {
-        status = hours.status
-        alwaysOpen = hours.alwaysOpen
-        today = hours.today
+    public init(status: HoursStatus, alwaysOpen: Bool, today: [HoursWindow]) {
+        self.status = status
+        self.alwaysOpen = alwaysOpen
+        self.today = today
     }
 }
 
@@ -37,39 +36,74 @@ public struct PlanRequestStop: Codable, Sendable, Equatable {
     public var lat: Double
     public var lng: Double
     public var hours: PlanStopHours
-    /// Passed through as received so the plan can show where to go, why, and what to try. All optional; the stop echoes them back.
+    /// The stay the person chose, 15 to 480. Wins over the advice.
+    public var dwellMinutes: Int?
+    /// Passed through as received so the plan can show where to go, why, and what to try. All
+    /// optional; the stop echoes them back.
     public var address: String?
     public var knownFor: String?
     public var tryThis: [TryThis]?
 
-    public init(venue: Venue) {
+    /// A picked place as a plan is asked for with it, for the day and time `at`.
+    public init(venue: Venue, at time: WallClock, dwellMinutes: Int? = nil) {
         id = venue.id
-        name = venue.name
-        kind = venue.kind
+        name = String(venue.name.prefix(160))
+        kind = String(venue.kind.prefix(80))
         lat = venue.location.lat
         lng = venue.location.lng
-        hours = PlanStopHours(venue.hours)
+        let status: HoursStatus = switch HoursLogic.status(venue.hours, at: time).kind {
+        case .open: .open
+        case .soon: .closingSoon
+        case .later, .closed: .closed
+        case .unknown: .unknown
+        }
+        // The hours of the day being planned, which need not be the day that was searched for. Shut
+        // on that day is shut, also for a place that is open around the clock on all others.
+        let today = HoursLogic.windows(venue.hours, on: time.dateKey)
+        hours = PlanStopHours(status: status, alwaysOpen: venue.hours.alwaysOpen && today?.isEmpty != true, today: today ?? [])
+        self.dwellMinutes = dwellMinutes
         address = venue.address.map { String($0.prefix(240)) }
         knownFor = venue.knownFor.map { String($0.prefix(160)) }
-        tryThis = venue.tryThis.isEmpty ? nil : Array(venue.tryThis.prefix(3))
+        tryThis = Array(venue.tryThis.prefix(3))
     }
 }
 
 public struct PlanRequest: Codable, Sendable, Equatable {
-    /// The traveller's real position: start and end of the loop.
+    /// Where the day starts and ends.
     public var origin: PlanOrigin
     public var localTime: String
     public var mode: TravelMode
-    /// Only affects clock times the server writes into notes; omitted = 24h.
+    /// The stops stay in the order given, and no model is asked. Omitted = false.
+    public var keepOrder: Bool?
+    /// Only affects clock times the server writes into its sentences; omitted = 24h.
     public var timeFormat: TimeFormat?
+    /// 2 to 8 (1 to 8 with `keepOrder`), unique ids.
     public var stops: [PlanRequestStop]
 
-    public init(origin: PlanOrigin, localTime: String, mode: TravelMode, timeFormat: TimeFormat? = nil, stops: [PlanRequestStop]) {
+    public init(
+        origin: PlanOrigin, localTime: String, mode: TravelMode, keepOrder: Bool? = nil,
+        timeFormat: TimeFormat? = nil, stops: [PlanRequestStop]
+    ) {
         self.origin = origin
         self.localTime = localTime
         self.mode = mode
+        self.keepOrder = keepOrder
         self.timeFormat = timeFormat
         self.stops = stops
+    }
+}
+
+public struct PlanPdfRequest: Codable, Sendable, Equatable {
+    public var units: UnitSystem
+    public var timeFormat: TimeFormat?
+    public var locationLabel: String
+    public var plan: DayPlan
+
+    public init(units: UnitSystem, timeFormat: TimeFormat? = nil, locationLabel: String, plan: DayPlan) {
+        self.units = units
+        self.timeFormat = timeFormat
+        self.locationLabel = locationLabel
+        self.plan = plan
     }
 }
 
@@ -88,10 +122,16 @@ public struct PlanStop: Codable, Sendable, Equatable, Identifiable {
     /// The leg TO this stop.
     public var travelMinutes: Int
     public var distanceMeters: Double
+    /// When the visit starts. `waitMinutes` is already in it: never add the two.
     public var arrive: String
     public var depart: String
+    /// At the door before it opens.
     public var waitMinutes: Int
+    /// Already shortened when the place closes before the stay is over.
     public var dwellMinutes: Int
+    /// The stay before it was shortened: the number to send back as `dwellMinutes`.
+    public var intendedMinutes: Int
+    /// "" for a day changed by hand: the note from before is kept, by `id`.
     public var note: String
     public var warning: String?
 
@@ -99,7 +139,7 @@ public struct PlanStop: Codable, Sendable, Equatable, Identifiable {
         id: String, order: Int, name: String, kind: String, location: Coordinate,
         address: String? = nil, knownFor: String? = nil, tryThis: [TryThis] = [], travelMinutes: Int,
         distanceMeters: Double, arrive: String, depart: String, waitMinutes: Int = 0, dwellMinutes: Int,
-        note: String = "", warning: String? = nil
+        intendedMinutes: Int? = nil, note: String = "", warning: String? = nil
     ) {
         self.id = id
         self.order = order
@@ -115,6 +155,7 @@ public struct PlanStop: Codable, Sendable, Equatable, Identifiable {
         self.depart = depart
         self.waitMinutes = waitMinutes
         self.dwellMinutes = dwellMinutes
+        self.intendedMinutes = intendedMinutes ?? dwellMinutes
         self.note = note
         self.warning = warning
     }
@@ -135,6 +176,7 @@ public struct PlanStop: Codable, Sendable, Equatable, Identifiable {
         depart = try container.decode(String.self, forKey: .depart)
         waitMinutes = try container.decodeIfPresent(Int.self, forKey: .waitMinutes) ?? 0
         dwellMinutes = try container.decode(Int.self, forKey: .dwellMinutes)
+        intendedMinutes = try container.decodeIfPresent(Int.self, forKey: .intendedMinutes) ?? dwellMinutes
         note = try container.decodeIfPresent(String.self, forKey: .note) ?? ""
         warning = try container.decodeIfPresent(String.self, forKey: .warning)
     }
@@ -156,7 +198,8 @@ public struct PlanMeta: Codable, Sendable, Equatable {
     public struct Providers: Codable, Sendable, Equatable {
         public var llm: String?
         public var routing: String?
-        /// `llm` when the model's order was kept, `optimizer` when it was corrected.
+        /// `llm` when the model's order was kept, `optimizer` when it was corrected, `person` for
+        /// a day changed by hand.
         public var orderedBy: String?
 
         public init(llm: String? = nil, routing: String? = nil, orderedBy: String? = nil) {
@@ -174,9 +217,11 @@ public struct PlanMeta: Codable, Sendable, Equatable {
 }
 
 public struct DayPlan: Codable, Sendable, Equatable {
-    public var headline: String
+    /// Nil for a day changed by hand.
+    public var headline: String?
     public var mode: TravelMode
     public var date: String
+    /// When to leave. It can be later than the time asked for, so comparing the two says nothing.
     public var startTime: String
     public var endTime: String
     public var endsNextDay: Bool
@@ -193,7 +238,7 @@ public struct DayPlan: Codable, Sendable, Equatable {
     public var meta: PlanMeta?
 
     public init(
-        headline: String, mode: TravelMode, date: String, startTime: String, endTime: String, endsNextDay: Bool = false,
+        headline: String? = nil, mode: TravelMode, date: String, startTime: String, endTime: String, endsNextDay: Bool = false,
         totalMinutes: Int, travelMinutes: Int, visitMinutes: Int, waitMinutes: Int = 0, distanceMeters: Double,
         stops: [PlanStop], returnLeg: PlanReturnLeg, encodedPolyline: String? = nil, meta: PlanMeta? = nil
     ) {
@@ -221,23 +266,6 @@ public struct DayPlan: Codable, Sendable, Equatable {
             return decoded
         }
         return [origin] + stops.map(\.location) + [origin]
-    }
-}
-
-/// The decoded plan plus the exact JSON it came in, for anything that needs the plan "as
-/// received", including fields this client does not model.
-public struct PlanResult: Sendable, Equatable {
-    public var plan: DayPlan
-    public var rawJSON: Data
-
-    public init(plan: DayPlan, rawJSON: Data) {
-        self.plan = plan
-        self.rawJSON = rawJSON
-    }
-
-    /// For fakes and previews: the raw JSON is this client's own encoding.
-    public init(plan: DayPlan) {
-        self.init(plan: plan, rawJSON: (try? JSONEncoder().encode(plan)) ?? Data("{}".utf8))
     }
 }
 
@@ -277,86 +305,5 @@ public enum Polyline {
             coordinates.append(coordinate)
         }
         return coordinates
-    }
-}
-
-// MARK: - Display
-
-/// Everything the plan view prints, in the chosen units.
-public struct PlanPresentation: Sendable, Equatable {
-    public struct Tile: Sendable, Equatable, Identifiable {
-        public var label: String
-        public var value: String
-        public var caption: String?
-        public var id: String { label }
-    }
-
-    public struct Stop: Sendable, Equatable, Identifiable {
-        public var id: String
-        public var indexText: String
-        public var name: String
-        public var kind: String
-        /// Muted mono line above the card: `12 min · 950 m`.
-        public var legText: String
-        /// `10:12–11:42`
-        public var timesText: String
-        /// `1 h 30 min here`
-        public var dwellText: String
-        /// Muted line under the name; nil when the API sent none.
-        public var address: String?
-        /// `Known for …` / `Try …`, compact, nil when empty.
-        public var knownForText: String?
-        public var tryText: String?
-        public var note: String
-        public var warning: String?
-        public var isFocused: Bool
-    }
-
-    public var headline: String
-    public var tiles: [Tile]
-    public var stops: [Stop]
-    /// `14 min · 1.1 km · home by 15:35`
-    public var returnText: String
-    public var mode: TravelMode
-
-    /// Waits this long get a client-built warning with the opening time in the user's format.
-    public static let longWaitMinutes = 20
-
-    public init(plan: DayPlan, unit: DistanceUnit, timeFormat: TimeFormat = .h24, focusedStopID: String? = nil) {
-        func clock(_ text: String) -> String { Format.clock(text, timeFormat) }
-        headline = plan.headline
-        mode = plan.mode
-        let end = plan.endsNextDay ? "\(clock(plan.endTime)) +1" : clock(plan.endTime)
-        tiles = [
-            Tile(label: "Start → back", value: "\(clock(plan.startTime)) → \(end)", caption: nil),
-            Tile(label: "Total", value: Format.walk(minutes: plan.totalMinutes),
-                 caption: plan.waitMinutes > 0 ? "\(Format.walk(minutes: plan.waitMinutes)) waiting" : "\(Format.walk(minutes: plan.visitMinutes)) visiting"),
-            Tile(label: plan.mode == .walk ? "Walking" : "Driving", value: Format.walk(minutes: plan.travelMinutes), caption: nil),
-            Tile(label: "Distance", value: Format.distance(meters: plan.distanceMeters, unit: unit), caption: nil),
-        ]
-        stops = plan.stops.enumerated().map { offset, stop in
-            var warning = stop.warning?.isEmpty == false ? stop.warning : nil
-            // The API's wait warning carries a 24-hour time; rebuild it in the user's format.
-            if stop.waitMinutes >= Self.longWaitMinutes, let arrive = HoursLogic.minutes(stop.arrive) {
-                let opens = Format.clock(minutes: arrive + stop.waitMinutes, timeFormat)
-                warning = "Opens at \(opens) — about \(Format.walk(minutes: stop.waitMinutes)) to wait."
-            }
-            return Stop(
-                id: stop.id,
-                indexText: Format.index(stop.order > 0 ? stop.order : offset + 1),
-                name: stop.name,
-                kind: stop.kind,
-                legText: "\(Format.walk(minutes: stop.travelMinutes)) · \(Format.distance(meters: stop.distanceMeters, unit: unit))",
-                timesText: "\(clock(stop.arrive))–\(clock(stop.depart))",
-                dwellText: "\(Format.walk(minutes: stop.dwellMinutes)) here",
-                address: stop.address?.isEmpty == false ? stop.address : nil,
-                knownForText: stop.knownFor?.isEmpty == false ? "Known for \(stop.knownFor!)" : nil,
-                tryText: stop.tryThis.isEmpty ? nil : "Try \(stop.tryThis.map(\.name).joined(separator: " · "))",
-                note: stop.note,
-                warning: warning,
-                isFocused: stop.id == focusedStopID
-            )
-        }
-        returnText = "\(Format.walk(minutes: plan.returnLeg.travelMinutes)) · \(Format.distance(meters: plan.returnLeg.distanceMeters, unit: unit)) · home by \(clock(plan.returnLeg.arrive))"
     }
 }

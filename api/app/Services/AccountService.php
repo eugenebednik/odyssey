@@ -62,11 +62,17 @@ class AccountService
      * the hosted trips, every member row in them and the saved plans with it. In the trips of
      * others it would only forget whose row it is, and the name and the last position would stay:
      * those rows go first, as when the person leaves, and so does the name on a day they added.
+     *
+     * @param  list<TripMember>  $held  the rows this person holds a pass for. One from before they
+     *                                  signed in is nobody's yet, and only the pass says it is theirs;
+     *                                  one of somebody else's account stays.
      */
-    public function delete(User $user): void
+    public function delete(User $user, array $held = []): void
     {
-        DB::transaction(function () use ($user): void {
-            foreach (TripMember::where('user_id', $user->id)->get() as $member) {
+        DB::transaction(function () use ($user, $held): void {
+            $nobodys = array_filter($held, fn (TripMember $member) => $member->user_id === null);
+
+            foreach (TripMember::where('user_id', $user->id)->get()->merge($nobodys) as $member) {
                 $member->forgetWhoSetTheDay();
                 $member->delete();
             }

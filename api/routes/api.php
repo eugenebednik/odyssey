@@ -45,6 +45,8 @@ Route::prefix('v1')->middleware('throttle:global')->group(function (): void {
             Route::delete('/me', [AuthController::class, 'destroy']);
             Route::post('/trips', [TripController::class, 'store']);
             Route::get('/trips', [TripController::class, 'index']);
+            // Days kept in an account: no client offers it, and nothing new is taken (410). What is
+            // there can still be read and deleted.
             Route::post('/plans/saved', [SavedPlanController::class, 'store']);
             Route::get('/plans/saved', [SavedPlanController::class, 'index']);
             Route::delete('/plans/saved/{plan}', [SavedPlanController::class, 'destroy']);
@@ -54,6 +56,12 @@ Route::prefix('v1')->middleware('throttle:global')->group(function (): void {
         // membership on the routes below.
         Route::post('/trips/{code}/join', [TripMemberController::class, 'join']);
 
+        // Asked by whoever opens an invite, before they join. The trip limiter counts a caller
+        // without a pass by address, so codes cannot be tried faster here than anywhere else.
+        Route::get('/trips/{code}/open', [TripMemberController::class, 'open'])
+            ->middleware('throttle:trip')
+            ->withoutMiddleware('throttle:global');
+
         // Reading the map and sending a position are limited per member, not per IP, so that a
         // group on one hotel wifi is not throttled for travelling together. Joining stays under
         // the IP limit: minting passes is the part worth rationing by address.
@@ -61,11 +69,12 @@ Route::prefix('v1')->middleware('throttle:global')->group(function (): void {
             ->withoutMiddleware('throttle:global')
             ->group(function (): void {
                 Route::get('/trips/{code}', [TripController::class, 'show']);
+                Route::patch('/trips/{code}', [TripController::class, 'update']);
                 Route::put('/trips/{code}/plan', [TripController::class, 'sharePlan']);
                 Route::delete('/trips/{code}/plan', [TripController::class, 'unsharePlan']);
                 Route::delete('/trips/{code}', [TripController::class, 'destroy']);
                 Route::put('/trips/{code}/me/position', [TripMemberController::class, 'position']);
-                Route::post('/trips/{code}/me/route', [TripMemberController::class, 'route']);
+                Route::post('/trips/{code}/me/route', [TripMemberController::class, 'route'])->middleware('throttle:trip_route');
                 Route::delete('/trips/{code}/me/position', [TripMemberController::class, 'stopSharing']);
                 Route::delete('/trips/{code}/me', [TripMemberController::class, 'leave']);
             });

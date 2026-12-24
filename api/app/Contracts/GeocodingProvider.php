@@ -6,7 +6,11 @@ use App\Domain\Coordinates;
 
 interface GeocodingProvider
 {
-    /** @return list<array{label: string, lat: float, lng: float}> best match first, at most 5 */
+    /**
+     * "detail" says which of several places with one name it is: "Illinois, United States".
+     *
+     * @return list<array{label: string, detail: ?string, lat: float, lng: float}> best match first, at most 5
+     */
     public function search(string $query): array;
 
     /** A short human label ("Alfama · Lisbon") or null when nothing is known. */

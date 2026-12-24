@@ -1,71 +1,46 @@
 import { describe, expect, it } from 'vitest'
 import {
-  fitPoints, MIN_FIT_ZOOM,
-  DRAG_THRESHOLD, MAX_ZOOM, MIN_ZOOM, centerAfterReveal, createCameraTracker, createPanZoom, isAway, isInSafeArea, panelPadding,
-  revealDelta, safeCenterShift,
+  createCameraTracker, createPanZoom, DRAG_THRESHOLD, fit, freeArea, freeRect, isAway, MAX_ZOOM, MIN_FIT_ZOOM, MIN_ZOOM,
+  safeCenterShift,
 } from '~/lib/mapCamera'
 
 const size = { width: 1200, height: 800 }
 
-describe('panel padding', () => {
-  it('desktop clears the 410px console (+20 inset) and, when open, the detail card', () => {
-    const base = panelPadding({ mobile: false, sheetHeight: 0, hasDetail: false, hasLocation: true })
-    expect(base.left).toBeGreaterThanOrEqual(430)
-    const withDetail = panelPadding({ mobile: false, sheetHeight: 0, hasDetail: true, hasLocation: true })
-    expect(withDetail.right - base.right).toBe(340)
+describe('the part of the map nothing lies over', () => {
+  const map = { left: 0, top: 0, right: 1200, bottom: 800 }
+
+  it('beside a column, however wide the text makes it', () => {
+    expect(freeArea(map, [{ left: 0, top: 0, right: 440, bottom: 800 }])).toEqual({ top: 28, right: 28, bottom: 28, left: 468 })
+    expect(freeArea(map, [{ left: 0, top: 0, right: 560, bottom: 800 }], 10).left).toBe(570)
   })
 
-  it('desktop clears the group-trip dock while it is open, and the card when that is showing instead', () => {
-    const base = panelPadding({ mobile: false, sheetHeight: 0, hasDetail: false, hasLocation: true })
-    const docked = panelPadding({ mobile: false, sheetHeight: 0, hasDetail: false, hasLocation: true, hasDock: true })
-    expect(docked.right - base.right).toBe(360)
-    // A venue card folds the dock away: the card's width is what the camera has to clear.
-    const card = panelPadding({ mobile: false, sheetHeight: 0, hasDetail: true, hasLocation: true, hasDock: true })
-    expect(card.right - base.right).toBe(340)
+  it('between the bar at the top and the sheet at the bottom of a phone', () => {
+    const phone = { left: 0, top: 0, right: 390, bottom: 844 }
+    const bar = { left: 12, top: 12, right: 378, bottom: 60 }
+    const sheet = { left: 0, top: 460, right: 390, bottom: 844 }
+    expect(freeArea(phone, [bar, sheet], 20)).toEqual({ top: 80, right: 20, bottom: 404, left: 20 })
+    // The order they are given in makes no difference.
+    expect(freeArea(phone, [sheet, bar], 20)).toEqual(freeArea(phone, [bar, sheet], 20))
   })
 
-  it('mobile clears the pills / prompt and follows the sheet height', () => {
-    const half = panelPadding({ mobile: true, sheetHeight: 320, hasDetail: false, hasLocation: true })
-    const selected = panelPadding({ mobile: true, sheetHeight: 440, hasDetail: true, hasLocation: true })
-    expect(half.bottom).toBeGreaterThanOrEqual(320)
-    expect(selected.bottom - half.bottom).toBe(120)
-    expect(half.top).toBeGreaterThanOrEqual(170)
+  it('on a map that does not begin at the corner of the page', () => {
+    const map = { left: 100, top: 50, right: 1100, bottom: 750 }
+    expect(freeArea(map, [{ left: 0, top: 0, right: 400, bottom: 900 }], 0)).toEqual({ top: 0, right: 0, bottom: 0, left: 300 })
   })
 
-  it('reserves nothing for panels that are not on screen (gate)', () => {
-    expect(panelPadding({ mobile: false, sheetHeight: 0, hasDetail: false, hasLocation: false }).left).toBeLessThan(100)
-    expect(panelPadding({ mobile: true, sheetHeight: 150, hasDetail: false, hasLocation: false }).bottom).toBeLessThan(100)
+  it('is the whole map when nothing covers it, and when everything does', () => {
+    expect(freeArea(map, [], 0)).toEqual({ top: 0, right: 0, bottom: 0, left: 0 })
+    expect(freeArea(map, [{ left: 0, top: -50, right: 1200, bottom: 0 }], 0)).toEqual({ top: 0, right: 0, bottom: 0, left: 0 })
+    expect(freeArea(map, [{ left: -10, top: -10, right: 1300, bottom: 900 }])).toEqual({ top: 0, right: 0, bottom: 0, left: 0 })
+  })
+
+  it('and as a rectangle, for the names on the pins', () => {
+    expect(freeRect(size, { top: 80, right: 40, bottom: 40, left: 480 })).toEqual({ left: 480, top: 80, right: 1160, bottom: 760 })
   })
 })
 
-describe('reveal', () => {
+describe('away', () => {
   const padding = { top: 80, right: 40, bottom: 40, left: 480 }
-
-  it('leaves the camera alone when the point is already visible', () => {
-    expect(isInSafeArea({ x: 700, y: 400 }, size, padding)).toBe(true)
-    expect(revealDelta({ x: 700, y: 400 }, size, padding)).toBeNull()
-  })
-
-  it('slides a point hidden under the console to the middle of the free area', () => {
-    const point = { x: 200, y: 400 }
-    expect(isInSafeArea(point, size, padding)).toBe(false)
-    const delta = revealDelta(point, size, padding)!
-    const shift = safeCenterShift(padding)
-    expect({ x: point.x + delta.x, y: point.y + delta.y }).toEqual({ x: size.width / 2 + shift.x, y: size.height / 2 + shift.y })
-    expect(point.x + delta.x).toBe(820) // centre of 480…1160
-  })
-
-  it('handles points beyond the screen edge', () => {
-    expect(revealDelta({ x: 1500, y: -200 }, size, padding)).not.toBeNull()
-  })
-
-  it('force (re-centre) moves even a visible point', () => {
-    expect(revealDelta({ x: 700, y: 400 }, size, padding, true)).toEqual({ x: 120, y: 20 })
-  })
-
-  it('expresses the move as a new camera centre', () => {
-    expect(centerAfterReveal({ x: 120, y: 20 }, size)).toEqual({ x: 480, y: 380 })
-  })
 
   it('isAway: true once the user dot drifts off its framed spot', () => {
     expect(isAway({ x: 820, y: 420 }, size, padding)).toBe(false)
@@ -89,6 +64,14 @@ describe('camera tracker (live map)', () => {
     t.onCameraChange() // zoom_changed fired by fitBounds
     t.onIdle(true)
     expect(t.panned.value).toBe(false)
+  })
+
+  it('a drag is never the app, even while an idle is still missing', () => {
+    const t = createCameraTracker()
+    t.beginProgrammatic() // a fit that changed nothing: no idle follows
+    t.onCameraChange(true)
+    t.onIdle(true)
+    expect(t.panned.value).toBe(true)
   })
 
   it('a zoom that keeps the user in place does not count as panning away', () => {
@@ -199,7 +182,7 @@ describe('pan / zoom (placeholder map)', () => {
   })
 })
 
-describe('fitPoints (framing a day loop / a big radar on the placeholder map)', () => {
+describe('fit (framing a day or everyone in a trip on the placeholder map)', () => {
   const padding = { top: 80, right: 40, bottom: 40, left: 480 }
   const anchor = { x: 672, y: 432 }
   const onScreen = (p: { x: number; y: number }, view: { zoom: number; offset: { x: number; y: number } }) => ({
@@ -209,7 +192,7 @@ describe('fitPoints (framing a day loop / a big radar on the placeholder map)', 
 
   it('puts every point inside the area the panels leave free, centred', () => {
     const points = [{ x: 0, y: 0 }, { x: 900, y: -300 }, { x: -1200, y: 650 }]
-    const view = fitPoints(points, size, padding, anchor)!
+    const view = fit(points, size, padding, anchor)!
     for (const p of points.map((point) => onScreen(point, view))) {
       expect(p.x).toBeGreaterThanOrEqual(padding.left - 0.01)
       expect(p.x).toBeLessThanOrEqual(size.width - padding.right + 0.01)
@@ -221,10 +204,10 @@ describe('fitPoints (framing a day loop / a big radar on the placeholder map)', 
   })
 
   it('zooms far out for a huge loop, caps the zoom for a tiny one, and needs points', () => {
-    expect(fitPoints([{ x: 0, y: 0 }, { x: 400_000, y: 0 }], size, padding, anchor)!.zoom).toBeLessThan(0.01)
-    expect(fitPoints([{ x: 0, y: 0 }, { x: 4e9, y: 0 }], size, padding, anchor)!.zoom).toBe(MIN_FIT_ZOOM)
-    expect(fitPoints([{ x: 0, y: 0 }, { x: 1, y: 1 }], size, padding, anchor)!.zoom).toBe(MAX_ZOOM)
-    expect(fitPoints([], size, padding, anchor)).toBeNull()
+    expect(fit([{ x: 0, y: 0 }, { x: 400_000, y: 0 }], size, padding, anchor)!.zoom).toBeLessThan(0.01)
+    expect(fit([{ x: 0, y: 0 }, { x: 4e9, y: 0 }], size, padding, anchor)!.zoom).toBe(MIN_FIT_ZOOM)
+    expect(fit([{ x: 0, y: 0 }, { x: 1, y: 1 }], size, padding, anchor)!.zoom).toBe(MAX_ZOOM)
+    expect(fit([], size, padding, anchor)).toBeNull()
   })
 
   it('a fitted view below the wheel minimum can still be zoomed back in', () => {

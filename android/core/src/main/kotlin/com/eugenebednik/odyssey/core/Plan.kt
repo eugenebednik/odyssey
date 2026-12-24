@@ -4,19 +4,18 @@ import kotlin.math.abs
 import kotlin.math.pow
 import kotlinx.serialization.Serializable
 
-// "Plan my day": wire models for POST /v1/plans, plus the pure helpers the plan view needs:
-// polyline decoding and display formatting. The PDF is the website's; the app shares a link.
+// "Your day": wire models for POST /v1/plans and its PDF, and the polyline it draws. What is worked out from
+// a day is in DayPlanning.kt.
 
 // region Request
 
+/** [label] is read by the language model: left out for a place without a name. */
 @Serializable
 data class PlanOrigin(val lat: Double, val lng: Double, val label: String? = null)
 
-/** A venue's `hours` exactly as the contract's request shows it (no display text). */
+/** [today] holds the windows of the date being planned; `week` and `usual` stay out. */
 @Serializable
-data class PlanStopHours(val status: HoursStatus, val alwaysOpen: Boolean, val today: List<HoursWindow>) {
-    constructor(hours: Hours) : this(hours.status, hours.alwaysOpen, hours.today)
-}
+data class PlanStopHours(val status: HoursStatus, val alwaysOpen: Boolean, val today: List<HoursWindow>)
 
 @Serializable
 data class PlanRequestStop(
@@ -26,33 +25,39 @@ data class PlanRequestStop(
     val lat: Double,
     val lng: Double,
     val hours: PlanStopHours,
+    /** The stay the person chose, 15 to 480. Wins over the advice. */
+    val dwellMinutes: Int? = null,
     /** Passed through as received so the plan can show where to go, why, and what to try. The stop echoes them back. */
     val address: String? = null,
     val knownFor: String? = null,
-    val tryThis: List<TryThis>? = null,
-) {
-    constructor(venue: Venue) : this(
-        id = venue.id,
-        name = venue.name,
-        kind = venue.kind,
-        lat = venue.location.lat,
-        lng = venue.location.lng,
-        hours = PlanStopHours(venue.hours),
-        address = venue.address?.take(240),
-        knownFor = venue.knownFor?.take(160),
-        tryThis = venue.tryThis.takeIf { it.isNotEmpty() }?.take(3),
-    )
-}
+    val tryThis: List<TryThis> = emptyList(),
+)
 
 @Serializable
 data class PlanRequest(
-    /** The traveller's real position: start and end of the loop. */
+    /** Start and end of the loop. */
     val origin: PlanOrigin,
     val localTime: String,
     val mode: TravelMode,
-    /** Only affects clock times the server writes into notes; omitted = 24h. */
+    /** The stops stay in the order given, and no model is asked. Null = false. */
+    val keepOrder: Boolean? = null,
+    /** So the times inside the API's sentences (warnings, notes, headline) read in the person's clock. */
     val timeFormat: TimeFormat? = null,
+    /** 2–8 (1–8 with [keepOrder]), unique ids. */
     val stops: List<PlanRequestStop>,
+)
+
+// endregion
+
+// region PDF
+
+@Serializable
+data class PlanPdfRequest(
+    val units: UnitSystem,
+    val timeFormat: TimeFormat,
+    /** The name of the place it starts from, for the heading. */
+    val locationLabel: String,
+    val plan: DayPlan,
 )
 
 // endregion
@@ -73,13 +78,19 @@ data class PlanStop(
     /** The leg TO this stop. */
     val travelMinutes: Int,
     val distanceMeters: Double,
-    val arrive: String,
-    val depart: String,
+    /** When the visit starts. A wait at the door is already in it: never add [waitMinutes]. */
+    override val arrive: String,
+    override val depart: String,
+    /** At the door before it opens. */
     val waitMinutes: Int = 0,
+    /** Already shortened when the place closes before the stay is over. */
     val dwellMinutes: Int,
+    /** The stay before it was shortened: the number to send back as `dwellMinutes`. */
+    val intendedMinutes: Int = dwellMinutes,
+    /** "" for a day changed by hand: the note from before is kept, by [id]. */
     val note: String = "",
     val warning: String? = null,
-)
+) : TimedStop
 
 @Serializable
 data class PlanReturnLeg(val travelMinutes: Int, val distanceMeters: Double, val arrive: String)
@@ -90,17 +101,19 @@ data class PlanMeta(val providers: Providers? = null) {
     data class Providers(
         val llm: String? = null,
         val routing: String? = null,
-        /** `llm` when the model's order was kept, `optimizer` when it was corrected. */
+        /** `llm`: the model's order was kept; `optimizer`: it was corrected; `person`: made by hand. */
         val orderedBy: String? = null,
     )
 }
 
 @Serializable
 data class DayPlan(
-    val headline: String,
+    /** Null for a day changed by hand. */
+    val headline: String? = null,
     val mode: TravelMode,
-    val date: String,
-    val startTime: String,
+    override val date: String,
+    /** The time to leave. Later than the one asked for when the first place is not open yet. */
+    override val startTime: String,
     val endTime: String,
     val endsNextDay: Boolean = false,
     val totalMinutes: Int,
@@ -109,31 +122,12 @@ data class DayPlan(
     val waitMinutes: Int = 0,
     val distanceMeters: Double,
     /** In visiting order. */
-    val stops: List<PlanStop>,
+    override val stops: List<PlanStop>,
     val returnLeg: PlanReturnLeg,
-    /** Road geometry of the whole loop (Google encoded polyline, precision 5), or null. */
+    /** Road geometry of the whole loop (Google encoded polyline, precision 5); null → straight lines. */
     val encodedPolyline: String? = null,
     val meta: PlanMeta? = null,
-) {
-    /**
-     * The loop on the map: the road geometry when there is one, otherwise straight segments
-     * origin → stops → origin.
-     */
-    fun route(origin: Coordinate): List<Coordinate> {
-        val decoded = encodedPolyline?.let { Polyline.decode(it) }
-        if (decoded != null && decoded.size >= 2) return decoded
-        return listOf(origin) + stops.map { it.location } + listOf(origin)
-    }
-}
-
-/**
- * The decoded plan plus the exact JSON it came in, for anything that needs the plan "as
- * received", including fields this client does not model.
- */
-data class PlanResult(val plan: DayPlan, val rawJson: String) {
-    /** For fakes and previews: the raw JSON is this client's own encoding. */
-    constructor(plan: DayPlan) : this(plan, OdysseyJson.encodeToString(DayPlan.serializer(), plan))
-}
+) : TimedDay
 
 // endregion
 
@@ -178,97 +172,6 @@ object Polyline {
             coordinates += coordinate
         }
         return coordinates
-    }
-}
-
-// endregion
-
-// region Display
-
-/** Everything the plan view prints, in the chosen units. */
-data class PlanPresentation(
-    val headline: String,
-    val tiles: List<Tile>,
-    val stops: List<Stop>,
-    /** `14 min · 1.1 km · home by 15:35` */
-    val returnText: String,
-    val mode: TravelMode,
-) {
-    data class Tile(val label: String, val value: String, val caption: String? = null) {
-        val id: String get() = label
-    }
-
-    data class Stop(
-        val id: String,
-        val indexText: String,
-        val name: String,
-        val kind: String,
-        /** Muted mono line above the card: `12 min · 950 m`. */
-        val legText: String,
-        /** `10:12–11:42` */
-        val timesText: String,
-        /** `1 h 30 min here` */
-        val dwellText: String,
-        /** Muted line under the name; null when the API sent none. */
-        val address: String?,
-        /** `Known for …` / `Try …`, compact, null when empty. */
-        val knownForText: String?,
-        val tryText: String?,
-        val note: String,
-        val warning: String?,
-        val isFocused: Boolean,
-    )
-
-    companion object {
-        /** Waits this long get a client-built warning with the opening time in the user's format. */
-        const val LONG_WAIT_MINUTES = 20
-
-        operator fun invoke(
-            plan: DayPlan,
-            unit: DistanceUnit,
-            timeFormat: TimeFormat = TimeFormat.H24,
-            focusedStopId: String? = null,
-        ): PlanPresentation {
-            fun clock(text: String) = Format.clock(text, timeFormat)
-            val end = if (plan.endsNextDay) "${clock(plan.endTime)} +1" else clock(plan.endTime)
-            val tiles = listOf(
-                Tile("Start → back", "${clock(plan.startTime)} → $end"),
-                Tile(
-                    "Total", Format.walk(plan.totalMinutes),
-                    if (plan.waitMinutes > 0) "${Format.walk(plan.waitMinutes)} waiting"
-                    else "${Format.walk(plan.visitMinutes)} visiting",
-                ),
-                Tile(if (plan.mode == TravelMode.Walk) "Walking" else "Driving", Format.walk(plan.travelMinutes)),
-                Tile("Distance", Format.distance(plan.distanceMeters, unit)),
-            )
-            val stops = plan.stops.mapIndexed { offset, stop ->
-                var warning = stop.warning?.takeIf { it.isNotEmpty() }
-                // The API's wait warning carries a 24-hour time; rebuild it in the user's format.
-                val arrive = HoursLogic.minutes(stop.arrive)
-                if (stop.waitMinutes >= LONG_WAIT_MINUTES && arrive != null) {
-                    val opens = Format.clock(arrive + stop.waitMinutes, timeFormat)
-                    warning = "Opens at $opens — about ${Format.walk(stop.waitMinutes)} to wait."
-                }
-                Stop(
-                    id = stop.id,
-                    indexText = Format.index(if (stop.order > 0) stop.order else offset + 1),
-                    name = stop.name,
-                    kind = stop.kind,
-                    legText = "${Format.walk(stop.travelMinutes)} · ${Format.distance(stop.distanceMeters, unit)}",
-                    timesText = "${clock(stop.arrive)}–${clock(stop.depart)}",
-                    dwellText = "${Format.walk(stop.dwellMinutes)} here",
-                    address = stop.address?.takeIf { it.isNotEmpty() },
-                    knownForText = stop.knownFor?.takeIf { it.isNotEmpty() }?.let { "Known for $it" },
-                    tryText = if (stop.tryThis.isEmpty()) null else "Try ${stop.tryThis.joinToString(" · ") { it.name }}",
-                    note = stop.note,
-                    warning = warning,
-                    isFocused = stop.id == focusedStopId,
-                )
-            }
-            val returnText = "${Format.walk(plan.returnLeg.travelMinutes)} · " +
-                "${Format.distance(plan.returnLeg.distanceMeters, unit)} · home by ${clock(plan.returnLeg.arrive)}"
-            return PlanPresentation(plan.headline, tiles, stops, returnText, plan.mode)
-        }
     }
 }
 

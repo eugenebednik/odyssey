@@ -14,4 +14,10 @@ object AppConfig {
      * asking for a sign-in, and the API checks the same value again as the token's audience.
      */
     val googleWebClientId: String = BuildConfig.GOOGLE_WEB_CLIENT_ID.trim()
+
+    /**
+     * A test build against the API of a development machine, which has a stand-in for
+     * Google. The live API refuses it.
+     */
+    val hasMockIdentity: Boolean = BuildConfig.DEBUG && Regex("^https?://(localhost|127\\.0\\.0\\.1|10\\.0\\.2\\.2)(:|/|$)").containsMatchIn(apiBaseUrl)
 }

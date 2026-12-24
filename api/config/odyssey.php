@@ -52,6 +52,10 @@ return [
     | trips:prune deletes anything past `lifetime_days` and the members cascade
     | with it. `web_url` is the origin a share link points at.
     |
+    | A trip has a last day, at most `max_days_ahead` from today, so that no date
+    | anybody sends keeps one alive for ever. `lifetime_days` counts from the end
+    | of that day, or from the start of a trip that has none.
+    |
     | `position_max_age` is how long a member's pin is still worth showing. A
     | phone that stopped pinging is a phone whose owner has closed the app or
     | lost signal, and a stale pin on a map is worse than no pin.
@@ -59,6 +63,7 @@ return [
     'trips' => [
         'lifetime_days' => (int) env('ODYSSEY_TRIP_LIFETIME_DAYS', 30),
         'web_url' => rtrim((string) env('ODYSSEY_WEB_URL', 'http://localhost:3000'), '/'),
+        'max_days_ahead' => (int) env('ODYSSEY_TRIP_MAX_DAYS_AHEAD', 365),
         'max_members' => (int) env('ODYSSEY_TRIP_MAX_MEMBERS', 25),
         'position_max_age_seconds' => (int) env('ODYSSEY_TRIP_POSITION_MAX_AGE', 300),
     ],
@@ -79,6 +84,8 @@ return [
     'rate_limits' => [
         'global' => (int) env('ODYSSEY_RATE_LIMIT_GLOBAL', 120),
         'search' => (int) env('ODYSSEY_RATE_LIMIT_SEARCH', 12),
+        // A day changed by hand (`keepOrder`): no model, at most one route, and several taps in a row.
+        'plan_edit' => (int) env('ODYSSEY_RATE_LIMIT_PLAN_EDIT', 40),
         // Everyone who opens the link at once needs a session of their own, and issuing one
         // signs a token without reading or writing anything.
         'session' => (int) env('ODYSSEY_RATE_LIMIT_SESSION', 30),
@@ -88,12 +95,16 @@ return [
         // Per IP, shared by every member behind it: a full `max_members` trip at ordinary use,
         // and then some.
         'trip_ip' => (int) env('ODYSSEY_RATE_LIMIT_TRIP_IP', 900),
+        // The way to the group, per member and per address. Each one is a route from Google. The
+        // clients ask again every 100 metres, which is 22 times a minute on a motorway.
+        'trip_route_member' => (int) env('ODYSSEY_RATE_LIMIT_TRIP_ROUTE_MEMBER', 30),
+        'trip_route_ip' => (int) env('ODYSSEY_RATE_LIMIT_TRIP_ROUTE_IP', 120),
     ],
 
     // Comma-separated proxy IPs/CIDRs whose X-Forwarded-* headers are trusted ("*" = all).
     'trusted_proxies' => env('TRUSTED_PROXIES', ''),
 
-    'max_payload_bytes' => (int) env('ODYSSEY_MAX_PAYLOAD_BYTES', 16 * 1024),
+    'max_payload_bytes' => (int) env('ODYSSEY_MAX_PAYLOAD_BYTES', 32 * 1024),
 
     /*
     |--------------------------------------------------------------------------
@@ -138,6 +149,7 @@ return [
     | Both sit behind App\Contracts\LlmProvider and share prompts + schemas.
     */
     'llm' => [
+        // The privacy text (LegalContent, "Who else sees it") names Anthropic: change it together with this.
         'provider' => env('LLM_PROVIDER', 'claude'),
         'max_output_tokens' => (int) env('LLM_MAX_OUTPUT_TOKENS', 8192),
     ],
