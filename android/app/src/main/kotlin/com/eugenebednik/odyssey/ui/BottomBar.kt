@@ -1,5 +1,6 @@
 package com.eugenebednik.odyssey.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -8,11 +9,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -31,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import com.eugenebednik.odyssey.core.BarKind
 import com.eugenebednik.odyssey.core.Message
 import com.eugenebednik.odyssey.core.PlannerModel
+import com.eugenebednik.odyssey.core.PressGuard
 import com.eugenebednik.odyssey.core.Search
 import com.eugenebednik.odyssey.core.When
 import com.eugenebednik.odyssey.theme.LinkButton
@@ -38,7 +37,6 @@ import com.eugenebednik.odyssey.theme.Nocturne
 import com.eugenebednik.odyssey.theme.OdyButton
 import com.eugenebednik.odyssey.theme.OdyType
 import com.eugenebednik.odyssey.theme.Strip
-import kotlinx.coroutines.delay
 
 /**
  * The bottom bar: the one next action, or one plain sentence that says what to do first. Every
@@ -47,19 +45,16 @@ import kotlinx.coroutines.delay
 @Composable
 fun BarButton(
     text: String, onClick: () -> Unit, glow: Boolean = true, detail: String? = null, icon: ImageVector? = null, enabled: Boolean = true,
-    /** What it does, where that changes under the finger. */
+    /** What it does, where its words can change and it still does the same. */
     kind: Any? = null,
 ) {
-    // The second tap of a double tap on "Plan my day" is not meant for the "Stop" that has taken its place.
-    var meant by remember(kind) { mutableStateOf(false) }
-    LaunchedEffect(kind) {
-        delay(SECOND_TAP_MS)
-        meant = true
-    }
-    OdyButton(text, { if (meant) onClick() }, Modifier.fillMaxWidth(), glow = glow, detail = detail, icon = icon, enabled = enabled, minHeight = 52.dp)
+    val presses = LocalPresses.current
+    SideEffect { presses.shows(kind ?: text) }
+    OdyButton(text, { if (presses.hears()) onClick() }, Modifier.fillMaxWidth(), glow = glow, detail = detail, icon = icon, enabled = enabled, minHeight = 52.dp)
 }
 
-private const val SECOND_TAP_MS = 700L
+/** One for all bottom buttons: "Plan my day" and "Stop" are two of them at the same place. */
+val LocalPresses = staticCompositionLocalOf { PressGuard(SystemClock::uptimeMillis) }
 
 /** What was just done, with the way back; or what went wrong, with "Try again". Read out by the frame's live region. */
 @Composable

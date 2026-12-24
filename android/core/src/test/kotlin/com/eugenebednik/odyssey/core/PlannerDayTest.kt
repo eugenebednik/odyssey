@@ -137,6 +137,43 @@ class PlannerDayTest {
     }
 
     @Test
+    fun tryAgainMeansTheNewTimeAlsoWhenThePlacesHadChanged() = runTest {
+        for (change in listOf<(PlannerModel) -> Unit>({ it.setWhen(atTime("2026-12-24T10:00")) }, { it.setDayMode(TravelMode.Drive) })) {
+            val t = Phone(this).withDay(ART, DESIGN)
+            t.planner.goTo(Screen.Pick)
+            t.pick(MARITIME)
+            t.planner.back()
+            t.api.plan.failsOnce(offline())
+            change(t.planner)
+            t.settle()
+            assertEquals("I couldn't plan your day.", t.planner.problem?.title)
+            val asked = t.lastPlan
+            t.planner.retry()
+            t.settle()
+            // The same question once more, not the one for the old time.
+            assertEquals(asked, t.lastPlan)
+            assertEquals(asked.localTime.take(10) to asked.mode, t.planner.day!!.response.let { it.date to it.mode })
+            assertEquals(3, t.order.size)
+            assertFalse(t.planner.dayChanged)
+        }
+    }
+
+    @Test
+    fun `that a time has passed is said when it works, also at the second try`() = runTest {
+        val t = Phone(this).withList()
+        t.pick(ART, DESIGN)
+        t.planner.setWhen(atTime("${DATE}T13:00"))
+        t.pass(45)
+        t.api.plan.failsOnce(offline())
+        t.planner.openDay()
+        t.settle()
+        t.planner.retry()
+        t.settle()
+        assertEquals("1${S}PM has passed, so this is for now.", t.planner.message?.text)
+        assertEquals("${DATE}T13:25", t.lastPlan.localTime)
+    }
+
+    @Test
     fun `'Start from now' that failed can be tried again`() = runTest {
         val t = Phone(this).withDay()
         t.pass(60)
@@ -678,6 +715,22 @@ class PlannerDayTest {
     }
 
     @Test
+    fun `not opened yet when one gets there is closed, too`() = runTest {
+        val t = Phone(this).withList()
+        t.pick(ART.copy(id = "shut", hours = makeHours().onDates("2026-12-24" to emptyList())), KITCHEN)
+        // The kitchen opens at five. The server says so rather than have somebody wait all day.
+        val shut = "Likely closed when you get there."
+        t.api.plan.once { asked ->
+            answerPlan(asked).let { plan -> plan.copy(stops = plan.stops.zip(listOf("09:10", "10:20")) { stop, at -> stop.copy(arrive = at, depart = at, warning = shut) }) }
+        }
+        t.planner.setWhen(atTime("2026-12-24T09:00"))
+        t.planner.openDay()
+        t.settle()
+        assertEquals(listOf<StopRow.Fix?>(StopRow.Fix.AnotherTime, StopRow.Fix.AnotherTime), t.planner.stopRows.map { it.warningFix })
+        assertEquals("Your 2 places are closed then. You can choose another time.", t.planner.announcement)
+    }
+
+    @Test
     fun aShortenedVisitOffersNoFix() = runTest {
         val t = Phone(this).withList()
         val short = "Closes at 2:00 PM, only 20 min after you get there."
@@ -746,12 +799,65 @@ class PlannerDayTest {
         t.api.plan.failsOnce(offline())
         putBack.run()
         t.settle()
+        assertEquals("That change didn't work. You seem to be offline. Your day is as it was." to 1, t.planner.message?.text to t.planner.picks.size)
         // They are asked for again, also the second time.
-        t.planner.retry()
+        t.planner.message!!.retry!!()
         t.settle()
         assertEquals(3, t.order.size)
         assertEquals(TravelMode.Drive, t.planner.day!!.response.mode)
         assertNull(t.planner.message)
+    }
+
+    @Test
+    fun aStopPutBackComesWithTheOrderAndTheStaysMadeByHand() = runTest {
+        val t = Phone(this).withDay()
+        t.planner.goFirst(MARKET.id)
+        t.planner.changeStay(MARKET.id, 1)
+        t.advance(PlannerModel.EDIT_WAIT_MS)
+        t.planner.setOff()
+        t.pass(90) // 2:10 PM: the market is over since 2:05
+        t.planner.setDayMode(TravelMode.Drive)
+        t.settle()
+        assertEquals("Market Hall is done, so I left it out." to listOf(ART.name, DESIGN.name), t.planner.message?.text to t.order)
+
+        // Stopped, nothing has changed, and it can still be put back.
+        t.api.plan.neverOnce()
+        t.planner.message!!.action!!.run()
+        t.settle()
+        t.planner.stop()
+        assertEquals(listOf(ART.name, DESIGN.name), t.pickNames)
+        assertFalse(t.planner.dayChanged)
+        assertEquals("Nothing changed. Market Hall is done, so I left it out." to "Put it back", t.planner.message?.let { it.text to it.action?.label })
+
+        t.planner.message!!.action!!.run()
+        t.settle()
+        assertEquals(listOf(MARKET.name, ART.name, DESIGN.name), t.order)
+        assertEquals(true to listOf<Int?>(75, 60, 60), t.lastPlan.let { it.keepOrder to it.stops.map { stop -> stop.dwellMinutes } })
+        assertEquals(true to mapOf(MARKET.id to 75), t.planner.day!!.let { it.own to it.dwell })
+        // The server had nothing new to say about it: what it said the first time is known.
+        assertEquals("About Market Hall.", t.planner.stopRows[0].stop.note)
+        assertEquals(3, t.planner.picks.size)
+        assertNull(t.planner.message)
+    }
+
+    @Test
+    fun putBackFromAnotherPlaceAndTriedAgainItIsStillThere() = runTest {
+        val t = Phone(this).withDay()
+        t.planner.setOff()
+        t.pass(75)
+        t.planner.setDayMode(TravelMode.Drive)
+        t.settle()
+        t.planner.setPlace(MIDTOWN)
+        t.settle()
+        t.api.plan.failsOnce(offline())
+        t.planner.message!!.action!!.run()
+        t.settle()
+        // Another place makes it another day either way.
+        assertEquals("I couldn't plan your day.", t.planner.problem?.title)
+        t.planner.retry()
+        t.settle()
+        assertEquals(MIDTOWN.lat to 3, t.lastPlan.let { it.origin.lat to it.stops.size })
+        assertEquals(3, t.order.size)
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.eugenebednik.odyssey.ui
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -23,6 +24,7 @@ import com.eugenebednik.odyssey.core.MapCameraModel
 import com.eugenebednik.odyssey.core.MapScene
 import com.eugenebednik.odyssey.core.PlanLinkModel
 import com.eugenebednik.odyssey.core.PlannerModel
+import com.eugenebednik.odyssey.core.PressGuard
 import com.eugenebednik.odyssey.core.Screen
 import com.eugenebednik.odyssey.core.Search
 import com.eugenebednik.odyssey.core.Sheet
@@ -49,7 +51,7 @@ fun RootScreen(
 ) {
     BoxWithConstraints(Modifier.fillMaxSize().background(Nocturne.canvasDeep)) {
         val frame = FrameLayout.of(maxWidth, maxHeight, textBreaks())
-        CompositionLocalProvider(LocalFrame provides frame) {
+        CompositionLocalProvider(LocalFrame provides frame, LocalPresses provides remember { PressGuard(SystemClock::uptimeMillis) }) {
             BackHandler(enabled = page != null || app.canGoBack) { if (page != null) onPage(null) else app.back() }
             // Until it is known whether there is a day to come back to, nothing: the question would flash up.
             if (app.planner.ready) {

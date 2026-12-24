@@ -187,7 +187,7 @@ data class Venue(
     val ratingCount: Int? = null,
     val priceLevel: Int? = null,
     val hours: Hours,
-    val googleMapsUrl: String,
+    val googleMapsUrl: String? = null,
     val websiteUrl: String? = null,
 )
 

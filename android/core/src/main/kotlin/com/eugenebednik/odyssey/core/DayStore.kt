@@ -31,11 +31,14 @@ data class StoredDay(
      */
     val draft: Draft? = null,
 ) {
+    /** The day there is is the one for what is picked: then it is about its own date, however late something was changed. */
+    private val isMade: Boolean get() = day != null && day.basis.`when` == `when` && day.basis.ids == picks.map { it.id }.sorted()
+
     /** The last date it is kept for: the day after the one it is about, by the clock at the place. */
     fun keptUntil(phoneZone: ZoneId = ZoneId.systemDefault()): String {
         val changedOn = WallClock.of(changedAt, zoneOrNull(zone) ?: phoneZone).dateKey
-        val chosen = (`when` as? When.At)?.local?.dateKey ?: changedOn
-        val about = maxOf(chosen, day?.response?.date ?: chosen)
+        val chosen = (`when` as? When.At)?.local?.dateKey ?: if (isMade) null else changedOn
+        val about = listOfNotNull(chosen, day?.response?.date).max()
         return minOf(CalendarDay.adding(1, about), CalendarDay.adding(DAYS, changedOn))
     }
 
@@ -73,7 +76,7 @@ private object Sound {
     )
 
     private fun links(venue: Venue): Venue = venue.copy(
-        googleMapsUrl = venue.googleMapsUrl.takeIf(webAddress::matches) ?: "", websiteUrl = venue.websiteUrl?.takeIf(webAddress::matches),
+        googleMapsUrl = venue.googleMapsUrl?.takeIf(webAddress::matches), websiteUrl = venue.websiteUrl?.takeIf(webAddress::matches),
     )
 
     // Without a picked place there is no day: a place and settings alone are not kept.

@@ -1262,8 +1262,17 @@ class TripModel(
         stopRefreshing()
         if (away) return
         // No immediate call: whoever starts this has just been told, or asks by themselves.
-        refreshTimer = every(REFRESH_INTERVAL_MS) { refresh() }
+        refreshTimer = every(REFRESH_INTERVAL_MS) {
+            tick()
+            if (isWatched) refresh()
+        }
     }
+
+    /**
+     * A trip whose day has passed is looked at once, when Odyssey is back on screen. Every few seconds only
+     * while its own screen is up, or while there is a position to take off the map.
+     */
+    private val isWatched: Boolean get() = viewing || stuck || running != null
 
     private fun stopRefreshing() {
         refreshTimer?.cancel()

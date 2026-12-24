@@ -310,7 +310,9 @@ class PlannerScreensTest {
         planner.togglePick(planner.current!!.venues[0])
         planner.setWhen(When.At(WallClock.parse("2026-12-23T23:30")!!))
         settle()
-        shows("Your 3 places are closed then.")
+        shows("Your 3 places are closed then.", "2 earlier places are in your day")
+        // What is wrong comes first.
+        assertTrue(top("Your 3 places are closed then.") < top("2 earlier places are in your day"))
         press("Choose another time")
         assertEquals(Sheet.When, planner.sheet)
         planner.closeSheet()
@@ -345,6 +347,22 @@ class PlannerScreensTest {
         assertEquals(DayWork.None, planner.dayWork)
         shows("Stopped. Your 2 places are still here.")
         server.waits = false
+    }
+
+    @Test
+    fun theBarHearsAtOnceWhenSomethingElseChangedIt() = with(Screens(compose)) {
+        show()
+        plan()
+        press("Plan my day · 2 places")
+        planner.goTo(Screen.Pick)
+        settle()
+        shows("Back to my day")
+        planner.togglePick(planner.rows.first { !it.picked && it.canAdd }.venue)
+        settle(100)
+        button("Update my day · 3 places").performClick()
+        settle()
+        assertEquals(Screen.Day, planner.screen)
+        assertEquals(2, server.asked.count { it == "POST /v1/plans" })
     }
 
     @Test

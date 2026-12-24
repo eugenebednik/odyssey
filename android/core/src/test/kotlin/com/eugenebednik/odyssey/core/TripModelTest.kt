@@ -1428,6 +1428,44 @@ class TripModelTest {
     }
 
     @Test
+    fun aTripThatIsOverIsNotAskedForEveryFiveSeconds() = runTest {
+        val t = guest()
+        assertFalse(t.isQuiet())
+        t.pass(11 * 3_600_000L)
+        assertTrue(t.isQuiet())
+        // Back in Odyssey it is looked at once: the host can have put another day on it.
+        t.trip.offScreen()
+        val before = t.api.trip.asked.size
+        t.trip.backOnScreen()
+        assertEquals(before + 1, t.api.trip.asked.size)
+        assertTrue(t.isQuiet())
+        // Its own screen follows what the others do.
+        t.trip.open(CODE)
+        assertFalse(t.isQuiet())
+        t.trip.leaveView()
+        assertTrue(t.isQuiet())
+        // The same for one that is opened when it is over already.
+        val late = Bench(this, AS_GUEST)
+        late.pass(11 * 3_600_000L)
+        late.trip.join(CODE, "Ben")
+        assertTrue(late.isQuiet())
+    }
+
+    @Test
+    fun aPositionStillOnTheMapOfATripThatIsOverIsTakenOffAllTheSame() = runTest {
+        val t = guest()
+        t.trip.startSharing()
+        t.fix()
+        t.api.stopSharing.failsOnce(offline())
+        t.trip.stopSharing()
+        assertEquals(SwitchState.Stuck, t.trip.switchState)
+        t.tick(11 * 3_600_000L)
+        assertNull(t.trip.running)
+        assertEquals(2, t.api.stopSharing.asked.size)
+        assertNull(t.api.yours)
+    }
+
+    @Test
     fun `the day of the host still goes to the group after a new launch`() = runTest {
         val t = again(hosting())
         t.trip.sharePlan("A day out, Dec 23", GROUP_DAY)

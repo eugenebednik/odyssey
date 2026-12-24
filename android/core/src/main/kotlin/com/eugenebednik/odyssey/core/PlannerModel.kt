@@ -227,14 +227,19 @@ class PlannerModel(
     private var planFromDay = true
 
     /** Asked for with the stops that are over, or all anew: "Try again" asks for the same. */
-    private var planAll = false
+    private var planWhole: Whole? = null
     private var planAnew = false
     private var editRequest: Request? = null
 
-    /** The day and the picks before the first tap that is not answered yet. */
-    private class Before(val day: Day?, val picks: List<Venue>)
+    /** A day with everything it stands on, for Undo: brought back at another place it would be out of date at once. */
+    private class Before(
+        val day: Day?, val picks: List<Venue>, val place: LocationResult?, val source: PlaceSource, val zone: String?, val `when`: When, val mode: TravelMode?,
+    )
 
+    /** As it was before the first tap that is not answered yet. */
     private var editBase: Before? = null
+
+    private fun asItIs() = Before(day, picks, place, placeSource, zone, `when`, if (day == null) dayMode else mode)
     private var placeRequest: Request? = null
     private var fixTimer: Job? = null
     private var slowTimer: Job? = null
@@ -492,7 +497,7 @@ class PlannerModel(
         get() {
             val response = day?.response ?: return false
             return response.stops.zip(DayPlanning.timeline(response.stops)).all { (stop, at) ->
-                statusAt(picks.firstOrNull { it.id == stop.id }, response.date, at.arrive)?.kind == StatusKind.Closed
+                isShut(statusAt(picks.firstOrNull { it.id == stop.id }, response.date, at.arrive))
             }
         }
 
@@ -549,6 +554,9 @@ class PlannerModel(
     private fun statusAt(venue: Venue?, date: String, minutes: Int): PlaceStatus? =
         venue?.let { HoursLogic.status(it.hours, WallClock.at(date, minutes)) }
 
+    /** When one gets there: over for that day, or not opened yet. */
+    private fun isShut(onArrival: PlaceStatus?) = onArrival?.kind == StatusKind.Closed || onArrival?.kind == StatusKind.Later
+
     private fun openText(status: PlaceStatus?): String = when (status?.kind) {
         null, StatusKind.Closed, StatusKind.Later -> ""
         StatusKind.Unknown -> ", hours unknown"
@@ -557,7 +565,7 @@ class PlannerModel(
 
     /** Open when one gets there: the visit is only cut short, and nothing has to be put right. */
     private fun fixFor(venue: Venue?, response: DayPlan, onArrival: PlaceStatus?, index: Int): StopRow.Fix? = when {
-        onArrival != null && onArrival.kind != StatusKind.Closed && onArrival.kind != StatusKind.Later -> null
+        onArrival != null && !isShut(onArrival) -> null
         index > 0 && helpsToGoFirst(venue, response, onArrival) -> StopRow.Fix.GoFirst
         else -> if (nothingOpen) StopRow.Fix.AnotherTime else StopRow.Fix.Remove
     }
@@ -756,6 +764,12 @@ class PlannerModel(
     ) = tell(Message(text, undo, retry, action, seconds, stopId, own = true))
 
     private fun tellPlain(text: String) = tellOwn(text, seconds = PLAIN_MESSAGE_SECONDS)
+
+    /** Beside what is being said already, which keeps its button. */
+    private fun tellToo(text: String) {
+        val there = message ?: return tellPlain(text)
+        tell(Message("${there.text} $text", there.undo, there.retry, there.action, there.seconds, there.stopId, there.own))
+    }
 
     fun dismissMessage() {
         messageTimer?.cancel()
@@ -1162,13 +1176,22 @@ class PlannerModel(
         context = null
         zone = null
         if (source == PlaceSource.Device) {
-            if (here == null) here = next.coordinate
-            follow()
+            // Kept since an earlier launch, it says where the phone was then, and not where it is.
+            if (here != null) follow()
             if (next.isUnnamed) askName(next)
         } else {
             unfollow()
         }
         loadContext()
+    }
+
+    /** A place that was left, with where it came from and the clock that was known there. */
+    private fun backTo(before: Before) {
+        val at = before.place ?: return
+        // Still there. It can have got its name since, or its clock.
+        if (at.coordinate == place?.coordinate && before.source == placeSource) return
+        changePlace(at, before.source)
+        if (before.zone != null) zone = before.zone
     }
 
     /** The name comes after the search has begun, so it changes the label and nothing else. */
@@ -1195,10 +1218,11 @@ class PlannerModel(
     fun startNewDay() {
         val next = pendingPlace ?: return
         val words = pendingWords ?: current?.words
-        val base = editBase ?: Before(day, picks)
         cancelSearch()
-        val before = Earlier(place, placeSource, screen, searches, n, `when`, dayMode)
+        val base = editBase ?: asItIs()
+        val before = Earlier(screen, searches, n)
         stopRequests()
+        dismissMessage()
         picks = emptyList()
         day = null
         dayMode = null
@@ -1206,23 +1230,19 @@ class PlannerModel(
         n = -1
         pendingWords = words
         usePlace(next, pendingSource)
-        tellOwn(next.shortName?.let { "New day in $it." } ?: "New day where you are.", undo = {
+        // The search there has begun by now, and may have had to say that the chosen time is over.
+        val passed = message?.text
+        tellOwn(listOfNotNull(next.shortName?.let { "New day in $it." } ?: "New day where you are.", passed).joinToString(" "), undo = {
             cancelWork()
-            `when` = before.`when`
-            dayMode = before.dayMode
             searches = before.searches
             n = before.n
-            before.place?.let { changePlace(it, before.source) }
-            orderAt = chosen
             putBack(base, showIt = false)
             go(before.screen, replace = true)
         })
     }
 
-    /** What a new day somewhere else takes the place of, beside the day and the picks. */
-    private class Earlier(
-        val place: LocationResult?, val source: PlaceSource, val screen: Screen, val searches: List<Search>, val n: Int, val `when`: When, val dayMode: TravelMode?,
-    )
+    /** What a new day somewhere else takes the place of, beside the day itself. */
+    private class Earlier(val screen: Screen, val searches: List<Search>, val n: Int)
 
     /** "Keep my day" here. */
     fun keepDay() {
@@ -1418,7 +1438,7 @@ class PlannerModel(
                 if (request.stopped) return@run
                 zoneReady()
                 if (request.stopped) return@run
-                dropPastTime()?.let { if (message == null) tellPlain(it) }
+                dropPastTime()?.let(::tellToo)
                 val at = place ?: asked.place
                 val question = VenueSearchRequest(
                     location = SearchLocation(at.lat, at.lng, labelOf(at)),
@@ -1489,7 +1509,7 @@ class PlannerModel(
         val failed = current?.takeIf { it.state == Search.State.Failed }
         val missing = placeError
         when {
-            dayError != null -> if (screen == Screen.Day) plan(fromDay = true, planAll, planAnew) else openDay()
+            dayError != null -> if (screen == Screen.Day) plan(fromDay = true, planWhole, planAnew) else openDay()
             failed != null -> startSearch(failed.words, replace = true, before = failed.before)
             missing?.kind == PlaceError.Kind.Failed -> typePlace(missing.typed)
             missing?.kind == PlaceError.Kind.NoFix -> useDevice()
@@ -1500,7 +1520,8 @@ class PlannerModel(
     fun stop() {
         if (dayWork == DayWork.Making && planFromDay) {
             cancelPlan()
-            tellPlain("Nothing changed.")
+            // What was to be put back still can be.
+            planWhole?.let { offerBack(it, "Nothing changed.") } ?: tellPlain("Nothing changed.")
         } else if (isBusy) {
             if (hasLayer) return closeLayer(::stop)
             val first = dayWork == DayWork.Making && day == null
@@ -1597,12 +1618,14 @@ class PlannerModel(
     fun togglePick(venue: Venue) {
         dismissMessage()
         if (isPicked(venue.id)) {
-            val before = picks
-            picks = before.filter { it.id != venue.id }
+            val before = asItIs()
+            picks = before.picks.filter { it.id != venue.id }
             // Its row goes with it, when it is in no list on screen: nothing but this brings it back.
             if (screen != Screen.Pick || rows.none { it.venue.id == venue.id }) {
                 tellOwn("${venue.name} taken out.", stopId = venue.id, undo = {
-                    picks = before
+                    picks = before.picks
+                    // It was the last one, and another area has been chosen since. A day can only be in one.
+                    if (place?.let { !isNear(it.coordinate) } == true) backTo(before)
                     dismissMessage()
                     announcement = "${venue.name} is back in your day."
                 })
@@ -1648,14 +1671,26 @@ class PlannerModel(
         if (!upToDate) plan(fromDay = false)
     }
 
-    /** [all]: also the stops that are over, because somebody wants them. [anew]: the day begins now, with all of them. */
-    private fun plan(fromDay: Boolean, all: Boolean = false, anew: Boolean = false) {
+    /** What a day is planned from: its places, and what the person has settled about them by hand. */
+    private class Whole(val places: List<Venue>, val from: DayPlan?, val order: List<String>, val own: Boolean, val stays: Map<String, Int>)
+
+    /** What was over is not in the day any more: said after [first], with the way to have it back, order and stays included. */
+    private fun offerBack(whole: Whole, first: String?): String {
+        val left = whole.places.filter { place -> day?.response?.stops?.none { it.id == place.id } == true }
+        val (done, action) = if (left.size == 1) "${left[0].name} is done, so I left it out." to "Put it back" else "${left.size} stops are done, so I left them out." to "Put them back"
+        val said = listOfNotNull(first, done).joinToString(" ")
+        tellOwn(said, action = Message.Action(action) { plan(fromDay = true, whole) })
+        return said
+    }
+
+    /** [whole]: also the stops that are over, because somebody wants them. [anew]: the day begins now, with all of them. */
+    private fun plan(fromDay: Boolean, whole: Whole? = null, anew: Boolean = false) {
         if (!canPlan) return
         cancelEdit()
         planRequest?.stop()
         val request = Request().also { planRequest = it }
         planFromDay = fromDay
-        planAll = all
+        planWhole = whole
         planAnew = anew
         dayWork = DayWork.Making
         dayError = null
@@ -1664,14 +1699,15 @@ class PlannerModel(
         val wanted = `when` to dayMode
         val passed = dropPastTime()
         val old = day
+        // The order the person made, with what they tapped a moment ago in it.
+        val all = whole ?: Whole(
+            picks, old?.response, order = draft?.order ?: old?.response?.stops?.map { it.id } ?: emptyList(), own = draft != null || old?.own == true,
+            stays = draft?.dwell ?: old?.dwell ?: emptyMap(),
+        )
         // Who is under way goes on from here: what is over is not planned a second time.
-        val over = if (all || anew || `when` != When.Now) emptySet() else doneStops
-        val left = picks.filter { it.id in over }.takeIf { it.size < picks.size } ?: emptyList()
-        val places = picks - left.toSet()
-        /** The order the person made, with what they tapped a moment ago in it. */
-        val order = draft?.order ?: old?.response?.stops?.map { it.id } ?: emptyList()
-        val own = draft != null || old?.own == true
-        val stays = draft?.dwell ?: old?.dwell ?: emptyMap()
+        val over = if (whole != null || anew || `when` != When.Now) emptySet() else doneStops
+        val left = all.places.filter { it.id in over }.takeIf { it.size < all.places.size } ?: emptyList()
+        val places = all.places - left.toSet()
         announcement = "Putting your ${Format.plural(places.size, "place")} in order"
 
         request.run(scope) {
@@ -1681,12 +1717,12 @@ class PlannerModel(
                 if (request.stopped || at == null) return@run
                 val asked = chosen
                 val basis = basisNow(at.coordinate).copy(ids = places.map { it.id }.sorted())
-                val dwell = stays.filterKeys { it in basis.ids }
+                val dwell = all.stays.filterKeys { it in basis.ids }
                 // The person's order stands as long as the places are the same. One place has only one order.
-                val rest = order.filter { id -> left.none { it.id == id } }
-                val asBefore = own && rest.sorted() == basis.ids
+                val rest = all.order.filter { id -> left.none { it.id == id } }
+                val asBefore = all.own && rest.sorted() == basis.ids
                 val keepOrder = asBefore || places.size == 1
-                val intended = old?.response?.stops?.associate { it.id to it.intendedMinutes } ?: emptyMap()
+                val intended = all.from?.stops?.associate { it.id to it.intendedMinutes } ?: emptyMap()
                 val stops = if (asBefore) rest.mapNotNull { id -> places.firstOrNull { it.id == id } } else places
                 val question = PlanRequest(
                     origin = PlanOrigin(at.lat, at.lng, labelOf(at)),
@@ -1702,33 +1738,19 @@ class PlannerModel(
                 draft = null
                 editBase = null
                 plans += 1
-                val allPicks = picks
                 picks = places
                 day = Day(
-                    DayPlanning.withNotes(response, old?.response), basis, at, dwell, own = asBefore, asked = asked,
+                    DayPlanning.withNotes(response, all.from), basis, at, dwell, own = asBefore, asked = asked,
                     started = !anew && basis.`when` == When.Now && old?.started == true,
                 )
                 dayWork = DayWork.None
-                val done = when (left.size) {
-                    0 -> null
-                    1 -> "${left[0].name} is done, so I left it out."
-                    else -> "${left.size} stops are done, so I left them out."
-                }
-                val said = listOfNotNull(passed, done).joinToString(" ")
-                if (done != null) {
-                    tellOwn(said, action = Message.Action(if (left.size == 1) "Put it back" else "Put them back") {
-                        picks = allPicks
-                        plan(fromDay = true, all = true)
-                    })
-                } else if (passed != null) {
-                    tellPlain(said)
-                }
+                val said = if (left.isNotEmpty()) offerBack(all, passed) else passed?.also(::tellPlain)
                 val ready = if (nothingOpen) {
                     "${Format.yourPlaces(response.stops.size, "is", "are")} closed then. You can choose another time."
                 } else {
                     "Your day is ready. ${Format.plural(response.stops.size, "stop")}, back at ${show(response.endTime)}."
                 }
-                announcement = listOf(said, ready).filter { it.isNotEmpty() }.joinToString(" ")
+                announcement = listOfNotNull(said, ready).joinToString(" ")
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -1736,15 +1758,22 @@ class PlannerModel(
                 val failure = failureOf(error)
                 dayWork = DayWork.None
                 dropDraft()
-                // Another time, or another way to get around: the day that is there is the day again, with all its buttons.
-                if (fromDay) settingsOfTheDay()
-                if (fromDay && day != null && !dayChanged) {
-                    return@run tellOwn("That change didn't work. ${reasonText(failure)} Your day is as it was.", retry = {
-                        `when` = wanted.first
-                        dayMode = wanted.second
-                        plan(fromDay = true, all, anew)
-                    })
+                fun chooseAgain() {
+                    `when` = wanted.first
+                    dayMode = wanted.second
                 }
+                if (fromDay && day != null) {
+                    // Another time, or another way to get around: the day that is there is the day again, with all its buttons.
+                    settingsOfTheDay()
+                    if (!dayChanged) {
+                        return@run tellOwn("That change didn't work. ${reasonText(failure)} Your day is as it was.", retry = {
+                            chooseAgain()
+                            plan(fromDay = true, whole, anew)
+                        })
+                    }
+                }
+                // The places had changed as well, or there is no day yet. What was chosen stays, for "Try again".
+                chooseAgain()
                 // Without an old day there is nothing to show here: back to the list, and said there.
                 if (day == null && screen == Screen.Day) goBack(Step(applied = false) { dayError = failure }) else dayError = failure
                 announcement = "I couldn't plan your day. ${reasonText(failure)}"
@@ -1783,7 +1812,7 @@ class PlannerModel(
         val of = day ?: return
         if (!canEdit) return
         val next = change(draft ?: Draft(of.response.stops.map { it.id }, of.dwell)) ?: return
-        val base = editBase ?: Before(of, picks)
+        val base = editBase ?: asItIs()
         cancelEdit()
         val after = picks.filter { it.id in next.order }
         val said = text(next.order)
@@ -1856,6 +1885,11 @@ class PlannerModel(
         cancelEdit()
         editBase = null
         draft = null
+        backTo(before)
+        `when` = before.`when`
+        // It may be another way than "How far" has by now.
+        dayMode = before.mode?.takeIf { it != reach.mode }
+        orderAt = chosen
         picks = before.picks
         day = before.day
         dismissMessage()
@@ -2016,9 +2050,9 @@ class PlannerModel(
 
     /** Tapped just before Odyssey was closed, and not answered. It is worked out now. */
     private fun finishDraft(stored: StoredDay) {
-        val of = stored.day ?: return
+        if (stored.day == null) return
         val next = stored.draft ?: return
-        send(Before(of, stored.picks), next, stored.picks.filter { it.id in next.order }, said = null, id = null, wait = 0)
+        send(asItIs(), next, stored.picks.filter { it.id in next.order }, said = null, id = null, wait = 0)
     }
 
     /** Nothing of a day is left, and nobody is asked: it is over. */
@@ -2039,9 +2073,11 @@ class PlannerModel(
 
     /** "Clear my day". Undo brings it back as long as the message is there. */
     fun clearDay() {
-        val base = editBase ?: Before(day, picks)
-        if (base.picks.isEmpty() && base.day == null) return
-        val before = `when` to dayMode
+        if (picks.isEmpty() && day == null) return
+        // What is being worked out is not the day yet, and neither is the time it was to be for.
+        cancelSearch()
+        cancelPlan()
+        val base = editBase ?: asItIs()
         stopRequests()
         picks = emptyList()
         day = null
@@ -2050,12 +2086,7 @@ class PlannerModel(
         dayError = null
         link = null
         go(Screen.Say, replace = true)
-        val undo = {
-            `when` = before.first
-            dayMode = before.second
-            putBack(base, showIt = true)
-        }
-        tellOwn("Your day is cleared.", undo = undo)
+        tellOwn("Your day is cleared.", undo = { putBack(base, showIt = true) })
     }
 
     /** Somebody signed out: this phone may be somebody else's next. Nothing of the day stays, here or in storage. */
@@ -2101,6 +2132,7 @@ class PlannerModel(
         cancelSearch()
         planRequest?.stop()
         planRequest = null
+        planWhole = null
         cancelEdit()
         editBase = null
         draft = null

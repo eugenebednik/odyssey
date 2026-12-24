@@ -174,6 +174,9 @@ class Screens(
     /** Not only there, but in sight: a list also holds what has been scrolled away. */
     fun sees(text: String): Boolean = rule.onAllNodes(reads(text)).let { all -> all.fetchSemanticsNodes().indices.any { all[it].isDisplayed() } }
 
+    /** How far down it stands. */
+    fun top(text: String): Float = rule.onAllNodes(reads(text)).fetchSemanticsNodes().first().boundsInRoot.top
+
     fun shows(vararg words: String) = words.forEach { check(has(it)) { "\"$it\" is not on screen" } }
 
     /** The thing with these words that can be pressed, on what lies on top; scrolled to first, where that is needed. */

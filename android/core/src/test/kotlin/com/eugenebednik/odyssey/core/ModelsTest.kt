@@ -120,6 +120,16 @@ class ModelsTest {
     }
 
     @Test
+    fun aPlaceWithoutAPageAtGoogleIsAPlaceLikeAnyOther() {
+        val link = """"googleMapsUrl": "https://maps.google.com/?cid=…", """
+        for (without in listOf(""""googleMapsUrl": null, """, "")) {
+            val venue = decode(VenueSearchResponse.serializer(), SEARCH_EXAMPLE.replace(link, without)).venues.single()
+            assertEquals("City Museum of Art", venue.name)
+            assertNull(venue.googleMapsUrl)
+        }
+    }
+
+    @Test
     fun `known for and try this edge cases`() {
         val explicitNulls = """
         {"id":"x","name":"N","kind":"K","blurb":"B","knownFor":null,"tryThis":[],

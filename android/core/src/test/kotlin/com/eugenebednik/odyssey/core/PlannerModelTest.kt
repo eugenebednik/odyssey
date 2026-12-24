@@ -1107,6 +1107,102 @@ class PlannerModelTest {
         assertNull(t.planner.message)
     }
 
+    /** Another city is typed: nothing is picked at this moment, so nobody is asked about it. */
+    private fun Phone.goToLisbon() {
+        planner.openSheet(Sheet.Where)
+        planner.typePlace("lisbon")
+        settle()
+        assertEquals(LISBON to null, planner.place to planner.sheet)
+        // Later, the first place is not looked up any more.
+        pass(40)
+    }
+
+    @Test
+    fun undoBringsThePlaceBackToo() = runTest {
+        fun phone() = Phone(this, zone = LISBON_ZONE)
+        val cleared = phone().withDay()
+        cleared.planner.clearDay()
+        val takenOut = phone().withList()
+        takenOut.pick(ART)
+        takenOut.planner.goTo(Screen.Say)
+        takenOut.pick(ART)
+        // Opened again there is no list to go back to, so an empty day ends on "Say it".
+        val emptied = Phone(this, zone = LISBON_ZONE, store = phone().withDay(ART, DESIGN).also { it.settle() }.store, run = 2)
+        emptied.planner.removeStop(ART.id)
+        emptied.planner.removeStop(DESIGN.id)
+        for ((t, picks) in listOf(cleared to 3, takenOut to 1, emptied to 2)) {
+            t.settle()
+            assertEquals(Screen.Say, t.planner.screen)
+            t.goToLisbon()
+            // The answer about the clock takes its time.
+            t.api.context.neverOnce()
+            t.planner.undo()
+            t.settle()
+            assertEquals(listOf(SOHO, PlaceSource.Typed, NEW_YORK), listOf(t.planner.place, t.planner.placeSource, t.planner.zone))
+            assertEquals(picks to false, t.planner.picks.size to t.planner.dayChanged)
+            assertEquals(SOHO to picks, t.saved().let { it.place to it.picks.size })
+        }
+    }
+
+    @Test
+    fun `brought back, 'where I am' is not taken for where the phone is now`() = runTest {
+        val t = reopened()
+        t.planner.clearDay()
+        t.goToLisbon()
+        t.planner.undo()
+        t.settle()
+        assertEquals(listOf(HERE, PlaceSource.Device, null), listOf(t.planner.place?.coordinate, t.planner.placeSource, t.planner.here))
+        assertTrue(t.location.watches.isEmpty())
+        // The next search from there asks the phone first, as after opening it again.
+        t.planner.say("lunch")
+        t.settle()
+        assertEquals(1, t.location.fix.asked.size)
+    }
+
+    @Test
+    fun `the last place taken out leaves a new start nearby alone`() = runTest {
+        val t = Phone(this).withList()
+        t.pick(ART)
+        t.planner.goTo(Screen.Say)
+        t.pick(ART)
+        t.planner.setPlace(MIDTOWN)
+        t.settle()
+        t.planner.undo()
+        assertEquals(MIDTOWN to listOf(ART), t.planner.place to t.planner.picks)
+    }
+
+    @Test
+    fun undoBringsTheTimeAndTheWayToGetAroundBackToo() = runTest {
+        val far = Reach(TravelMode.Drive, 20)
+        val cleared = Phone(this).withDay()
+        cleared.planner.clearDay()
+        cleared.planner.setWhen(atTime("2026-12-24T10:00"))
+        cleared.planner.setReach(far)
+        cleared.planner.undo()
+        // How far they want to look is a setting of theirs.
+        assertEquals(listOf(When.Now, TravelMode.Walk, far, false), cleared.planner.run { listOf(`when`, mode, reach, dayChanged) })
+
+        val emptied = Phone(this).withDay(ART, DESIGN)
+        emptied.planner.removeStop(ART.id)
+        emptied.planner.removeStop(DESIGN.id)
+        assertEquals(Screen.Pick, emptied.planner.screen)
+        emptied.planner.setWhen(atTime("2026-12-24T10:00"))
+        emptied.planner.undo()
+        assertEquals(listOf(Screen.Day, When.Now, false), emptied.planner.run { listOf(screen, `when`, dayChanged) })
+    }
+
+    /** That other time never came about. */
+    @Test
+    fun clearedWhileItIsWorkedOutTheOldDayComesBack() = runTest {
+        val t = Phone(this).withDay()
+        t.api.plan.neverOnce()
+        t.planner.setWhen(atTime("2026-12-24T10:00"))
+        t.settle()
+        t.planner.clearDay()
+        t.planner.undo()
+        assertEquals(When.Now to false, t.planner.`when` to t.planner.dayChanged)
+    }
+
     @Test
     fun theFirstStepCanPlanWhatIsPicked() = runTest {
         val t = Phone(this).withList()
@@ -1185,6 +1281,36 @@ class PlannerModelTest {
         t.planner.back()
         t.settle()
         assertEquals(before[0], t.planner.day)
+    }
+
+    @Test
+    fun aTimeThatHasPassedIsSaidWithANewDayElsewhereToo() = runTest {
+        val t = Phone(this).withList()
+        t.pick(ART)
+        t.planner.setWhen(atTime("${DATE}T13:00"))
+        t.pass(45)
+        t.planner.openSheet(Sheet.Where)
+        t.planner.typePlace("lisbon")
+        t.settle()
+        t.planner.startNewDay()
+        t.settle()
+        assertEquals("New day in Alfama. 1${S}PM has passed, so this is for now.", t.planner.message?.text)
+        assertEquals(When.Now, t.planner.`when`)
+        t.planner.undo()
+        assertEquals(atTime("${DATE}T13:00") to 1, t.planner.`when` to t.planner.picks.size)
+    }
+
+    @Test
+    fun `it is said beside other news, too`() = runTest {
+        val t = reopened(at = aFewSteps)
+        t.planner.setWhen(atTime("${DATE}T13:00"))
+        t.pass(45)
+        val fix = t.location.fix.later()
+        t.planner.say("lunch")
+        t.planner.tell(Message("Ben joined the trip.", seconds = 6))
+        fix.complete(aFewSteps)
+        t.settle()
+        assertEquals("Ben joined the trip. 1${S}PM has passed, so this is for now.", t.planner.message?.text)
     }
 
     /** Two places picked near the phone, and Odyssey opened again. */

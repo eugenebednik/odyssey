@@ -141,6 +141,38 @@ class DayStoreTest {
     }
 
     @Test
+    fun aDayCountsFromItsOwnDateNotFromTheLastChange() = runTest {
+        val t = Phone(this).withDay()
+        t.settle()
+        val zone = ZoneId.of(NEW_YORK)
+        val stored = t.saved().copy(changedAt = NOW.plusSeconds(24 * 3600))
+        assertEquals("2026-12-24", stored.keptUntil(zone))
+        // Another place was picked that day, for a day that is still to be made.
+        assertEquals("2026-12-25", stored.copy(picks = listOf(ART, KITCHEN)).keptUntil(zone))
+        // Another date was chosen for it, and it is not worked out yet.
+        assertEquals("2026-12-29", stored.copy(`when` = atTime("2026-12-28T10:00")).keptUntil(zone))
+    }
+
+    @Test
+    fun clearedAndPutBackTheDayAfterItIsKeptNoLonger() = runTest {
+        val t = Phone(this).withDay()
+        t.settle()
+        // The next morning: cleared, and brought back.
+        t.setNow(NOW.plusSeconds(20 * 3600))
+        t.planner.clearDay()
+        t.settle()
+        t.planner.undo()
+        t.settle()
+        assertEquals("Dec 24", t.planner.keptUntil)
+        assertNull(again(t, now = Instant.parse("2026-12-25T05:00:00Z")).planner.day)
+        // Without a day, it is about the day the places were picked.
+        val picked = Phone(this, now = NOW.plusSeconds(20 * 3600)).withList()
+        picked.pick(ART)
+        picked.settle()
+        assertEquals("Dec 25", picked.planner.keptUntil)
+    }
+
+    @Test
     fun `looking around does not keep it any longer`() = runTest {
         val t = Phone(this).withDay()
         val kept = t.saved().changedAt
@@ -306,12 +338,13 @@ class DayStoreTest {
     fun everythingThatWasKeptCanBeOpenedAgain() = runTest {
         val t = Phone(this).withList()
         val odd = listOf("https://www.joe's-pizza.example/o'neill", "HTTPS://EXAMPLE.COM/Menu", "www.example.com", "http://example.com/a menu", "javascript:alert(1)", "")
-        t.pick(*odd.mapIndexed { i, url -> ART.copy(id = "v$i", name = "Place $i", websiteUrl = url) }.toTypedArray())
+        t.pick(*odd.mapIndexed { i, url -> ART.copy(id = "v$i", name = "Place $i", websiteUrl = url, googleMapsUrl = url) }.toTypedArray())
         t.settle()
         val picks = Phone(this, store = t.store).planner.picks
         assertEquals(6, picks.size)
         // Only what is no address is gone.
-        assertEquals(listOf(odd[0], odd[1], null, null, null, null), picks.map { it.websiteUrl })
+        val good = listOf(odd[0], odd[1], null, null, null, null)
+        assertEquals(good to good, picks.map { it.websiteUrl } to picks.map { it.googleMapsUrl })
     }
 
     @Test
