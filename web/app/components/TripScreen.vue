@@ -56,7 +56,6 @@ const wasIn = ref(false)
 /** What the strip said before the trip was here. What the trip itself has to say comes with it, and stays. */
 let earlier = planner.message
 watch(state, (now, before) => {
-  console.log('STATE', before, now)
   if (now === 'trip') {
     wasIn.value = true
     // "Join again" has been done, whichever way.
