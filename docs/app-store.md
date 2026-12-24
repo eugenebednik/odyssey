@@ -57,7 +57,7 @@ install or update. Check it with `curl -i` on that URL after a web deploy.
 If "Odyssey" is taken, the store name can differ from the name on the home screen
 (`CFBundleDisplayName`), so you have room to manoeuvre.
 
-## 4. The three things that would fail review
+## 4. The four things that would fail review
 
 ### A. Sign in with Apple is mandatory — done
 
@@ -99,6 +99,14 @@ automated validation (the app uses UserDefaults). It declares:
 
 The Google Maps SDK ships its own manifest inside its bundle; Xcode merges the two.
 
+### D. People who write things others see — done
+
+Guideline **1.2**. In a group trip others see the name somebody typed, the name of the trip and the day on it.
+A person and the day can be reported to whoever started the trip, a person can be blocked by everybody for
+themselves, and removed by whoever started the trip. The Terms say what is not allowed, and joining or
+starting a trip agrees to them. For everything else, and for trouble with the person who started the trip,
+the app leads to the contact form.
+
 ## 5. App privacy answers
 
 App Store Connect asks the same questions again in a form. Answer them consistently with the
@@ -123,7 +131,7 @@ The honest shape of it:
 - **On our servers**: planning stores nothing. Signing in stores an account (the provider's id, a name,
   an email address if there is one). A group trip stores the names of its members, the *current*
   position of those who share it — overwritten, never a history, and erased at once when sharing is switched
-  off, or a few hours at most after Odyssey was closed or the trip was over — and one day plan, until 30
+  off, or within minutes after Odyssey was closed or the trip was over — and one day plan, until 30
   days after the trip's last day. A day sent as a link is kept for 30 days without where it starts.
 - **On the phone only**: the places picked and the finished day, with where it starts, until the day
   after it. Apple's form asks about data that leaves the phone, so this is not "collected"; the

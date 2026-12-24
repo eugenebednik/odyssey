@@ -92,8 +92,13 @@ What stands there, so that a change of the app can be held against it:
 - **Content rating** (IARC): people interact, with invited people only; the app shares the current position
   with other users; it shows online content. "References to illegal or recreational drugs": yes, in text,
   not the focus. Odyssey lists the real places somebody asks for and filters nothing, so a coffeeshop in
-  Amsterdam can be among them. The result is Teen (ESRB) and PEGI 3. It says that nobody can be blocked
-  or reported in the app, which is true: a new function like that, or a chat, means a new questionnaire.
+  Amsterdam can be among them. The result is Teen (ESRB) and PEGI 3. The one of
+  24 December 2026 says that nobody can be blocked or reported in the app. **Since the update after it people can
+  be both: fill in the questionnaire again before the app is sent for review.** A chat would mean another one.
+- **User-generated content** (names, the name of a trip, the day on it): whoever joins or starts a trip agrees to
+  the Terms with the button they press for it; a person and the day can be reported, a person can be blocked, and
+  whoever started the trip can remove anybody (`design/2026-12-three-steps/spec.md` § 17). What is wrong with the
+  person who started the trip goes to our contact form.
 - **Target audience** (open): 18 and over (no children's-policy obligations).
 - **Account deletion**: in the app (**Menu → Your account → Delete my account**) and at
   <https://odyssey.eugenebednik.com/delete-account>. The page has to name Odyssey, show the steps, and say
@@ -117,8 +122,8 @@ its terms make Google a controller of its own, not a company that works for us.
 - The last row is the Maps SDK for Android alone: Odyssey has nothing of the kind. Google lists what the
   SDK collects in its own Data safety guidance; read it again when the SDK is updated.
 - The words of a search are passed on to answer it and not kept. A position of a group trip is one current
-  position, overwritten, never a history, and erased at once when sharing is switched off, or a few hours
-  at most after Odyssey was closed or the trip was over.
+  position, overwritten, never a history, and erased at once when sharing is switched off, or within
+  minutes after Odyssey was closed or the trip was over.
 - **On the phone only, so not "collected"**: the places picked and the finished day, with where it
   starts, until the day after it.
 - **Encrypted in transit**: yes. **Deletion**: yes, see § 7.
