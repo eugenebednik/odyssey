@@ -777,7 +777,7 @@ Sign in with Apple is not in the Android app (decided the same day). It shows `S
 - `Block Sam`: `You don't see each other on the map any more. Sam isn't told.` Once blocked: `Unblock Sam`: `You see each other on the map again.` The row then says `Blocked` in place of `Not on the map`.
 - For the organizer: `Remove Sam from the trip`: `Sam is out at once, and the link lets nobody new in.` It asks once: `Remove Sam from the trip?` `Sam's name and place on the map are deleted. The link stops working for new people until you open it again.` `Keep Sam` / `Remove Sam`.
 
-**Reporting** is two taps. `What is wrong with Sam?` with four lines, and the tap on one sends it: `Unkind or threatening`, `Offensive name or words`, `Nobody knows this person`, `Something else`. No words to type. Then the strip: `Ana sees this now.` with `Block Sam`. When it did not get there, the sheet stays and says so.
+**Reporting** is two taps. `What is wrong with Sam?` with four lines, and the tap on one sends it: `Unkind or threatening`, `Offensive name or words`, `Nobody knows this person`, `Something else`. No words to type. Under the lines, quietly: `Is it serious? Write to us as well.`, with the contact form. Then the strip: `Ana sees this now.` with `Block Sam`. When it did not get there, the sheet stays and says so.
 
 **The day** has `Report this day` beside `Leave the trip`, for whoever did not add it and is not the organizer. The same four lines without the third, title `What is wrong with this day?`.
 

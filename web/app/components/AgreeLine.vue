@@ -6,7 +6,7 @@ defineProps<{ by: string }>()
 
 <template>
   <p class="ody-mut ody-agree" data-test="agree">
-    By {{ by }} you agree to the <a href="/terms" class="ody-inline" target="_blank">Terms</a>: be kind, and use a name the others know.
+    By {{ by }} you agree to the <a href="/legal" class="ody-inline" target="_blank">Terms</a>: be kind, and use a name the others know.
   </p>
 </template>
 

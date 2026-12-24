@@ -186,7 +186,7 @@ it('gets a new date with every change of the texts', function () {
     // `php scripts/sync-legal.php`, and then put the new fingerprint here.
     $texts = collect(LegalContent::toArray())->except('year', 'copyright')->all();
 
-    expect([LegalContent::UPDATED, substr(hash('sha256', json_encode($texts)), 0, 16)])->toBe(['2026-12-24', '7daedf12abfe779a']);
+    expect([LegalContent::UPDATED, substr(hash('sha256', json_encode($texts)), 0, 16)])->toBe(['2026-12-25', 'cec76caf5340af3a']);
 });
 
 it('is the same in the copy each client ships with', function (string $path, Closure $read) {
