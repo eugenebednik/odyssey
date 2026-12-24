@@ -18,6 +18,9 @@ class SharePlanRequest extends ApiRequest
             // names ("Asia/Calcutta") are what Google calls some zones, so they are good too.
             'plan.date' => ['sometimes', 'nullable', 'date_format:Y-m-d'],
             'plan.timeZone' => ['sometimes', 'nullable', 'string', 'timezone:all_with_bc'],
+            // When the day sets off. A time, not a place: a day that starts shortly before midnight
+            // has its first stop on the next morning, and only this says so.
+            'plan.startTime' => ['sometimes', 'nullable', 'string', 'date_format:H:i'],
             'plan.mode' => ['sometimes', 'nullable', 'string', 'in:walk,drive'],
             'plan.stops' => ['required', 'array', 'min:1', 'max:25'],
             'plan.stops.*.name' => ['required', 'string', 'max:120'],

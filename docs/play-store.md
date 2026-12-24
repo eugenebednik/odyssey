@@ -80,16 +80,16 @@ and [device verification](https://support.google.com/googleplay/android-develope
 ## 7. App content (Policy → App content)
 
 - **Privacy policy**: <https://odyssey.eugenebednik.com/privacy>.
-- **App access**: everything works without an account except hosting a group trip and saving a
-  plan. Say so; reviewers can sign in with any Google account.
+- **App access**: everything works without an account except starting a group trip. Say so; reviewers
+  can sign in with any Google account. Google is the only sign-in in the Android app.
 - **Ads**: none.
 - **Content rating**: the questionnaire; nothing objectionable. Location sharing between
   consenting people is declared as such.
 - **Target audience**: 18 and over is simplest (no children's-policy obligations).
-- **Account deletion**: Play asks for an in-app path (Group trip → Delete account) **and** a web
-  address where people can ask without the app. Until the website has its own button, give the
-  privacy policy's contact form, <https://eugenebednik.com/#contact>, which the policy already
-  names for every privacy request.
+- **Account deletion**: Play asks for an in-app path (**Menu → Your account → Delete my account**)
+  **and** a web address where people can do it without the app: <https://odyssey.eugenebednik.com/>,
+  the same path in its Menu, signed in with the same Google account. For whoever cannot sign in any
+  more there is the contact form, <https://eugenebednik.com/#contact>, which the privacy policy names.
 
 ## 8. Data safety
 
@@ -100,8 +100,10 @@ Keep it identical to the App Store answers (`docs/app-store.md` § 5) and the pr
   overwritten, never a history.
 - **Personal info — name, email address, user IDs**: collected on sign-in, Account management
   and App functionality, optional.
-- **App activity — other user-generated content**: saved plans, trip names, a trip's shared plan
-  and plans shared as a link (30 days). App functionality.
+- **App activity — other user-generated content**: trip names, a trip's shared plan and days sent as a
+  link (30 days). App functionality.
+- **On the phone only, so not "collected"**: the places picked and the finished day, with where it
+  starts, until the day after it.
 - **Encrypted in transit**: yes. **Deletion**: yes, in the app and on request.
 - **Third-party SDKs**: Google's own Data safety guidance for the Maps SDK for Android and for
   Google Play services sign-in lists what they collect; copy those entries in. Re-check when the

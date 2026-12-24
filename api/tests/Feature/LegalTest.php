@@ -5,7 +5,7 @@ use Illuminate\Support\Carbon;
 
 it('serves the notice without a token', function () {
     $response = $this->getJson('/v1/legal')->assertOk()->assertJsonStructure([
-        'app', 'tagline', 'authors', 'year', 'copyright',
+        'app', 'tagline', 'authors', 'updated', 'year', 'copyright',
         'about',
         'privacy' => ['summary', 'sections' => [['heading', 'body']]],
         'cookies' => ['summary', 'items' => [['name', 'kind', 'purpose', 'retention']]],
@@ -47,7 +47,7 @@ it('states the privacy basics plainly', function () {
 
     // The headings the GDPR expects a policy to answer.
     expect(array_column($privacy['sections'], 'heading'))
-        ->toContain('Lawful basis', 'Who else sees it', 'How long anything is kept', 'Your rights');
+        ->toContain('Why we may use it', 'Who else sees it', 'How long anything is kept', 'Your rights');
 
     // Group trips are the reason any of this is stored, so they are described, not implied.
     expect($all)->toContain('30 days')
@@ -69,11 +69,11 @@ it('states the privacy basics plainly', function () {
         ->toContain('never cached or stored');   // review text
 });
 
-it('is cacheable for a day and revalidates for free', function () {
+it('may be kept, but is asked for again each time, which is free', function () {
     $response = $this->getJson('/v1/legal')->assertOk();
     $etag = $response->headers->get('ETag');
 
-    expect($response->headers->get('Cache-Control'))->toContain('public')->toContain('max-age=86400')
+    expect($response->headers->get('Cache-Control'))->toContain('public')->toContain('no-cache')->not->toContain('max-age')->not->toContain('stale')
         ->and($etag)->toMatch('/^"[a-f0-9]{32}"$/');
 
     $revalidated = $this->getJson('/v1/legal', ['If-None-Match' => $etag])->assertStatus(304);
@@ -129,9 +129,33 @@ it('describes storage truthfully: no cookies of our own, the one Cloudflare may 
     // Every durable thing Odyssey puts on a device is listed here, including those that
     // arrived with accounts and group trips, and the one cookie that is not ours.
     expect(array_column($cookies['items'], 'name'))
-        ->toBe(['odyssey.prefs', 'odyssey.day', 'odyssey.legal', 'Session token', 'Sign-in token', 'Trip pass', 'The trip you left', 'cf_clearance']);
+        ->toBe(['odyssey.prefs', 'odyssey.day', 'odyssey.legal', 'Session token', 'Sign-in token', 'Trip pass', 'The trip you left', 'vue-router:scroll', 'cf_clearance']);
 
     foreach ($cookies['items'] as $item) {
         expect($item['kind'])->not->toBeEmpty()->and($item['purpose'])->not->toBeEmpty()->and($item['retention'])->not->toBeEmpty();
     }
 });
+
+it('gets a new date with every change of the texts', function () {
+    // The clients show their own copy when it is newer than the one they are sent, by this date. If
+    // this fails you changed the texts: set LegalContent::UPDATED to today, run
+    // `php scripts/sync-legal.php`, and then put the new fingerprint here.
+    $texts = collect(LegalContent::toArray())->except('year', 'copyright')->all();
+
+    expect([LegalContent::UPDATED, substr(hash('sha256', json_encode($texts)), 0, 16)])->toBe(['2026-12-23', '9cf8652726672453']);
+});
+
+it('is the same in the copy each client ships with', function (string $path, Closure $read) {
+    $source = @file_get_contents(base_path("../$path"));
+    if ($source === false) {
+        $this->markTestSkipped('Only this folder is here.');
+    }
+
+    // Behind? Run `php scripts/sync-legal.php`. The copyright year is each client's own business.
+    $texts = fn (array $legal) => array_diff_key($legal, ['year' => 0, 'copyright' => 0]);
+    expect($texts(json_decode($read($source), true, 512, JSON_THROW_ON_ERROR)))->toBe($texts(LegalContent::toArray()));
+})->with([
+    'website' => ['web/app/lib/legalBundle.ts', fn (string $source) => explode('BUNDLED_LEGAL: LegalContent = ', $source)[1]],
+    'iPhone' => ['ios/OdysseyKit/Sources/OdysseyKit/Legal.swift', fn (string $source) => explode('"""#', explode('bundledJSON = #"""', $source)[1])[0]],
+    'Android' => ['android/core/src/main/resources/com/eugenebednik/odyssey/core/legal-bundled.json', fn (string $source) => $source],
+]);

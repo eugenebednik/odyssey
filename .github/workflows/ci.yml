@@ -63,6 +63,8 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      # The only test of the server as it is deployed; it needs the build and takes seconds.
+      - run: npm run test:built
       - name: Dependency audit
         run: npm audit --omit=dev --audit-level=high
 

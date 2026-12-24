@@ -1,5 +1,8 @@
 <?php
 
+use App\Contracts\RoutePlanner;
+use App\Domain\Coordinates;
+use App\Integrations\Mock\EstimatedTravel;
 use App\Integrations\Mock\MockIdentity;
 use App\Models\SavedPlan;
 use App\Models\Trip;
@@ -8,6 +11,10 @@ use App\Models\User;
 use App\Services\AccountService;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Testing\TestResponse;
 
 uses(RefreshDatabase::class);
@@ -285,6 +292,21 @@ describe('accounts', function () {
             ->and(Trip::count())->toBe(0)
             ->and(TripMember::count())->toBe(0)
             ->and(SavedPlan::count())->toBe(0);
+    });
+
+    it('takes them out of the trips they joined, name and last position too', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+        $ana = signedIn('ana', 'Ana');
+        $anaPass = test()->postJson("/v1/trips/{$trip['code']}/join", ['displayName' => 'Ana'], $ana)->assertCreated()->json('tripToken');
+        test()->putJson("/v1/trips/{$trip['code']}/me/position", ['lat' => 38.71, 'lng' => -9.13], pass($ana, $anaPass))->assertOk();
+        // Somebody without an account stays.
+        test()->postJson("/v1/trips/{$trip['code']}/join", ['displayName' => 'Eugene'], bearer())->assertCreated();
+
+        test()->deleteJson('/v1/me', [], $ana)->assertOk();
+
+        $members = test()->getJson("/v1/trips/{$trip['code']}", pass($host, $hostPass))->assertOk()->json('trip.members');
+        expect(array_column($members, 'displayName'))->toBe(['Roman', 'Eugene'])
+            ->and(TripMember::whereNotNull('latitude')->count())->toBe(0);
     });
 
     it('refuses a token whose account has since been deleted', function () {
@@ -674,6 +696,54 @@ describe('a member\'s own way there', function () {
         ]);
     });
 
+    it('waits for the first stop of a day that sets off shortly before midnight', function (string $utc, string $stop) {
+        test()->travelTo(CarbonImmutable::parse($utc, 'UTC'));
+        [$host, $trip, $hostPass] = hostedTrip();
+        test()->putJson("/v1/trips/{$trip['code']}/plan", ['title' => 'Bars', 'plan' => [
+            'date' => '2026-12-23', 'timeZone' => 'America/New_York', 'startTime' => '23:55', 'stops' => [
+                ['name' => 'First bar', 'lat' => 40.72, 'lng' => -74.0, 'arrive' => '00:10', 'depart' => '00:50'],
+                ['name' => 'Last bar', 'lat' => 40.73, 'lng' => -74.0, 'arrive' => '01:00', 'depart' => '01:40'],
+            ],
+        ]], pass($host, $hostPass))->assertOk()->assertJsonPath('trip.sharedPlan.plan.startTime', '23:55');
+
+        routeAt(pass($host, $hostPass), $trip['code'], '2026-12-23T12:00')->assertOk()->assertJsonPath('stop.name', $stop);
+    })->with([
+        'at 10 PM' => ['2026-12-24 03:00', 'First bar'],
+        'in the first' => ['2026-12-24 05:30', 'First bar'],
+        'in the last' => ['2026-12-24 06:10', 'Last bar'],
+        'the next morning' => ['2026-12-24 15:00', 'Last bar'],
+    ]);
+
+    it('asks for the same way once', function () {
+        $asked = new class extends EstimatedTravel
+        {
+            public int $legs = 0;
+
+            public function leg(Coordinates $from, Coordinates $to, string $mode): ?array
+            {
+                $this->legs++;
+
+                return $mode === 'drive' ? null : parent::leg($from, $to, $mode);
+            }
+        };
+        $this->app->instance(RoutePlanner::class, $asked);
+        [$host, $trip, $hostPass] = hostedTrip();
+        test()->putJson("/v1/trips/{$trip['code']}/plan", timetabledPlan(), pass($host, $hostPass))->assertOk();
+        $ask = fn (array $extra = []) => routeAt(pass($host, $hostPass), $trip['code'], '2026-10-08T12:30', $extra)->assertOk()->json();
+
+        expect($ask())->toBe($ask())->and($asked->legs)->toBe(1);
+
+        // Another spot, a metre or two on, another stop: each is another way.
+        $ask(['origin' => ['lat' => 45.52002, 'lng' => -73.57]]);
+        $ask(['stopIndex' => 0]);
+        expect($asked->legs)->toBe(3);
+
+        // No answer is not an answer to keep.
+        $ask(['mode' => 'drive']);
+        $ask(['mode' => 'drive']);
+        expect($asked->legs)->toBe(5);
+    });
+
     it('goes where you ask when you tap a different stop', function () {
         [$host, $trip, $hostPass] = hostedTrip();
         test()->putJson("/v1/trips/{$trip['code']}/plan", timetabledPlan(), pass($host, $hostPass))->assertOk();
@@ -810,6 +880,36 @@ describe('ending a trip', function () {
     });
 });
 
+describe('the log', function () {
+    it('never says where somebody is when a position cannot be saved', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+        // As Postgres does it, the refusal repeats the row.
+        DB::unprepared("CREATE TRIGGER refuse BEFORE UPDATE ON trip_members BEGIN SELECT RAISE(ABORT, 'failing row contains 38.712345'); END");
+        $lines = [];
+        Log::listen(function (MessageLogged $line) use (&$lines) {
+            $lines[] = $line->level.' '.$line->message.' '.json_encode(array_map(fn ($value) => $value instanceof Throwable ? (string) $value : $value, $line->context), JSON_UNESCAPED_SLASHES);
+        });
+
+        test()->putJson("/v1/trips/{$trip['code']}/me/position", ['lat' => 38.712345, 'lng' => -9.123456], pass($host, $hostPass))->assertStatus(500);
+
+        expect($lines)->toHaveCount(1)
+            ->and($lines[0])->toStartWith('error A database query failed.')->toContain('trips/{code}/me/position')->toContain('QueryException')
+            ->not->toContain('712345')->not->toContain('123456')->not->toContain($trip['code']);
+    });
+
+    it('still says what went wrong otherwise', function () {
+        Route::post('/v1/boom', fn () => throw new RuntimeException('a mistake'))->middleware('api');
+        $lines = [];
+        Log::listen(function (MessageLogged $line) use (&$lines) {
+            $lines[] = $line->message;
+        });
+
+        test()->postJson('/v1/boom')->assertStatus(500);
+
+        expect($lines)->toBe(['a mistake']);
+    });
+});
+
 describe('rate limits', function () {
     it('counts trip traffic per member, so a group on one wifi is not throttled', function () {
         // The whole point. Everyone here shares an IP, as a group in one hotel does.
@@ -848,6 +948,27 @@ describe('rate limits', function () {
         $this->getJson("/v1/trips/{$trip['code']}", $headers)->assertStatus(401);
         $this->getJson("/v1/trips/{$trip['code']}", $headers)->assertStatus(401);
         $this->getJson("/v1/trips/{$trip['code']}", $headers)->assertStatus(429);
+    });
+
+    it('gives out few ways to the group, since each one is paid for', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+        test()->putJson("/v1/trips/{$trip['code']}/plan", timetabledPlan(), pass($host, $hostPass))->assertOk();
+        $guest = bearer();
+        $guestPass = test()->postJson("/v1/trips/{$trip['code']}/join", ['displayName' => 'Ana'], $guest)
+            ->assertCreated()->json('tripToken');
+        expect(config('odyssey.rate_limits.trip_route_member'))->toBe(30)->and(config('odyssey.rate_limits.trip_route_ip'))->toBe(120);
+        config(['odyssey.rate_limits.trip_route_member' => 2, 'odyssey.rate_limits.trip_route_ip' => 3]);
+
+        $way = fn (array $headers) => routeAt($headers, $trip['code'], '2026-10-08T12:30');
+        $way(pass($host, $hostPass))->assertOk();
+        $way(pass($host, $hostPass))->assertOk();
+        $way(pass($host, $hostPass))->assertStatus(429);
+        // The others can still ask, until this address has had its share.
+        $way(pass($guest, $guestPass))->assertOk();
+        $way(pass($guest, $guestPass))->assertStatus(429);
+
+        // The map and the positions go on.
+        $this->getJson("/v1/trips/{$trip['code']}", pass($host, $hostPass))->assertOk();
     });
 
     it('still holds a ceiling on trip traffic from one address', function () {

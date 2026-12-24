@@ -4,7 +4,9 @@ namespace App\Services;
 
 use App\Contracts\IdentityVerifier;
 use App\Exceptions\ApiException;
+use App\Models\TripMember;
 use App\Models\User;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Turns an identity token from Apple or Google into an Odyssey account.
@@ -57,10 +59,15 @@ class AccountService
 
     /**
      * Erasure, in the sense the GDPR means it. The account row goes, and the database takes
-     * the hosted trips, every member row in them and the saved plans with it.
+     * the hosted trips, every member row in them and the saved plans with it. In the trips of
+     * others it would only forget whose row it is, and the name and the last position would stay:
+     * those rows go first, as when the person leaves.
      */
     public function delete(User $user): void
     {
-        $user->delete();
+        DB::transaction(function () use ($user): void {
+            TripMember::where('user_id', $user->id)->delete();
+            $user->delete();
+        });
     }
 }

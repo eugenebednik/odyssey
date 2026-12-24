@@ -36,6 +36,9 @@ class DayPlanService
     // Shorter waits than this are not worth a warning.
     private const LONG_WAIT_MINUTES = 20;
 
+    // Nor is a visit that is this little shorter, unless it was a short one anyway.
+    private const SMALL_CUT_MINUTES = 10;
+
     // Somewhere to sit down for lunch or dinner, unless the model knows better.
     private const MEAL = '/restaurant|steak|grill|bistro|trattoria|tasting|dinner|diner/i';
 
@@ -343,15 +346,16 @@ class DayPlanService
 
         $sentences = [];
         if ($visit['wait'] >= self::LONG_WAIT_MINUTES) {
-            $sentences[] = 'Opens at '.ClockFormat::time(self::clock($arrive), $timeFormat).' — you will wait about '.$visit['wait'].' min.';
+            $sentences[] = 'Opens at '.ClockFormat::time(self::clock($arrive), $timeFormat).' — you will wait about '.DayPlanPdf::duration($visit['wait']).'.';
         }
-        if ($visit['closesAt'] !== null) {
+        $lost = $intended - $visit['stay'];
+        if ($visit['closesAt'] !== null && ($lost > self::SMALL_CUT_MINUTES || $lost * 4 > $intended)) {
             // Midnight is 24:00 here, as in the opening hours the visitor sees beside the plan.
             $closes = $visit['closesAt'] === 1440 ? '24:00' : self::clock($visit['closesAt']);
             $sentences[] = 'Closes at '.ClockFormat::time($closes, $timeFormat).', '.match (true) {
-                ! RouteOptimizer::tooShort($visit, $intended) => 'so this visit is cut to '.$visit['stay'].' min.',
-                $visit['wait'] > 0 => 'only '.$visit['stay'].' min after it opens.',
-                default => 'only '.$visit['stay'].' min after you get there.',
+                ! RouteOptimizer::tooShort($visit, $intended) => 'so this visit is cut to '.DayPlanPdf::duration($visit['stay']).'.',
+                $visit['wait'] > 0 => 'only '.DayPlanPdf::duration($visit['stay']).' after it opens.',
+                default => 'only '.DayPlanPdf::duration($visit['stay']).' after you get there.',
             };
         }
 

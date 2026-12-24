@@ -5,7 +5,6 @@ use App\Contracts\LlmProvider;
 use App\Contracts\RoutePlanner;
 use App\Domain\Coordinates;
 use App\Domain\DayAdvice;
-use App\Domain\LegalContent;
 use App\Domain\LocalDateTime;
 use App\Domain\OpeningHours;
 use App\Exceptions\UpstreamException;
@@ -14,6 +13,9 @@ use App\Integrations\Mock\HeuristicLlm;
 use App\Services\DayPlanPdf;
 use App\Services\DayPlanService;
 use App\Services\ResponseCache;
+use Dompdf\Canvas;
+use Dompdf\Dompdf;
+use Dompdf\Frame;
 use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Repository;
 use Illuminate\Contracts\Cache\Factory as CacheFactory;
@@ -303,6 +305,20 @@ it('schedules around opening hours and warns when a stop cannot work', function 
         ->and($stops['gallery']['warning'])->toBeNull();
 });
 
+it('takes a day of eight places with all their opening hours', function () {
+    // The website sent them whole up to December 2026, and a tab can stay open for days.
+    $twice = [['open' => '11:30', 'close' => '15:00'], ['open' => '17:30', 'close' => '23:00']];
+    $dates = array_map(fn (int $day) => "2026-09-$day", range(20, 26));
+    $hours = ['status' => 'open', 'statusText' => 'Open until 23:00', 'alwaysOpen' => false, 'today' => $twice,
+        'week' => array_map(fn (string $date) => ['date' => $date, 'windows' => $twice], $dates), 'usual' => array_fill(0, 7, $twice)];
+    $body = planBody(['stops' => array_map(fn (int $i) => planStop("ChIJ$i".str_repeat('x', 23), 38.70 + $i / 1000, -9.14, [
+        'name' => str_repeat('n', 100), 'hours' => $hours, 'address' => str_repeat('a', 200), 'knownFor' => str_repeat('k', 160), 'tryThis' => array_fill(0, 3, ['name' => str_repeat('t', 40), 'source' => 'reviews']),
+    ]), range(1, 8))]);
+
+    expect(strlen(json_encode($body)))->toBeGreaterThan(16_384);
+    $this->postJson('/v1/plans', $body, bearer())->assertOk();
+});
+
 describe('opening hours', function () {
     it('counts a wait once: arrive is when the doors open', function () {
         $plan = planFromSearch('2026-09-20T14:00', [['hungry', 'Trattoria Lume'], ['hungry', 'Nordic Kitchen']], ['timeFormat' => '12h']);
@@ -312,7 +328,7 @@ describe('opening hours', function () {
         expect($dinner['name'])->toBe('Nordic Kitchen')                 // opens at 17:00
             ->and($dinner['arrive'])->toBe('17:00')
             ->and($dinner['waitMinutes'])->toBe(1020 - minuteOf($lunch['depart']) - $dinner['travelMinutes'])
-            ->and($dinner['warning'])->toBe('Opens at 5:00 PM — you will wait about '.$dinner['waitMinutes'].' min.');
+            ->and($dinner['warning'])->toBe('Opens at 5:00 PM — you will wait about '.DayPlanPdf::duration($dinner['waitMinutes']).'.');
     });
 
     it('leaves later instead of waiting at the first door', function () {
@@ -356,7 +372,7 @@ describe('opening hours', function () {
         expect($cut['name'])->toBe('City Museum of Art')                // closes at 18:00; a museum gets 90 minutes
             ->and($cut['depart'])->toBe('18:00')
             ->and($cut['dwellMinutes'])->toBe(1080 - minuteOf($cut['arrive']))->toBeLessThan(90)->toBeGreaterThanOrEqual(45)
-            ->and($cut['warning'])->toBe("Closes at $closes, so this visit is cut to {$cut['dwellMinutes']} min.")
+            ->and($cut['warning'])->toBe("Closes at $closes, so this visit is cut to ".DayPlanPdf::duration($cut['dwellMinutes']).'.')
             ->and(minuteOf($next['arrive']))->toBe(1080 + $next['travelMinutes'])
             ->and($next['warning'])->toBeNull();
     })->with([['24h', '18:00'], ['12h', '6:00 PM']]);
@@ -385,13 +401,13 @@ describe('opening hours', function () {
             planStop('bar', 38.7000, -9.1360, ['kind' => 'Pub', 'hours' => null]), planStop('walk', 38.7001, -9.1361, ['kind' => 'Pub', 'hours' => null]),
         ]]);
         $body['stops'][0]['hours'] = $hours;
-        $body['stops'][1]['hours'] = $hours;
+        $body['stops'][1] = ['hours' => $hours, 'dwellMinutes' => 45] + $body['stops'][1];
 
         $plan = $this->postJson('/v1/plans', $body, bearer())->assertOk()->json();
         $last = $plan['stops'][1];
 
         expectTimelineToAddUp($plan);
-        expect($last['dwellMinutes'])->toBeLessThan(40)
+        expect($last['dwellMinutes'])->toBeLessThan(35)
             ->and($last['warning'])->toBe("Closes at $closes, so this visit is cut to {$last['dwellMinutes']} min.");
     })->with([
         'before midnight' => ['2026-09-20T23:50', fn () => hoursFor(daily(18, 1), '2026-09-20T23:50'), '1:00 AM'],
@@ -429,6 +445,55 @@ describe('opening hours', function () {
             ->and($bistro('2026-09-20T14:40'))->toMatchArray(['arrive' => '19:00', 'depart' => '20:15', 'dwellMinutes' => 75]);
     });
 
+    it('does not talk about a few minutes less', function (string $localTime, int $stay, ?string $warning) {
+        $stop = $this->postJson('/v1/plans', planBody(['localTime' => $localTime, 'keepOrder' => true, 'stops' => [
+            planStop('museum', 38.7003, -9.1400, ['dwellMinutes' => $stay, 'hours' => ['today' => [['open' => '10:00', 'close' => '18:00']]]]),
+        ]]), bearer())->assertOk()->json('stops.0');
+
+        expect($stop['depart'])->toBe('18:00')->and($stop['intendedMinutes'])->toBe($stay)->and($stop['warning'])->toBe($warning);
+    })->with([
+        'three of ninety' => ['2026-09-20T16:32', 90, null],
+        'ten of ninety' => ['2026-09-20T16:39', 90, null],
+        'eleven of ninety' => ['2026-09-20T16:40', 90, 'Closes at 18:00, so this visit is cut to 1 h 19 min.'],
+        // Ten minutes are a lot of half an hour.
+        'eight of thirty' => ['2026-09-20T17:37', 30, 'Closes at 18:00, so this visit is cut to 22 min.'],
+    ]);
+
+    it('has a short lunch rather than waiting for the evening', function (int $museum, array $lunch) {
+        $plan = $this->postJson('/v1/plans', planBody(['localTime' => '2026-09-20T12:00', 'timeFormat' => '12h', 'keepOrder' => true, 'stops' => [
+            planStop('museum', 38.7003, -9.1400, ['dwellMinutes' => $museum]),
+            planStop('bistro', 38.7004, -9.1400, ['kind' => 'Restaurant', 'dwellMinutes' => 75, 'hours' => ['today' => [['open' => '12:00', 'close' => '14:00'], ['open' => '18:00', 'close' => '23:00']]]]),
+        ]]), bearer())->assertOk()->json();
+
+        expectTimelineToAddUp($plan);
+        expect($plan['stops'][1])->toMatchArray($lunch);
+    })->with([
+        'most of it fits' => [75, ['arrive' => '13:17', 'depart' => '14:00', 'warning' => 'Closes at 2:00 PM, so this visit is cut to 43 min.']],
+        'little of it fits' => [90, ['arrive' => '13:32', 'depart' => '14:00', 'warning' => 'Closes at 2:00 PM, only 28 min after you get there.']],
+        'too late for lunch' => [120, ['arrive' => '18:00', 'depart' => '19:15', 'warning' => 'Opens at 6:00 PM — you will wait about 3 h 58 min.']],
+    ]);
+
+    it('puts something between lunch and dinner', function (string $localTime) {
+        $at = fn (string $id, float $lat, float $lng, string $kind) => planStop($id, $lat, $lng, ['kind' => $kind, 'hours' => ['today' => [$kind === 'Museum' ? ['open' => '10:00', 'close' => '18:00'] : ['open' => '11:30', 'close' => '23:00']]]]);
+        $plan = $this->postJson('/v1/plans', planBody(['localTime' => $localTime, 'stops' => [
+            $at('modern', 38.7030, -9.1400, 'Museum'), $at('lunch', 38.7010, -9.1370, 'Restaurant'),
+            $at('design', 38.6980, -9.1390, 'Museum'), $at('dinner', 38.6990, -9.1420, 'Restaurant'),
+        ]]), bearer())->assertOk()->json();
+
+        $meals = array_keys(array_filter(array_column($plan['stops'], 'kind'), fn (string $kind) => $kind === 'Restaurant'));
+        expectTimelineToAddUp($plan);
+        expect($meals[1] - $meals[0])->toBeGreaterThan(1);
+    })->with(['2026-09-20T10:00', '2026-09-20T11:00']);
+
+    it('is shut on the holiday, though it is "always" open', function () {
+        // As a day that was kept before December 2026 still says it.
+        $body = planBody(['localTime' => '2026-12-25T12:00']);
+        $body['stops'][0]['hours'] = ['status' => 'closed', 'alwaysOpen' => true, 'today' => []];
+        $stops = collect($this->postJson('/v1/plans', $body, bearer())->assertOk()->json('stops'))->keyBy('id');
+
+        expect($stops['north-east']['warning'])->toBe('Likely closed when you get there.')->and($stops['south-east']['warning'])->toBeNull();
+    });
+
     it('says both when a place opens late and closes early', function () {
         $plan = $this->postJson('/v1/plans', planBody(['timeFormat' => '12h', 'stops' => [
             planStop('square', 38.7003, -9.1400, ['kind' => 'Landmark', 'hours' => ['alwaysOpen' => true]]),
@@ -438,23 +503,16 @@ describe('opening hours', function () {
         expectTimelineToAddUp($plan);
         $chapel = $plan['stops'][1];
         expect($chapel['id'])->toBe('chapel')
-            ->and($chapel['warning'])->toBe("Opens at 12:00 PM — you will wait about {$chapel['waitMinutes']} min. Closes at 1:00 PM, so this visit is cut to 60 min.");
+            ->and($chapel['warning'])->toBe('Opens at 12:00 PM — you will wait about '.DayPlanPdf::duration($chapel['waitMinutes']).'. Closes at 1:00 PM, so this visit is cut to 1 h.');
     });
 
     it('prints the cut visit and the time to leave in the PDF', function () {
         $plan = planFromSearch('2026-09-20T07:10', [['museums', 'City Museum of Art'], ['hungry', 'Market Hall'], ['hungry', 'Nordic Kitchen']], ['timeFormat' => '12h']);
         $late = planFromSearch('2026-09-20T16:45', [['museums', 'City Museum of Art'], ['museums', 'Museum of Design']], ['timeFormat' => '12h']);
-        $html = fn (array $plan) => view('day-plan-pdf', [
-            'plan' => $plan, 'locationLabel' => null,
-            'distance' => fn (int $m) => DayPlanPdf::distance($m, 'metric'),
-            'duration' => fn (int $m) => DayPlanPdf::duration($m),
-            'clock' => fn (string $t) => DayPlanPdf::clock($t, '12h'),
-            'mapsUrl' => fn (array $stop) => DayPlanPdf::mapsUrl($stop),
-            'copyright' => LegalContent::toArray()['copyright'],
-        ])->render();
+        $html = fn (array $plan) => DayPlanPdf::html(['units' => 'metric', 'timeFormat' => '12h', 'plan' => $plan]);
 
         expect($plan['startTime'])->not->toBe('07:10')
-            ->and($html($plan))->toContain(DayPlanPdf::clock($plan['startTime'], '12h').' →')
+            ->and($html($plan))->toContain('Leave at '.DayPlanPdf::clock($plan['startTime'], '12h'))
             ->and($html($late))->toContain(DayPlanPdf::clock($late['stops'][0]['arrive'], '12h').' – 6:00 PM')
             ->toContain(DayPlanPdf::duration($late['stops'][0]['dwellMinutes']).' here')
             ->toContain($late['stops'][0]['warning']);
@@ -544,14 +602,14 @@ describe('a chosen stay', function () {
 
     it('is cut at closing time like any other, and is still known afterwards', function (bool $keepOrder) {
         $body = planBody(['keepOrder' => $keepOrder, 'stops' => [
-            planStop('museum', 38.7003, -9.1400, ['dwellMinutes' => 240, 'hours' => ['today' => [['open' => '09:00', 'close' => '13:00']]]]),
+            planStop('museum', 38.7003, -9.1400, ['dwellMinutes' => 240, 'hours' => ['today' => [['open' => '09:00', 'close' => '12:40']]]]),
             planStop('square', 38.7004, -9.1400, ['dwellMinutes' => 15, 'hours' => ['alwaysOpen' => true]]),
         ]]);
 
         $museum = $this->postJson('/v1/plans', $body, bearer())->assertOk()->json('stops.0');
 
-        expect($museum)->toMatchArray(['id' => 'museum', 'depart' => '13:00', 'intendedMinutes' => 240, 'dwellMinutes' => 780 - minuteOf($museum['arrive'])])
-            ->and($museum['warning'])->toBe("Closes at 13:00, so this visit is cut to {$museum['dwellMinutes']} min.");
+        expect($museum)->toMatchArray(['id' => 'museum', 'depart' => '12:40', 'intendedMinutes' => 240, 'dwellMinutes' => 760 - minuteOf($museum['arrive'])])
+            ->and($museum['warning'])->toBe('Closes at 12:40, so this visit is cut to '.DayPlanPdf::duration($museum['dwellMinutes']).'.');
     })->with(['ordered for them' => false, 'their order' => true]);
 
     it('is between a quarter of an hour and eight hours', function (mixed $minutes, int $status) {
@@ -767,16 +825,9 @@ describe('a day changed by hand', function () {
 
     it('prints, without a headline and with one stop', function () {
         $plan = ($this->change)([$this->stops[0]])->assertOk()->json();
-        $html = view('day-plan-pdf', [
-            'plan' => $plan, 'locationLabel' => null,
-            'distance' => fn (int $m) => DayPlanPdf::distance($m, 'metric'),
-            'duration' => fn (int $m) => DayPlanPdf::duration($m),
-            'clock' => fn (string $t) => DayPlanPdf::clock($t, '24h'),
-            'mapsUrl' => fn (array $stop) => DayPlanPdf::mapsUrl($stop),
-            'copyright' => LegalContent::toArray()['copyright'],
-        ])->render();
+        $html = DayPlanPdf::html(['units' => 'metric', 'plan' => $plan]);
 
-        expect($html)->not->toContain('class="lede"')->toContain('1 stop, ending')
+        expect($html)->not->toContain('class="lede"')->toContain('Back at the start at '.$plan['returnLeg']['arrive'])
             ->and(substr($this->postJson('/v1/plans/pdf', ['units' => 'metric', 'plan' => $plan], bearer())->assertOk()->getContent(), 0, 5))->toBe('%PDF-');
         unset($plan['headline']);
         $this->postJson('/v1/plans/pdf', ['units' => 'metric', 'plan' => $plan], bearer())->assertOk();
@@ -886,24 +937,71 @@ describe('PDF export', function () {
         $body = $pdfBody(['units' => 'imperial']);
         $body['plan']['stops'][0]['name'] = '<script>alert(1)</script> & Sons';
 
-        $html = view('day-plan-pdf', [
-            'plan' => $body['plan'], 'locationLabel' => 'Lisbon',
-            'distance' => fn (int $m) => DayPlanPdf::distance($m, 'imperial'),
-            'duration' => fn (int $m) => DayPlanPdf::duration($m),
-            'clock' => fn (string $t) => DayPlanPdf::clock($t, '24h'),
-            'mapsUrl' => fn (array $stop) => DayPlanPdf::mapsUrl($stop),
-            'copyright' => LegalContent::toArray()['copyright'],
-        ])->render();
+        $html = DayPlanPdf::html($body);
 
         expect($html)->toContain('&lt;script&gt;alert(1)&lt;/script&gt; &amp; Sons')
             ->not->toContain('<script>alert')
             ->toContain('Your day around Lisbon')
             ->toContain(' mi')
-            ->toContain('home by '.$body['plan']['returnLeg']['arrive']);
+            ->toContain('Back in Lisbon at '.$body['plan']['returnLeg']['arrive']);
 
         foreach ($body['plan']['stops'] as $stop) {
             expect($html)->toContain($stop['arrive'].' – '.$stop['depart']);
         }
+    });
+
+    it('speaks as the Day screen does', function (?string $label, string $title, string $leave, string $back) use ($pdfBody) {
+        $html = DayPlanPdf::html($pdfBody(['locationLabel' => $label, 'timeFormat' => '12h', 'plan' => [
+            'date' => '2026-12-23', 'startTime' => '12:41', 'returnLeg' => ['arrive' => '17:45'],
+        ]]));
+
+        expect($html)->toContain('Wed, Dec 23')->toContain("<h1>$title</h1>")->toContain(">$leave<")->toContain(">$back<")
+            ->toContain('the published opening hours')->not->toContain('today')->not->toContain('home');
+    })->with([
+        'a named place' => ['SoHo, New York', 'Your day around SoHo, New York', 'Leave SoHo at 12:41 PM', 'Back in SoHo at 5:45 PM'],
+        'a place without a name' => ['My day', 'Your day', 'Leave at 12:41 PM', 'Back at the start at 5:45 PM'],
+        'none' => [null, 'Your day', 'Leave at 12:41 PM', 'Back at the start at 5:45 PM'],
+    ]);
+
+    it('has no signs its font does not have', function (?string $text, ?string $printed) {
+        expect(DayPlanPdf::printable($text))->toBe($printed);
+    })->with([
+        'as it is' => ['Café Šansa & Søn (upstairs), №5', 'Café Šansa & Søn (upstairs), №5'],
+        'Greek and Russian' => ['Ακρόπολη, Эрмитаж', 'Ακρόπολη, Эрмитаж'],
+        'both ways' => ['東京国立博物館 (Tokyo National Museum)', 'Tokyo National Museum'],
+        'an address' => ['13-9 Uenokōen, 台東区, Tokyo 110-8712, Japan', '13-9 Uenokōen, Tokyo 110-8712, Japan'],
+        'Japanese only' => ['日本、〒110-8712 東京都台東区上野公園13−9', null],
+        'Korean and an emoji' => ['경복궁 Palace 🏯', 'Palace'],
+        'a number for a name' => ['1884', '1884'],
+        // The letters are there, but they would be printed from left to right.
+        'Arabic and Hebrew' => ['متحف قطر الوطني · מוזיאון', null],
+        'nothing' => [null, null],
+    ]);
+
+    it('keeps the way to a stop with it, and the foot of the page free', function () use ($pdfBody) {
+        $body = $pdfBody(['timeFormat' => '12h']);
+        $body['plan']['stops'] = array_map(fn (int $i) => ['order' => $i, 'travelMinutes' => 100 + $i, 'warning' => 'A warning.', 'address' => 'Rua 1'] + $body['plan']['stops'][0], range(1, 8));
+        $pdf = new Dompdf(['defaultFont' => 'DejaVu Sans']);
+        $pdf->loadHtml(DayPlanPdf::html($body), 'UTF-8');
+        $pdf->setPaper('A4');
+
+        // Where each text ends up: [page, distance from the top].
+        $at = [];
+        $foot = [];
+        $pdf->setCallbacks([['event' => 'end_frame', 'f' => function (Frame $frame, Canvas $canvas) use (&$at, &$foot) {
+            $text = trim($frame->get_node()->nodeType === XML_TEXT_NODE ? $frame->get_node()->nodeValue : '');
+            if ($text !== '') {
+                $y = $frame->get_position('y');
+                preg_match('/published opening hours|All rights reserved/', $text) === 1 ? $foot[] = $y : $at[$text][] = [$canvas->get_page_number(), $y];
+            }
+        }]]);
+        $pdf->render();
+
+        expect($pdf->getCanvas()->get_page_count())->toBeGreaterThan(1)->and($foot)->not->toBeEmpty();
+        foreach (range(1, 8) as $i) {
+            expect($at['Walk '.DayPlanPdf::duration(100 + $i).' · '.DayPlanPdf::distance($body['plan']['stops'][0]['distanceMeters'], 'metric')][0][0])->toBe($at[(string) $i][0][0]);
+        }
+        expect(max(array_column(array_merge(...array_values($at)), 1)))->toBeLessThan(min($foot) - 10);
     });
 
     it('formats distances and durations', function () {
@@ -979,16 +1077,9 @@ describe('12-hour time format', function () {
 
     it('renders the PDF in 12-hour time and rejects unknown formats', function () {
         $plan = $this->postJson('/v1/plans', planBody(), bearer())->json();
-        $html = view('day-plan-pdf', [
-            'plan' => $plan, 'locationLabel' => null,
-            'distance' => fn (int $m) => DayPlanPdf::distance($m, 'metric'),
-            'duration' => fn (int $m) => DayPlanPdf::duration($m),
-            'clock' => fn (string $t) => DayPlanPdf::clock($t, '12h'),
-            'mapsUrl' => fn (array $stop) => DayPlanPdf::mapsUrl($stop),
-            'copyright' => LegalContent::toArray()['copyright'],
-        ])->render();
+        $html = DayPlanPdf::html(['units' => 'metric', 'timeFormat' => '12h', 'plan' => $plan]);
 
-        expect($html)->toContain('10:00 AM →')->not->toContain($plan['stops'][0]['arrive'].' –');
+        expect($html)->toContain('Leave at 10:00 AM')->not->toContain($plan['stops'][0]['arrive'].' –');
 
         $this->postJson('/v1/plans/pdf', ['units' => 'metric', 'timeFormat' => '12h', 'plan' => $plan], bearer())->assertOk();
         $this->postJson('/v1/plans/pdf', ['units' => 'metric', 'timeFormat' => 'swatch', 'plan' => $plan], bearer())->assertStatus(422);
@@ -1019,14 +1110,7 @@ describe('addresses', function () {
         $body['stops'][0]['tryThis'] = [['name' => 'Maple taffy', 'source' => 'reviews'], ['name' => 'Oka cheese', 'source' => 'reviews']];
         $plan = $this->postJson('/v1/plans', $body, bearer())->json();
 
-        $html = view('day-plan-pdf', [
-            'plan' => $plan, 'locationLabel' => null,
-            'distance' => fn (int $m) => DayPlanPdf::distance($m, 'metric'),
-            'duration' => fn (int $m) => DayPlanPdf::duration($m),
-            'clock' => fn (string $t) => DayPlanPdf::clock($t, '24h'),
-            'mapsUrl' => fn (array $stop) => DayPlanPdf::mapsUrl($stop),
-            'copyright' => LegalContent::toArray()['copyright'],
-        ])->render();
+        $html = DayPlanPdf::html(['units' => 'metric', 'plan' => $plan]);
 
         expect($html)->toContain('138 Atwater Ave &lt;b&gt;Montréal&lt;/b&gt;')
             ->toContain('Known for')
@@ -1067,14 +1151,7 @@ it('validates try-this items passed into a plan', function () {
 it('prints the copyright on the exported plan', function () {
     $plan = $this->postJson('/v1/plans', planBody(), bearer())->json();
 
-    $html = view('day-plan-pdf', [
-        'plan' => $plan, 'locationLabel' => null,
-        'distance' => fn (int $m) => DayPlanPdf::distance($m, 'metric'),
-        'duration' => fn (int $m) => DayPlanPdf::duration($m),
-        'clock' => fn (string $t) => DayPlanPdf::clock($t, '24h'),
-        'mapsUrl' => fn (array $stop) => DayPlanPdf::mapsUrl($stop),
-        'copyright' => LegalContent::toArray()['copyright'],
-    ])->render();
+    $html = DayPlanPdf::html(['units' => 'metric', 'plan' => $plan]);
 
     expect($html)->toContain('Roman Javadyan and Eugene Bednik')->toContain('All rights reserved');
 

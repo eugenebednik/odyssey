@@ -1,19 +1,20 @@
 # Odyssey API contract (v1)
 
-Single source of truth for the Laravel API (`api/`), the Nuxt web app (`web/`) and the
-SwiftUI iPhone app (`ios/`). Change this file first, then the three implementations.
+Single source of truth for the Laravel API (`api/`), the Nuxt web app (`web/`), the SwiftUI iPhone
+app (`ios/`) and the Compose Android app (`android/`). Change this file first, then the
+implementations.
 
 - Base URL (local): `http://localhost:8080`
 - All bodies are JSON (`Content-Type: application/json`, `Accept: application/json`).
 - Every `/v1/*` endpoint except `POST /v1/session` and `GET /v1/legal` requires
   `Authorization: Bearer <token>`.
 - Anything carrying coordinates is a `POST` so locations never end up in URLs / access logs.
-- Responses are `Cache-Control: no-store`.
+- Responses are `Cache-Control: no-store`, except `GET /v1/legal`.
 - Planning is anonymous and stores nothing here. The clients keep the picked places and the finished
   day **on the device itself**, so that a reload or closing the app does not lose them; keeping them
   sends nothing to this API, and nothing below is for it. Signing in is needed only to **host a group
-  trip**. Accounts, trips, the members' latest positions inside a trip and plans somebody asked to have
-  kept are the only things the API stores. A member's position is overwritten on every ping — there is
+  trip**. Accounts, trips, the members' latest positions inside a trip and days sent as a link are the
+  only things the API stores (and days kept in an account before December 2026, see "Saved plans"). A member's position is overwritten on every ping — there is
   no movement history, by design.
 - Distances are always metres; clients format km / mi.
 - Clock times are always 24-hour `HH:mm` strings; clients format them to the user's 12h/24h
@@ -41,9 +42,10 @@ SwiftUI iPhone app (`ios/`). Change this file first, then the three implementati
 | 410 | `trip_ended` | the trip is gone and you were in it — see `DELETE /v1/trips/{code}` |
 | 404 | `trip_not_found` | unknown **or expired** trip code (deliberately the same answer) |
 | 409 | `trip_full` | the trip is at its member limit |
+| 410 | `saving_ended` | days are no longer kept in an account, see "Saved plans" |
 | 409 | `no_shared_plan` | the trip has no plan to route anybody to yet |
 | 404 | `not_found` | unknown route, or location search with no match (`location_not_found`) |
-| 413 | `payload_too_large` | body over 16 KB |
+| 413 | `payload_too_large` | body over 32 KB |
 | 422 | `validation_failed` | `details` maps field → messages |
 | 429 | `rate_limited` | `Retry-After` header is set. Trip routes are counted per member, everything else per client IP: a group travelling together shares an address, and limiting them by it would throttle the feature's whole purpose |
 | 502 | `upstream_failed` | Google or the LLM provider unavailable |
@@ -62,8 +64,13 @@ Response `201`:
 ```
 
 ## `GET /v1/legal`
-The About and Legal text, held server-side so the web and iPhone apps cannot drift apart. No
-auth. Clients should bundle a copy of the last known response so the panel still works offline.
+The About and Legal text, held server-side so the clients cannot drift apart. No auth. Every client
+ships with a copy and keeps the last one it loaded, so that the pages open at once and work offline.
+
+`updated` is the day the texts last changed. A client shows the newest it has: a stored or received
+text with an earlier `updated` than its own copy, or with none, is not used. `Cache-Control` is
+`public, no-cache` with an `ETag`: a copy may be kept, but is asked for again each time, which costs a
+`304` while nothing has changed.
 
 Response `200`:
 ```json
@@ -71,6 +78,7 @@ Response `200`:
   "app": "Odyssey",
   "tagline": "What is open around you, right now.",
   "authors": ["Roman Javadyan", "Eugene Bednik"],
+  "updated": "2026-12-23",
   "year": 2026,
   "copyright": "© 2026 Roman Javadyan and Eugene Bednik. All rights reserved.",
   "contactUrl": "https://eugenebednik.com/#contact",
@@ -202,6 +210,9 @@ Response `200`:
   `today`, and the first entry of `week` is `today`: a bar open from 18:00 to 02:00 has
   `18:00`–`02:00` on the evening it opens **and** `00:00`–`02:00` on the date after, so one entry is
   enough to tell whether it is open at any minute of that date.
+- `hours.alwaysOpen` is `true` only when the place is open around the clock on **all 7 dates** of `week`.
+  A place that never shuts but takes Christmas off is `false` in that week, open `00:00`–`24:00` on the
+  other dates and empty on that one. What is known of a date itself always comes before `alwaysOpen`.
 - **A new date or time needs no new search.** Clients work out status and order again from the hours
   they hold: the entry with that date in `week`, else its weekday in `usual`, else unknown. A venue
   without `week` (an older server) is the one reason to search again on a new date.
@@ -267,8 +278,8 @@ Request:
 - `stops`: 2–8 (1–8 with `keepOrder`), unique ids. Of each venue's `hours` send three things: `status`
   (`unknown`, or left out, means "hours not known": the stop is never called closed), `alwaysOpen` and
   `today`, **the windows of the date being planned**, which for another day than the one searched come
-  from `week` / `usual`. Leave `week` and `usual` out: they are not read, and eight stops with them can
-  come near the size limit. `address` (≤240 chars), `knownFor` (≤160 chars) and `tryThis` (as received,
+  from `week` / `usual`. `closed` with an empty `today` means closed that day, whatever `alwaysOpen`
+  says. Leave `week` and `usual` out: they are not read, and only make the request big. `address` (≤240 chars), `knownFor` (≤160 chars) and `tryThis` (as received,
   ≤3) are optional; send them so the plan and the PDF can show where to go, why, and what to try. Stops
   echo them back.
 - `stops[].dwellMinutes` *(optional, whole number, 15–480)* is the stay the person chose. It wins over
@@ -318,7 +329,7 @@ Response `200`:
   length again when the day changes.
   ```json
   { "name": "City Museum of Art", "arrive": "16:58", "dwellMinutes": 62, "intendedMinutes": 90,
-    "depart": "18:00", "warning": "Closes at 18:00, so this visit is cut to 62 min." }
+    "depart": "18:00", "warning": "Closes at 18:00, so this visit is cut to 1 h 2 min." }
   ```
 - When less than half of the intended stay is left on arrival, the stop is a bad choice: the order
   avoids it if any other order can. Where none can, the warning puts it plainly:
@@ -330,16 +341,24 @@ Response `200`:
   - "Likely closed when you get there." Only for a place whose hours say it is closed on arrival. The
     stay is not cut, because there is nothing to cut it to.
   - "Opens at 19:00 — you will wait about 55 min." Waits of 20 minutes or more.
-  - "Closes at 18:00, so this visit is cut to 62 min." At least half of the stay fits.
+  - "Closes at 18:00, so this visit is cut to 1 h 2 min." At least half of the stay fits. Nothing is said
+    about a loss of up to 10 minutes that is no more than a quarter of the stay.
   - "Closes at 18:00, only 30 min after you get there." Less than half of it fits.
+
+  Times of an hour or more read "4 h 26 min".
 
   A place that opens late and closes early can need the second and one of the last two together; they
   then come as one string, in that order. After a wait the last one reads "Closes at 12:30, only 30 min
   after it opens."
+- **Nobody waits for hours outside a place that is open.** A visit normally starts at the first opening
+  from which at least half of the stay fits. When that would mean waiting over an hour longer than the
+  opening before it, the visit starts at that one and is shorter: a restaurant open 12:00–14:00 and
+  18:00–23:00 that is reached at 13:30 gives a lunch until 14:00, with the warning, not a dinner.
 - The order is the one with the least time on the road and at closed doors. A visiting minute lost
   to closing time counts like a minute on the road, plus 10 for the cut itself, so an order that cuts
   nothing wins when it is about as short. Lunch and dinner go to meal times where they can: a meal that
-  starts outside 11:15–14:30 and 17:30–21:00 counts 45 minutes extra.
+  starts outside 11:15–14:30 and 17:30–21:00 counts 45 minutes extra. Two meals want 3 hours between the
+  end of one and the start of the next: each minute less counts as one more.
 - `encodedPolyline` (nullable) is the road geometry of the whole loop in Google's encoded
   polyline format (precision 5). When null, draw straight segments origin → stops → origin.
 - `orderedBy`: `llm` when the model's order was kept, `optimizer` when it was corrected, `person` with
@@ -372,17 +391,21 @@ Someone made a stay longer, moved a stop or took one out. Send the day as it sho
   moved or removed stop asks for one new route.
 
 ## `POST /v1/plans/pdf`
-Stateless export. Send back the plan you are showing; get `application/pdf` (Nocturne-styled,
-A4, `Content-Disposition: attachment; filename="odyssey-day-plan-YYYY-MM-DD.pdf"`).
+Stateless export. Send back the plan you are showing; get `application/pdf` (A4, made to be printed:
+dark on white, `Content-Disposition: attachment; filename="odyssey-day-plan-YYYY-MM-DD.pdf"`). It
+speaks as the Day screen does: "Wed, Dec 23", "Leave SoHo at 12:40 PM", "Back in SoHo at 5:45 PM".
 
 Request: `{ "units": "metric" | "imperial", "timeFormat": "24h" | "12h", "locationLabel": "Lisbon", "plan": { …the /v1/plans response… } }`
 1–8 stops; `headline` may be `null`, as it is for a day changed by hand. Each stop is printed with its
 address and an "Open in Google Maps" link (built server-side from the stop's coordinates and place
-id). Unknown fields are ignored; everything rendered is validated and escaped. Errors are JSON as usual.
+id). `locationLabel` may be left out, `null` or `"My day"` when the start has no name. Names and
+addresses are printed without the signs the PDF cannot write (Chinese, Japanese, Korean, Arabic,
+Hebrew and others). Unknown fields are ignored; everything rendered is validated and escaped. Errors are JSON as usual.
 
 ## Accounts
 
-Sign-in is Apple and Google only; there is no password anywhere in Odyssey. The client obtains
+Sign-in is Apple and Google only (the website and the iPhone app offer both, the Android app Google
+only); there is no password anywhere in Odyssey. The client obtains
 an identity token from the provider and posts it here. We verify its signature against the
 provider's published keys before believing any of it — an unverified token would let anyone
 name any subject and become that account.
@@ -405,8 +428,10 @@ lasts 30 days rather than an hour.
 ### `GET /v1/me` → `{ "account": { … } }`
 
 ### `DELETE /v1/me`
-Erasure. The account, the trips it hosts, every member row in them and every saved plan are
-deleted. `200 { "deleted": true }`.
+Erasure. The account, the trips it hosts, every member row in them and every saved plan are deleted,
+and so is the person's own row, with their name and last position, in every trip they joined while
+signed in. A membership from before signing in belongs to nobody's account: a client that holds trip
+passes leaves those trips first (`DELETE /v1/trips/{code}/me`). `200 { "deleted": true }`.
 
 ## Group trips
 
@@ -490,6 +515,7 @@ Request:
 ```json
 { "title": "Saturday in Montréal",
   "plan": { "date": "2026-10-10", "mode": "walk", "timeZone": "America/Toronto",
+            "startTime": "10:00",
             "stops": [ { "name": "Mount Royal", "kind": "Park", "lat": 45.5048, "lng": -73.5878,
                          "arrive": "10:12", "depart": "11:42" } ] } }
 ```
@@ -505,6 +531,9 @@ goes to one place at a time.
   what decides which stop is next: see `me/route`. An unknown name is a `422`; leave it out, or send
   `null`, when the zone is not known.
 - `date` *(optional)* is the day the plan is for. Send it: without it the times are read as today's.
+- `startTime` *(optional, `HH:mm`)* is when the day sets off, as in the answer of `POST /v1/plans`. It
+  says no place. Send it: the times climb from there, and only it tells that the first stop of a day
+  that sets off at 23:55 is on the next morning.
 
 Any member may set it, not only the host. The trip is already a trust boundary — anyone with the
 link is in it — and a plan that only the host can change is a plan nobody else can fix. Who set
@@ -544,6 +573,10 @@ Response `200`:
 straight line then). `estimated: true` means no route came back and the numbers are a
 straight-line guess. `409 no_shared_plan` if the trip has no plan to go to yet.
 
+Each one is a route we pay for, so it has a limit of its own on top of that of the trip routes: 30/min
+per member and 120/min per address. That is enough to ask again every 100 metres in a car, and no
+client should ask more often. The same way asked for again within 15 minutes is not looked up twice.
+
 ### `DELETE /v1/trips/{code}/plan` — needs `X-Trip-Token`
 Takes the plan off the trip and returns it. The plan itself is not deleted anywhere else; this
 only unshares it.
@@ -569,14 +602,13 @@ than something to build machinery for.
 
 ## Saved plans
 
-No client offers this, and the texts of `GET /v1/legal` no longer mention it. The endpoints
-stay until the owner decides otherwise.
+Up to December 2026 a day could be kept with an account. No client offers it, and no new ones are
+taken: they held where the day started and had no end date. What was kept can still be read and
+deleted, and goes with the account. Once the table is known to be empty, these endpoints can go.
 
-### `POST /v1/plans/saved` — needs an account
-Request: `{ "title": "Saturday in Alfama", "plan": { "stops": [ { "name": "…", "lat": 0, "lng": 0 } ] } }`
-→ `201 { "plan": { "id": "…", "title": "…", "savedAt": "…", "plan": { … } } }`
+### `POST /v1/plans/saved` → `410 saving_ended`
 
-### `GET /v1/plans/saved` → `{ "plans": [ … ] }`
+### `GET /v1/plans/saved` → `{ "plans": [ { "id": "…", "title": "…", "savedAt": "…", "plan": { … } } ] }`
 ### `DELETE /v1/plans/saved/{id}` → `{ "deleted": true }`
 A plan belonging to another account answers `404`, not `403`.
 
@@ -643,5 +675,6 @@ code change.
 ## Rate limits (per IP)
 `POST /v1/session` 30/min · `POST /v1/venues/search`, `POST /v1/plans` and `POST /v1/plans/shared`
 together 12/min · `POST /v1/plans` with `keepOrder: true` 40/min, counted apart · everything else
-120/min. Trip routes are counted per member (60/min); `GET /v1/trips/{code}/open` is one of them and,
-without a pass, counts per address.
+120/min. Trip routes are counted per member (60/min, and 900/min per address);
+`GET /v1/trips/{code}/open` is one of them and, without a pass, counts per address.
+`POST /v1/trips/{code}/me/route` also has 30/min per member and 120/min per address.

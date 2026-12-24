@@ -45,6 +45,8 @@ Route::prefix('v1')->middleware('throttle:global')->group(function (): void {
             Route::delete('/me', [AuthController::class, 'destroy']);
             Route::post('/trips', [TripController::class, 'store']);
             Route::get('/trips', [TripController::class, 'index']);
+            // Days kept in an account: no client offers it, and nothing new is taken (410). What is
+            // there can still be read and deleted.
             Route::post('/plans/saved', [SavedPlanController::class, 'store']);
             Route::get('/plans/saved', [SavedPlanController::class, 'index']);
             Route::delete('/plans/saved/{plan}', [SavedPlanController::class, 'destroy']);
@@ -71,7 +73,7 @@ Route::prefix('v1')->middleware('throttle:global')->group(function (): void {
                 Route::delete('/trips/{code}/plan', [TripController::class, 'unsharePlan']);
                 Route::delete('/trips/{code}', [TripController::class, 'destroy']);
                 Route::put('/trips/{code}/me/position', [TripMemberController::class, 'position']);
-                Route::post('/trips/{code}/me/route', [TripMemberController::class, 'route']);
+                Route::post('/trips/{code}/me/route', [TripMemberController::class, 'route'])->middleware('throttle:trip_route');
                 Route::delete('/trips/{code}/me/position', [TripMemberController::class, 'stopSharing']);
                 Route::delete('/trips/{code}/me', [TripMemberController::class, 'leave']);
             });

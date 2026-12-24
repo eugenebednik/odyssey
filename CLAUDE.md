@@ -16,8 +16,9 @@ is a change to both: same models, same state machines, same test cases.
   no database: cache keys stay hashes of normalised requests — never IPs, tokens or raw prompts.
   An arch test keeps `App\Models` out of the search and plan path.
 - **What the database may hold** (group trips, added 2026-09-25): accounts, trips, the *latest*
-  position of each trip member, plans someone asked us to keep, the one day plan a trip is
-  sharing, and day plans someone shared as a link (added 2026-12-20: no account needed, 30 days,
+  position of each trip member, the one day plan a trip is sharing (with its date, zone and
+  the time it sets off, never the place), day plans kept in an account before December 2026 (no
+  new ones: `POST /v1/plans/saved` answers 410), and day plans someone shared as a link (added 2026-12-20: no account needed, 30 days,
   and never the sharer's starting point or route; `SharedPlanService::clean` keeps it that way).
   Nothing else. The position
   columns are overwritten, never appended to — there is no movement history anywhere, and the
@@ -26,10 +27,12 @@ is a change to both: same models, same state machines, same test cases.
 - **Still no cookies and no server-side session.** Sessions are stateless signed tokens. A trip
   pass (`X-Trip-Token`) is a second token type, told apart by its `typ` claim — without that
   check either would be accepted in the other's place.
-- **Sign-in is Apple and Google only.** There is no password column and there should never be
-  one. Identity tokens are verified against the provider's JWKS before anything in them is
+- **Sign-in is Apple and Google only**, and in the Android app Google only (decided 2026-12-23: no
+  Sign in with Apple there at all; the website, on every device, and the iPhone app keep both).
+  There is no password column and there should never be one. Identity tokens are verified against the provider's JWKS before anything in them is
   believed; `MockIdentity` stands in locally and is refused in production.
-- **Coordinates go in POST bodies**, never URLs, and are never logged.
+- **Coordinates go in POST bodies**, never URLs, and are never logged. A failed query is logged
+  without its message, which would repeat the row (`bootstrap/app.php`).
 - **LLM output is untrusted**: go through `SearchPlan::fromUntrusted` / `Curation::fromUntrusted`.
   Facts (coordinates, hours, ratings) come from Google Places only.
 - **Opening status is never cached** — `VenueSearchService::present()` recomputes it per request.

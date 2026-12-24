@@ -264,7 +264,8 @@ describe('the days after', function () {
         ];
 
         expect(weekAt($regular, $current, '2026-12-23T12:00'))->toMatchArray(['2026-12-24' => '00:00–24:00', '2026-12-25' => '', '2026-12-26' => '00:00–24:00'])
-            ->and(hoursAt($regular, '2026-12-23T12:00', $current)->alwaysOpen)->toBeTrue()
+            // Not "always", then: the clients take that word for every one of these days.
+            ->and(hoursAt($regular, '2026-12-23T12:00', $current))->toMatchObject(['alwaysOpen' => false, 'status' => 'open', 'statusText' => 'Open until 24:00'])
             ->and(hoursAt($regular, '2026-12-25T12:00', $current)->status)->toBe('closed');
     });
 

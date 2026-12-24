@@ -53,7 +53,9 @@ class DayPlanRequest extends ApiRequest
     {
         return array_map(function (array $stop): array {
             $hours = $stop['hours'] ?? [];
-            $unknown = ($hours['alwaysOpen'] ?? false) || ($hours['status'] ?? 'unknown') === 'unknown' || ! isset($hours['today']);
+            // Up to December 2026 a place that never shuts was "always open" on the holiday it does, too.
+            $shut = ($hours['status'] ?? null) === 'closed' && ($hours['today'] ?? null) === [];
+            $unknown = ! $shut && (($hours['alwaysOpen'] ?? false) || ($hours['status'] ?? 'unknown') === 'unknown' || ! isset($hours['today']));
             $windows = $unknown ? null : array_map(function (array $window): array {
                 $open = self::minutes($window['open']);
                 $close = self::minutes($window['close']);

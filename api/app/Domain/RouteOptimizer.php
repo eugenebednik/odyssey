@@ -8,7 +8,7 @@ namespace App\Domain;
  * "Best" is the least time on the road plus waiting at doors plus visiting time
  * lost because a place closes, where arriving somewhere that is closed, or about to
  * close, costs far more than any detour. Lunch and dinner are worth some detour too,
- * to have them at a time people eat. Because the trip home is part of the cost, good
+ * to have them at a time people eat and with something else in between. Because the trip home is part of the cost, good
  * answers come out as loops rather than out-and-back zig-zags. Stops are few (≤ 8), so
  * an exact depth-first search with pruning is fast and beats any heuristic.
  */
@@ -27,6 +27,15 @@ final class RouteOptimizer
     /** Minutes of "cost" for a meal that starts at no time for a meal. */
     public const MEAL_PENALTY = 45;
 
+    /**
+     * Nobody eats twice in a row: every minute by which a meal starts sooner than this after the
+     * last one costs a minute. Two of them straight after each other cost more than one at an odd time.
+     */
+    public const MEALS_APART = 180;
+
+    /** Longer than this nobody waits for a better opening while the place is open now. */
+    public const MAX_WAIT = 60;
+
     /** When lunch and dinner start, first and last minute: 11:15–14:30 and 17:30–21:00. */
     private const MEAL_TIMES = [[675, 870], [1050, 1260]];
 
@@ -43,7 +52,7 @@ final class RouteOptimizer
         $count = count($dwell);
         $best = ['order' => range(0, max(0, $count - 1)), 'cost' => PHP_INT_MAX];
 
-        $search = function (int $at, int $clock, int $cost, array $order, array $left) use (&$search, &$best, $minutes, $dwell, $windows, $meals): void {
+        $search = function (int $at, int $clock, int $cost, array $order, array $left, ?int $ate) use (&$search, &$best, $minutes, $dwell, $windows, $meals): void {
             if ($cost >= $best['cost']) {
                 return; // already worse than a complete loop we know
             }
@@ -60,21 +69,24 @@ final class RouteOptimizer
             foreach ($left as $key => $stop) {
                 $travel = $minutes[$at][$stop + 1];
                 $visit = self::visit($windows[$stop], $clock + $travel, $dwell[$stop]);
+                $meal = $meals[$stop] ?? false;
+                $leaves = $clock + $travel + $visit['wait'] + $visit['stay'];
 
                 $remaining = $left;
                 unset($remaining[$key]);
 
                 $search(
                     $stop + 1,
-                    $clock + $travel + $visit['wait'] + $visit['stay'],
-                    $cost + $travel + self::visitCost($visit, $clock + $travel, $dwell[$stop], $meals[$stop] ?? false),
+                    $leaves,
+                    $cost + $travel + self::visitCost($visit, $clock + $travel, $dwell[$stop], $meal, $ate),
                     [...$order, $stop],
                     $remaining,
+                    $meal ? $leaves : $ate,
                 );
             }
         };
 
-        $search(0, $startMinute, 0, [], range(0, $count - 1));
+        $search(0, $startMinute, 0, [], range(0, $count - 1), null);
 
         return $best;
     }
@@ -85,12 +97,15 @@ final class RouteOptimizer
         $at = 0;
         $clock = $startMinute;
         $cost = 0;
+        $ate = null;
 
         foreach ($order as $stop) {
             $travel = $minutes[$at][$stop + 1];
             $visit = self::visit($windows[$stop], $clock + $travel, $dwell[$stop]);
-            $cost += $travel + self::visitCost($visit, $clock + $travel, $dwell[$stop], $meals[$stop] ?? false);
+            $meal = $meals[$stop] ?? false;
+            $cost += $travel + self::visitCost($visit, $clock + $travel, $dwell[$stop], $meal, $ate);
             $clock += $travel + $visit['wait'] + $visit['stay'];
+            $ate = $meal ? $clock : $ate;
             $at = $stop + 1;
         }
 
@@ -103,8 +118,9 @@ final class RouteOptimizer
      * closing minute that cut the stay short, null when nothing did.
      *
      * An opening that leaves room for at least half the visit is taken first, even if that
-     * means waiting for it. Without one, whatever is left is still true: see tooShort().
-     * "closed" is only for a door that is shut and does not open again.
+     * means waiting for it: but not for hours (MAX_WAIT) while the place is open until then. Lunch
+     * that closes at two is a short lunch, not a dinner at six. Without one, whatever is left is
+     * still true: see tooShort(). "closed" is only for a door that is shut and does not open again.
      *
      * @param  list<array{int, int}>|null  $windows
      * @return array{wait: int, stay: int, closed: bool, closesAt: int|null}
@@ -128,6 +144,10 @@ final class RouteOptimizer
             }
         }
 
+        if ($best !== null && $short !== null && $best['wait'] > $short['wait'] + self::MAX_WAIT) {
+            return $short;
+        }
+
         // No hours at all means unknown or always open; hours that are over mean closed.
         return $best ?? $short ?? ['wait' => 0, 'stay' => $dwell, 'closed' => $windows !== null, 'closesAt' => null];
     }
@@ -146,15 +166,18 @@ final class RouteOptimizer
      * A closed place loses the whole visit, so it always costs more than one that is about to close.
      *
      * @param  array{wait: int, stay: int, closed: bool, closesAt: int|null}  $visit
+     * @param  int|null  $ate  when the meal before this one was over
      */
-    private static function visitCost(array $visit, int $arrival, int $dwell, bool $meal): int
+    private static function visitCost(array $visit, int $arrival, int $dwell, bool $meal, ?int $ate): int
     {
         $lost = $visit['closed'] ? $dwell : $dwell - $visit['stay'];
+        $enters = $arrival + $visit['wait'];
 
         return $visit['wait']
             + ($visit['closed'] || self::tooShort($visit, $dwell) ? self::CLOSED_PENALTY : 0)
             + ($lost > 0 ? self::CUT_PENALTY + $lost : 0)
-            + ($meal && ($visit['closed'] || ! self::isMealTime($arrival + $visit['wait'])) ? self::MEAL_PENALTY : 0);
+            + ($meal && ($visit['closed'] || ! self::isMealTime($enters)) ? self::MEAL_PENALTY : 0)
+            + ($meal && $ate !== null ? max(0, self::MEALS_APART - ($enters - $ate)) : 0);
     }
 
     private static function isMealTime(int $minute): bool

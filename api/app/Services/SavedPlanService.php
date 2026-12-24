@@ -7,31 +7,11 @@ use App\Models\SavedPlan;
 use App\Models\User;
 
 /**
- * Day plans someone signed in asked us to keep.
- *
- * Planning itself is still anonymous: nothing reaches this table unless a signed-in person
- * presses save. Everyone else plans exactly as before and we store nothing.
+ * Day plans kept in an account before December 2026. No new ones are taken: they held where the
+ * day started and had no end date. These can be read and deleted, and they go with the account.
  */
 class SavedPlanService
 {
-    private const MAX_PER_ACCOUNT = 50;
-
-    public function __construct(private readonly int $maxPerAccount = self::MAX_PER_ACCOUNT) {}
-
-    /** @param array<string, mixed> $payload */
-    public function save(User $user, string $title, array $payload): SavedPlan
-    {
-        if ($user->savedPlans()->count() >= $this->maxPerAccount) {
-            throw new ApiException(409, 'too_many_plans', 'You have saved as many plans as an account can hold. Delete one first.');
-        }
-
-        return SavedPlan::create([
-            'user_id' => $user->id,
-            'title' => $title,
-            'payload' => $payload,
-        ]);
-    }
-
     /** @return list<array<string, mixed>> */
     public function listFor(User $user): array
     {

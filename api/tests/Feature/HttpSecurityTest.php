@@ -29,7 +29,7 @@ describe('error envelope', function () {
 
     it('rejects oversized bodies before doing any work', function () {
         $this->call('POST', '/v1/session', [], [], [], ['CONTENT_TYPE' => 'application/json'],
-            json_encode(['client' => 'web', 'padding' => str_repeat('x', 17_000)]))
+            json_encode(['client' => 'web', 'padding' => str_repeat('x', 33_000)]))
             ->assertStatus(413)
             ->assertJsonPath('error.code', 'payload_too_large');
     });

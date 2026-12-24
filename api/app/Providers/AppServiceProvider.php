@@ -132,6 +132,7 @@ class AppServiceProvider extends ServiceProvider
 
         $this->app->singleton(TripRouteService::class, fn (Application $app) => new TripRouteService(
             $app->make(RoutePlanner::class),
+            $app->make(ResponseCache::class),
         ));
 
         $this->app->singleton(TravelTimeService::class, fn (Application $app) => new TravelTimeService(
@@ -200,14 +201,16 @@ class AppServiceProvider extends ServiceProvider
         // ResolveTripMember has established who this is, the counting has already happened.
         // Verifying here costs a signature check and no query, and a pass that does not verify
         // falls back to the address, so hammering with forged passes is still bounded.
-        RateLimiter::for('trip', function (Request $request) {
-            return [
-                Limit::perMinute(max(1, (int) config('odyssey.rate_limits.trip_member')))
-                    ->by('trip-member|'.($this->tripMemberId($request) ?? 'ip:'.$request->ip())),
-                Limit::perMinute(max(1, (int) config('odyssey.rate_limits.trip_ip')))
-                    ->by('trip-ip|'.$request->ip()),
-            ];
-        });
+        $byMember = fn (string $name) => fn (Request $request) => [
+            Limit::perMinute(max(1, (int) config("odyssey.rate_limits.{$name}_member")))
+                ->by("$name-member|".($this->tripMemberId($request) ?? 'ip:'.$request->ip())),
+            Limit::perMinute(max(1, (int) config("odyssey.rate_limits.{$name}_ip")))
+                ->by("$name-ip|".$request->ip()),
+        ];
+
+        RateLimiter::for('trip', $byMember('trip'));
+        // On top of that one: each way to the group is a route somebody pays for.
+        RateLimiter::for('trip_route', $byMember('trip_route'));
     }
 
     /** The member a trip pass names, or null if there is no valid pass to read it from. */

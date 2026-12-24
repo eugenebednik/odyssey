@@ -3,7 +3,7 @@
 Mockup: `mockup.html`. Open a state with `?state=NAME`:
 `first, where, denied, which, idle, thinking, results, picked, place, second, again, planning, plan, plan-edit, tomorrow, empty, error, error-first, when, how, change, newday, lisbon, share, sent, signin, invite, dead, trip, trip-new, account, account-in`.
 To see a failure, search for "lunch offline". To see "nothing found", search for "pottery class".
-Where the mockup and this text differ, this text wins.
+Where the mockup and this text differ, this text wins. Section 15 (after the review) wins over sections 1 to 13.
 
 ## 1. The idea in three sentences
 
@@ -54,12 +54,12 @@ Rules that decide every doubtful case:
 - Heading `What do you feel like doing?`; with picks: `What else do you feel like?` + `Your {n} places stay in your day.`
 - Field: without picks it holds the last words, selected on focus; with picks it is empty.
 - Then the three cells and one line of weather: `46°F and clear. Dark from 4:32 PM.` (left out when the server has none; hidden sideways).
-- With a running trip of one's own, one strip on top of steps 1 to 3: `Your group trip is running` + `Open it`.
+- With a running trip, one strip on top of steps 1 to 3: `You're in a group trip: {name}` + `Open it` (section 15).
 
 ### 3.3 Where (only when no place is known and somebody asked for something) - next: **Use my location**
 
 - `Back`. Heading `Where should I look?` Line: `I'll look for "{words}" around there.`
-- `Use my location` (glow). Under it: `Your browser asks first. I use it to search and don't keep it.` (apps: `Your phone asks first. ...`)
+- `Use my location` (glow). Under it: `Your browser asks first. I use it to search. If you make a day, its start stays only in this browser.` (apps: `Your phone asks first. I use it to search. If you make a day, its start stays only on this phone.`)
 - `Or type a place`, placeholder `City, area or address`, button `Look here`. As soon as something is typed the glow moves to `Look here`.
 - While the device looks: `Finding you. If your browser asks, choose Allow.` + link `Type a place instead`. **No time limit runs while the permission question is open.** After permission is given: 12 s, then as "not found" below.
 - If the site already has permission, this screen is skipped: the search starts and the place is found on the way.
@@ -111,7 +111,7 @@ Reasons: offline `You seem to be offline.` · timeout `It took too long.` · 429
 ### 3.5 Your day - next: **Directions to stop {n}** or **Share this day**
 
 - Heading `Your day`. `Wed, Dec 23, 12:40 – 5:45 PM`. `4 stops, 1 h 5 min walking. 46°F, dark from 4:32 PM.` (weather today only).
-- Two cells: `When`, `Getting around` (`On foot` / `By car`).
+- Two cells: `When`, `Getting around` (`On foot` / `By car`). The When cell says when this day starts, not what time it is: `Today, 3:25 PM`, `Tomorrow, 9 AM`, `Sat, Dec 26, 9 AM` (section 15).
 - `Leave {place} at 12:40 PM`. If the server moved it later by more than 10 minutes: `No need to go sooner: it opens at 11 AM.`
 - Between stops: `11 min walk, 0.5 mi` + `Directions` (previous stop to next stop). The leg that is the glowing button does not repeat it.
 - Stop: number, name, `12:51 – 1:36 PM`, `45 min here, open until 5 PM`, `Change`. Warnings in amber: the server's sentence as sent, plus one link that fixes it: `Go here first` when the place closes before arrival and it is not stop 1, else `Remove it`.
@@ -142,10 +142,10 @@ Reasons: offline `You seem to be offline.` · timeout `It took too long.` · 429
 - **Where should I look?** `Now: SoHo, New York. I'll look for "{words}" at the new place.` Then as 3.3, with `Use my location` only when the present place was typed.
 - **Start a new day in {place}?** `{place} is far from the {n} places you picked in {old}. A day can only be in one area.` **`Start a new day in {place}`** / `Keep my day in {old}`.
 - **Share this day** `A link shows the stops and times for 30 days. It never shows where you start.` **`Send a link`**, then a list: `Go together as a group` (`Everyone sees this day and, if they want, each other on the map.` + signed out: ` You sign in, they don't.`), `Save as PDF` (`To print, or to read without a signal.`). Phone: the system share menu opens; afterwards `Anyone with the link can see it until Jan 22.` Computer: `The link is copied`, `Paste it into a message. It works until Jan 22.`, the link in a field, **`Done`**.
-- **Sign in to start the trip** `Only the person who starts a trip signs in. Your day stays right here.` `Sign in with Apple`, `Sign in with Google` (same size, Apple first, both always there), `I keep your name and email for the account.`
-- **What should we call the trip?** `Your friends see this name.` Field, filled with `{place}, {Dec 23}`, **`Start the trip`**.
-- **Menu**: `Your group trips` (if any), `Your account` (`{name}, signed in with Apple`; `Sign out`, `Delete my account`) or `Sign in` (`Only needed to start a group trip.` + both buttons), `Units and clock` (`Distance` Miles/Km, `Temperature` °F/°C, `Clock` 1:30 PM/13:30), `About Odyssey` (`How it works`, `Privacy`, `Cookies`, `Terms`).
-- Delete account: `Delete your account?` `Your account and the trips you started are deleted at once. This can't be undone.` `Keep my account` / `Delete it`.
+- **Sign in to start the trip** `Only the person who starts a trip signs in. Your day stays right here.` `Sign in with Apple`, `Sign in with Google` (same size, Apple first, both always there; Android: Google only, section 15), `I keep your name and email for the account.`
+- **What should we call the trip?** `Your friends see this name.` Field, filled with `A day out, {Dec 23}`, **`Start the trip`**.
+- **Menu**: `Your group trips` (if any), `Your account` (`{name}, signed in with Apple`; `Sign out`, `Delete my account`) or `Sign in` (`Only needed to start a group trip.` + both buttons; Android: Google only), `Units and clock` (`Distance` Miles/Km, `Temperature` °F/°C, `Clock` 1:30 PM/13:30), `About Odyssey` (`How it works`, `Privacy`, `Cookies`, `Terms`).
+- Delete account: `Delete your account?` `Your account and the trips you started are deleted at once, and you leave the trips you joined. This can't be undone.` `Keep my account` / `Delete it`.
 
 Every sheet has an X, closes with Escape, Back or a tap outside, and gives the focus back to the button that opened it.
 
@@ -469,7 +469,7 @@ Tests: `planner.test.ts` to section 8; component tests for each new screen (exac
 - `BackHandler(enabled = trail.canGoBack) { model.back() }`; with predictive back only the top layer animates. The model already lives in `AppViewModel`, so turning keeps everything.
 - `ModalBottomSheet` for the choices; Material `DatePicker` / `TimePicker` in the 12 or 24 hour clock of the Menu. Chrome Custom Tabs for legal links, `Intent.ACTION_SEND` for sharing.
 - Font scale 2.0 with the breaks of section 6. TalkBack: `heading()`, `liveRegion = Polite`, `stateDescription` for Added.
-- Sign in with Apple stays on Android, at the same size as Google.
+- Sign in with Apple is not in the Android app (decided 23 December 2026, section 15).
 
 ### Design notes
 
@@ -610,3 +610,71 @@ Acceptance: the seven tasks below on 390x844, 360x640, 844x390, 1440x900, by han
 - `No account needed. Your searches aren't kept.` on the first screen stays, because it is still true.
 - **Texts** (about, privacy, cookies, in `LegalContent` and every bundled copy): say in plain words that Odyssey's servers keep nothing when you plan without an account, and that your picked places, the finished day and where it starts, which can be where you are, stay in your own browser or on your own phone so that a reload or closing the app does not lose them, for how long, and how to clear them. The cookies page lists it with the other things kept on the device. "Nothing stored" sentences that this makes untrue are corrected.
 - **Tests** (the same names in all three): `aReloadKeepsPicksAndDay`, `aReloadAsksForNothing`, `aRestoredDayGoesBackToSayIt`, `aStoredDayIsForgottenTheDayAfter`, `clearingTheDayCanBeUndone`, `signingOutClearsTheStoredDay`, `theStoreHoldsNoWordsAndNoLists`, `aBrokenStoredDayIsIgnored`, `withoutStorageEverythingWorks`.
+
+## 15. After the review (23 December 2026)
+
+Six reviewers used the finished build. What they found changes these rules. This section wins over sections 1 to 13; section 14 stays as it is, except where it is named here. "Phone" stands for the word of the device, as everywhere.
+
+### Shared by all three (same rule, same words, same test names)
+
+| Where | Rule and exact words | Tests |
+| --- | --- | --- |
+| Where (3.3) | Under `Use my location`: `Your browser asks first. I use it to search. If you make a day, its start stays only in this browser.` Apps: `Your phone asks first. I use it to search. If you make a day, its start stays only on this phone.` The old sentence said that it is not kept, which section 14 made untrue. | - |
+| Where, opened again | `Use my location` is offered whenever the present position is not known, also when the kept place once came from the device. Asked for a search from "where I am" after opening again: when the location is allowed already, the position is read once (at most 5 s) and the 500 m rule decides. Opening again still asks for nothing. | `afterAReloadTheLocationCanBeUsedAgain`, `theFirstSearchAfterAReloadLooksWhereThePersonIs` |
+| When cell on Your day (3.5) | It says when this day starts: `Today, 3:25 PM`, `Tomorrow, 9 AM`, `Sat, Dec 26, 9 AM`, `Yesterday, 12:10 PM`. Only while another time has been chosen and is not worked out yet does it show that time. `Start from now` stays as it is. | `theDayCellSaysWhenTheDayStarts` |
+| A day whose date has passed | Once its date has passed and one would be back (`endTime`). Line: `This day was yesterday.` + link `Start from now`. Main button **`Plan a new day`** (clears the day as `Clear my day` does, with `Undo`). | `yesterdaysDayOffersANewOne` |
+| A day that is over for good (section 14) | It is also removed when somebody comes back to Odyssey that was never closed, not only when it is opened anew. | `aDayThatIsOverGoesWhenSomebodyComesBack` |
+| List, everything closed | When no row can be added (and fewer than 2 places are picked): the line under the heading is `These places are closed now.` (another time: `Hours are for ... These places are closed then.`) + `Choose a day`, and the bar is one glowing button: `See what's open tomorrow, 10 AM`. It names the first of the 6 days after the one the hours are for, at 10 AM, on which something in the list can be visited (2 places if there are, else 1), sets When and orders the list again. No search. It is not there once there is a day. If there is no such day: `Choose another day, or try other words.` | `whenEverythingIsClosedTheBarGoesToAnotherDay` |
+| List, most closed | At least half of the rows closed, for Now: `Most of these are closed now. Planning ahead?` + `Choose a day`, in every time zone. | `whenMostIsClosedAnotherDayIsOffered` |
+| List, picks closed then | Above the rows, amber: `2 of your 3 places are closed then.` (one: `{name} is closed then.`; all: `Your 3 places are closed then.`; for Now `now`) + link `Choose another time`. | `closedPicksAreSaidBeforePlanning` |
+| Your day, every stop closed | The fix of each warning is `Choose another time` (opens When) instead of `Remove it`. | `aDayOfClosedPlacesOffersAnotherTime` |
+| Your day, a visit cut short | When the place is open on arrival and only closes early, there is no fixing link. An open stop never shows `Remove it` beside `Remove`. | `aShortenedVisitOffersNoFix` |
+| A day under way | A new day from now (added place, `Update my day`, walk/drive, `Start from now` not included) leaves out the stops whose end has passed, unless nothing would be left. Message: `{name} is done, so I left it out.` (several: `2 stops are done, so I left them out.`) + `Put it back` / `Put them back`, which plans with them again. After `10 AM has passed, so this is for now.` it is one message. The new day is under way as the old one was. A stop that is over reads `{time}, done`. A day for now that nobody has started (20 minutes after "Leave") has no stops that are done. | `aDayUnderWayGoesOnFromHere`, `aStopThatWasLeftOutCanBePutBack` |
+| A time that has passed | A chosen time more than 20 minutes ago becomes Now at the next search or plan, also on the same date, and it is said: `10 AM has passed, so this is for now.` | `aTimeThatHasPassedBecomesNow` |
+| A sheet or an open row while something is under way | Opening and closing it (X, Escape or Back) neither stops the search or plan nor leaves its screen; `Stop` and Back afterwards do what they always do. | `aSheetOverASearchChangesNothing`, `aSheetOverAPlanChangesNothing` |
+| `Stop` while a first day is planned | `Stopped. Your 2 places are still here.` | `aStoppedPlanSaysSo` |
+| The day with another time or walk/drive fails | The setting goes back as with `Stop`, the old day stays with all its buttons, and the message is `That change didn't work. {reason} Your day is as it was.` + `Try again`. `Start from now` too. (When the places had changed as well, the day is still not the one asked for: then the box with `I couldn't plan your day.` as before.) | `aFailedNewTimePutsTheSettingBack` |
+| Start a new day in {place}? | `{place} is far from the {n} places you picked in {old}. A day can only be in one area, so a new day there removes your {n} places.` (with a day: `... removes your {n} places and your day in {old}.`) Afterwards: `New day in {place}.` + `Undo`. | `aNewDayElsewhereCanBeUndone` |
+| Say it, with 2 or more places | The bar of step 2 stands here too: `Plan my day · {n} places`, `Back to my day` or `Update my day · {n} places`. It glows until somebody types; then `Search` does. `Your {n} places stay in your day.` + `Show` / `Hide` lists them, to be taken out or put back. | `theFirstStepCanPlanWhatIsPicked` |
+| Taking out a place that is not in the list on screen | `{name} taken out.` + `Undo`. The ninth-place message gets the link `Show my places` when there are earlier ones. | `anEarlierPlaceCanBePutBack` |
+| A place with an unusable web address | Only the link is dropped, never the place or the kept day. | `everythingThatWasKeptCanBeOpenedAgain` |
+| A change by hand not yet answered | Kept with the day, and worked out when Odyssey is opened again. The only request opening again may cause. | `aChangeUnderWayIsKept` |
+| Title of a sent day | `A day out, Dec 24`: for the link, for the group and as the name a trip starts with. Never the place the day starts from. | `theTitleDoesNotSayWhereTheDayStarts` |
+| Directions links | The start is left out of the link when it is where the device is; Google Maps then starts from there. | `directionsKeepTheDevicesPositionOut` |
+| A group trip | The strip reads `You're in a group trip: {name}` + `Open it`, for host and guests, also after opening Odyssey again, until the trip is left, over, or its day has passed. The device remembers the code and the name of the trip last opened, next to its pass. The Menu lists it too. A host's kept day belongs to that trip (`Send the new day to the group`), and Share offers `Open your group trip` instead of `Go together as a group`. | `aTripIsFoundAgainAfterAReload`, `aTripWhoseDayHasPassedIsNotRunning` |
+| The switch, after opening again | While the others still see an older position and nothing is sent from here: `Show me on the map` · `Off since this page was loaded again. The others see your last place until 4:26 PM.` (apps: `Off since Odyssey was closed. ...`), switch off. Opening again never starts sharing. | `anOldPositionIsNotOn` |
+| Passes of trips that are over | Removed at every start. | `passesOfTripsThatAreOverGo` |
+| Two trips opened quickly | Only the answer for the one opened last counts. | `onlyTheTripOpenedLastCounts` |
+| Delete my account | `Your account and the trips you started are deleted at once, and you leave the trips you joined. This can't be undone.` The server removes the person from every trip they joined with the account; the device leaves those it holds a pass for. | `deletingTheAccountLeavesEveryTrip` |
+| Messages about the own day | Shown on the three steps only, not over a sent day or a group trip. | `aMessageAboutTheDayStaysOnTheSteps` |
+| Distances | Rounded first, then the unit is chosen: 996 m is `1 km`. | in the format tests |
+| Texts (about, privacy, cookies, terms) | They carry `updated`, the date they last changed. A stored or received copy that is older than the one built in is not used. | `anOlderCopyOfTheTextsIsNotUsed` |
+| Line under the title of a sent day | `Thu, Dec 24, 10 AM – 12:30 PM`, and under it `2 stops, on foot.` It goes on being today's day until its last stop is over, also after midnight. | - |
+| One glow | The halo belongs to the one next button. The current step and the numbers of the stops have the accent as a line, no halo. | the glow test counts halos |
+
+`warningFix` is `goFirst`, `anotherTime`, `remove` or null. `barKind` has one more value, `anotherDay`. `mainAction` has one more kind, `newDay`. `SwitchState` has one more value, `old`.
+
+### The server (the same for all three; exact rules in `docs/api-contract.md`)
+
+- **Two meals** want 3 hours between them. Each minute less counts as a minute on the road, so lunch and dinner are not put straight after each other while another order can avoid it.
+- **Nobody waits for hours outside an open place.** When the first opening that fits half of the stay is over an hour later than one that fits less, the visit starts at the earlier one and is shorter.
+- **Warnings**: nothing is said about up to 10 minutes less, when that is no more than a quarter of the stay. An hour or more reads `4 h 26 min`.
+- **`Open 24 hours`** is only true of a place that is open around the clock on all 7 dates. A closed holiday always wins, in the answer and in the clients.
+- **PDF**: white, to be printed. It speaks as the Day screen does: `Wed, Dec 23`, `Leave SoHo at 12:40 PM`, `Back in SoHo at 5:45 PM`. The way to a stop stays on the page of that stop.
+- **Texts**: they carry `updated`, and are asked for again each time (`no-cache`).
+- **Saved plans**: no new ones are taken (410).
+- **Group trips**: the day of a trip also keeps `startTime`, so that a day that sets off shortly before midnight is read right. Deleting the account takes the person out of every trip they joined while signed in. The way to the group has a limit of its own.
+
+### Android
+
+Sign in with Apple is not in the Android app (decided the same day). It shows `Sign in with Google` only. Under it, in the Menu and in `Sign in to start the trip`: `Signed up with Apple? Use the website for those trips.` This replaces "Apple first, both always there" in 3.6 and 3.7 and the last line about Android in section 10, for Android only.
+
+### Website only
+
+- The bottom button ignores presses for 0.7 s after it has become another one, so that a double tap on `Plan my day` does not press `Stop`.
+- Words typed on `Say it` stay in memory while the tab is open. A newly planned day opens at its top.
+- Another tab: when the day is cleared or changed there, this tab follows, unless something is under way here.
+- In a small window (narrower than 700 px and up to 400 px high, which is what a page enlarged to twice its size gives), the step bar, the panel and the bottom button scroll away together.
+- The pins of what is picked can be pressed on `Say it`: the place opens in the list behind `Show`.
+- `/p/{id}` ignores what a mail program has taken into the link after the id.
+- With Windows high contrast, the switch and the chosen options have borders.

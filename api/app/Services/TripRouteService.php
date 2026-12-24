@@ -25,7 +25,7 @@ class TripRouteService
     /** Minutes in one. */
     private const DAY = 1440;
 
-    public function __construct(private readonly RoutePlanner $routes) {}
+    public function __construct(private readonly RoutePlanner $routes, private readonly ResponseCache $cache) {}
 
     /**
      * @param  'walk'|'drive'  $mode
@@ -35,14 +35,14 @@ class TripRouteService
     {
         $stops = $this->stops($trip);
 
-        $index = $stopIndex ?? self::nextByClock($stops, self::minuteOfPlan($trip->shared_plan, $localTime), isset($trip->shared_plan['date']));
+        $index = $stopIndex ?? self::nextByClock($stops, self::minuteOfPlan($trip->shared_plan, $localTime), $trip->shared_plan);
         $stop = $stops[$index] ?? null;
 
         if ($stop === null) {
             throw new ApiException(422, 'validation_failed', 'That stop is not in this trip\'s plan.');
         }
 
-        $leg = $this->routes->leg($origin, new Coordinates((float) $stop['lat'], (float) $stop['lng']), $mode);
+        $leg = $this->way($origin, new Coordinates((float) $stop['lat'], (float) $stop['lng']), $mode);
 
         return [
             'stop' => [
@@ -58,6 +58,19 @@ class TripRouteService
             'encodedPolyline' => $leg['encodedPolyline'] ?? null,
             'estimated' => $leg === null,
         ];
+    }
+
+    /**
+     * The way there. Whoever asks twice from the same spot, to the metre, gets the same answer
+     * without another call: every one of them is paid for.
+     *
+     * @return array{minutes: int, distanceMeters: int, encodedPolyline: ?string}|null
+     */
+    private function way(Coordinates $from, Coordinates $to, string $mode): ?array
+    {
+        $key = ['way', $this->routes->name(), $mode, $from->rounded(5)->toArray(), $to->rounded(5)->toArray()];
+
+        return $this->cache->remember('travel', $key, fn () => ['leg' => $this->routes->leg($from, $to, $mode)], fn (array $answer) => $answer['leg'] !== null)['leg'];
     }
 
     /**
@@ -83,15 +96,19 @@ class TripRouteService
      * evaporated, and "you have missed everything" helps nobody find them.
      *
      * The timetable is clock times only, so one that goes past midnight starts again at 00:00
-     * halfway. Read as minutes that keep climbing, 00:23 comes after 23:41 and not before it.
+     * halfway. Read as minutes that keep climbing, 00:23 comes after 23:41 and not before it. They
+     * climb from the time the day starts at, if the plan says it: one that sets off at 23:50 has its
+     * very first stop on the next morning.
      *
      * @param  list<array<string, mixed>>  $stops
      * @param  int  $now  see minuteOfPlan()
+     * @param  array<string, mixed>  $plan
      */
-    private static function nextByClock(array $stops, int $now, bool $dated): int
+    private static function nextByClock(array $stops, int $now, array $plan): int
     {
         $departs = [];
-        $previous = 0;
+        $setOff = self::minuteOf($plan['startTime'] ?? null);
+        $previous = $setOff ?? 0;
         foreach ($stops as $stop) {
             $depart = self::minuteOf($stop['depart'] ?? null);
             while ($depart !== null && $depart < $previous) {
@@ -101,11 +118,11 @@ class TripRouteService
             $previous = $depart ?? $previous;
         }
 
-        $start = self::minuteOf($stops[0]['arrive'] ?? null) ?? $departs[0] ?? 0;
+        $start = $setOff ?? self::minuteOf($stops[0]['arrive'] ?? null) ?? $departs[0] ?? 0;
 
         // Without a date, half past midnight is the end of last night rather than the wait for
         // tonight, as long as that end is the nearer of the two.
-        if (! $dated && $previous >= self::DAY && $now + self::DAY - $previous < $start - $now) {
+        if (! isset($plan['date']) && $previous >= self::DAY && $now + self::DAY - $previous < $start - $now) {
             $now += self::DAY;
         }
 

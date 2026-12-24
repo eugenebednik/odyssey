@@ -90,12 +90,16 @@ return [
         // Per IP, shared by every member behind it: a full `max_members` trip at ordinary use,
         // and then some.
         'trip_ip' => (int) env('ODYSSEY_RATE_LIMIT_TRIP_IP', 900),
+        // The way to the group, per member and per address. Each one is a route from Google. The
+        // clients ask again every 100 metres, which is 22 times a minute on a motorway.
+        'trip_route_member' => (int) env('ODYSSEY_RATE_LIMIT_TRIP_ROUTE_MEMBER', 30),
+        'trip_route_ip' => (int) env('ODYSSEY_RATE_LIMIT_TRIP_ROUTE_IP', 120),
     ],
 
     // Comma-separated proxy IPs/CIDRs whose X-Forwarded-* headers are trusted ("*" = all).
     'trusted_proxies' => env('TRUSTED_PROXIES', ''),
 
-    'max_payload_bytes' => (int) env('ODYSSEY_MAX_PAYLOAD_BYTES', 16 * 1024),
+    'max_payload_bytes' => (int) env('ODYSSEY_MAX_PAYLOAD_BYTES', 32 * 1024),
 
     /*
     |--------------------------------------------------------------------------
