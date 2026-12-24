@@ -22,7 +22,6 @@ import com.eugenebednik.odyssey.core.DayWork
 import com.eugenebednik.odyssey.core.Format
 import com.eugenebednik.odyssey.core.MainAction
 import com.eugenebednik.odyssey.core.MapPlace
-import com.eugenebednik.odyssey.core.Message
 import com.eugenebednik.odyssey.core.PlannerModel
 import com.eugenebednik.odyssey.core.Screen
 import com.eugenebednik.odyssey.core.Sheet
@@ -183,7 +182,8 @@ fun dayBar(app: AppModel<*>): (@Composable () -> Unit)? {
     val action = planner.mainAction ?: return null
     return {
         val phone = LocalPhone.current
-        val tellGroup = rememberAction { tellGroup(app) }
+        // When it goes wrong, the strip above this says so.
+        val tellGroup = rememberAction(app::tellGroup)
         val wait = if (action is MainAction.Retry) planner.retryIn else 0
         val isSending = action is MainAction.SendToGroup && app.sendingDay
         fun go(url: String) {
@@ -216,16 +216,4 @@ fun dayBar(app: AppModel<*>): (@Composable () -> Unit)? {
             kind = action::class,
         )
     }
-}
-
-/** The trip has a screen of its own, so when it goes wrong it has to be said here. When it works, the trip says so. */
-private suspend fun tellGroup(app: AppModel<*>) {
-    val planner = app.planner
-    if (app.sendingDay) return
-    planner.dismissMessage()
-    if (!app.sendDay()) return
-    val wrong = app.trips.error ?: return
-    // Pressing the button again is trying again: it is still the one that glows.
-    planner.tell(Message(wrong, seconds = 10))
-    app.trips.dismissError()
 }

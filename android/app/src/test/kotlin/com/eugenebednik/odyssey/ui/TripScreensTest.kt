@@ -23,6 +23,8 @@ import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
+private const val OTHER = "AAAA2222"
+
 /** What comes from a link: an invite, a group trip, a day somebody sent. */
 @RunWith(RobolectricTestRunner::class)
 class TripScreensTest {
@@ -91,6 +93,102 @@ class TripScreensTest {
         server.offline = false
         press("Try again")
         shows("A friend invited you to a group trip")
+    }
+
+    private fun String.asPorto() = replace(TRIP, OTHER).replace("SoHo, Dec 23", "Porto")
+
+    /** What was asked for comes first, and never the trip this person is in. */
+    @Test
+    fun anInviteShowsAlsoInAnotherTrip() = with(Screens(compose)) {
+        val url = "https://odyssey.eugenebednik.com/t/$OTHER"
+        fun assertInvited() {
+            shows("A friend invited you to a group trip")
+            assertFalse(has("Next stop for everyone") || has("Show me on the map"))
+            assertEquals(listOf("Join the trip"), glowing())
+        }
+        fun assertInFirst() {
+            shows("Next stop for everyone", "Show me on the map")
+            assertFalse(has("A friend invited you to a group trip"))
+        }
+        show()
+        server.answer("GET /v1/trips/$OTHER/open", 200, """{"open":true}""")
+        join()
+        assertInFirst()
+
+        // Over its screen: going back leads there.
+        tap(url)
+        assertInvited()
+        app.back()
+        settle()
+        assertInFirst()
+
+        // Without a connection it is said of the invite, and it can be tried again.
+        server.offline = true
+        tap(url)
+        shows("I couldn't open this trip")
+        assertFalse(has("Next stop for everyone"))
+        assertEquals(listOf("Try again"), glowing())
+        app.back()
+        settle()
+        assertInFirst()
+        tap(url)
+        server.offline = false
+        press("Try again")
+        assertInvited()
+        app.back()
+        settle()
+        assertInFirst()
+
+        // One that does not work any more is no reason to be thrown out of the other.
+        tap("https://odyssey.eugenebednik.com/t/K0000000")
+        shows("This invite doesn't work any more")
+        app.back()
+        settle()
+        assertInFirst()
+
+        // From the steps, back to the steps.
+        app.back()
+        settle()
+        shows("What do you feel like doing?")
+        tap(url)
+        assertInvited()
+        app.back()
+        settle()
+        shows("What do you feel like doing?", "You're in a group trip: SoHo, Dec 23")
+
+        // And joined it is the one that is open.
+        tap(url)
+        server.answer("POST /v1/trips/$OTHER/join", 201, RecordedServer.recorded("trip").asPorto().trimEnd().removeSuffix("}") + ""","tripToken":"pass-of-porto"}""")
+        server.answer("POST /v1/trips/$OTHER/me/route", 200, RecordedServer.recorded("trip-route"))
+        compose.onNode(hasSetTextAction()).performTextInput("Ben")
+        press("Join the trip")
+        shows("Porto", "Next stop for everyone")
+        assertEquals(OTHER, app.trips.trip?.code)
+    }
+
+    /** The Menu leads to the other one as well, for guests as for hosts. */
+    @Test
+    fun aTripThatIsOverDoesNotHideOneThatGoesOn() = with(Screens(compose)) {
+        show()
+        join()
+        val over = yesterday().asPorto()
+        server.answer("GET /v1/trips/$OTHER/open", 200, """{"open":true}""")
+        server.answer("GET /v1/trips/$OTHER", 200, over)
+        server.answer("POST /v1/trips/$OTHER/join", 201, over.trimEnd().removeSuffix("}") + ""","tripToken":"pass-of-porto"}""")
+        tap("https://odyssey.eugenebednik.com/t/$OTHER")
+        compose.onNode(hasSetTextAction()).performTextInput("Ben")
+        press("Join the trip")
+        shows("Porto", "The trip is over.")
+        app.back()
+        settle()
+        shows("What do you feel like doing?", "You're in a group trip: SoHo, Dec 23")
+        press("Menu")
+        shows("Your group trips", "Porto", "Over", "SoHo, Dec 23", "You're in this trip.")
+        press("SoHo, Dec 23")
+        shows("Next stop for everyone")
+        press("Menu")
+        // The one that is over is not in the list of any account, so nothing leads to it any more.
+        assertFalse(has("Porto"))
     }
 
     // endregion
@@ -254,6 +352,10 @@ class TripScreensTest {
         server.answer("POST /v1/trips/$TRIP/join", 201, trip.trimEnd().removeSuffix("}") + ""","tripToken":"pass-of-ben"}""")
     }
 
+    /** The recorded trip, had it been for the day before. */
+    private fun yesterday() = RecordedServer.tripThatIsOver().replace("\"lastDay\": \"2026-12-23\"", "\"lastDay\": \"2026-12-22\"")
+        .replace("\"endsAt\": \"2026-12-24T05:00:00Z\"", "\"endsAt\": \"2026-12-23T05:00:00Z\"").replace("\"now\": \"2026-12-24T14:00:00Z\"", "\"now\": \"2026-12-23T17:40:00Z\"")
+
     private fun String.asGuest() = replace("\"youAreHost\": true", "\"youAreHost\": false")
 
     @Test
@@ -332,6 +434,37 @@ class TripScreensTest {
         }
     }
 
+    /** Whether the day is over is for the clock to say: neither the sentence nor what glows changes. */
+    @Test
+    fun lookingAtAStopDoesNotUndoTheEndOfTheDay() = with(Screens(compose, now = NOW.plusSeconds(5 * 3600))) {
+        fun look(stop: String, number: Int, says: String, glows: List<String>) {
+            app.back()
+            settle()
+            press("Open it")
+            shows(says)
+            assertEquals(glows, glowing())
+            scrollTo(stop)
+            press(stop)
+            scrollTo(says)
+            shows(says, "Stop $number", "Directions")
+            assertEquals(glows, glowing())
+        }
+        val until = RecordedServer.tripUntil("2026-12-28", "2026-12-29T05:00:00Z")
+        show()
+        tripIs(until)
+        join()
+        assertFalse(has("Directions"))
+        look("Market Hall", 3, "This day is over.", listOf("Plan the next day"))
+        shows("The group was there 4:12 – 4:52 PM.")
+        press("Directions")
+        assertTrue(phone.asked.single().startsWith("maps "))
+        // Nobody has come yet; and on the last day.
+        tripIs(RecordedServer.tripOfOne())
+        look("City Museum of Art", 2, "Your trip is ready", listOf("Send the invite"))
+        tripIs(RecordedServer.recorded("trip"))
+        look("Maritime Museum", 1, "The day is done", emptyList())
+    }
+
     @Test
     fun aTripWithoutADayAsksTheHostForOne() = with(Screens(compose)) {
         show()
@@ -351,8 +484,7 @@ class TripScreensTest {
 
     @Test
     fun aTripThatIsOverCanGoOn() {
-        val yesterday = RecordedServer.tripThatIsOver().replace("\"lastDay\": \"2026-12-23\"", "\"lastDay\": \"2026-12-22\"")
-            .replace("\"endsAt\": \"2026-12-24T05:00:00Z\"", "\"endsAt\": \"2026-12-23T05:00:00Z\"").replace("\"now\": \"2026-12-24T14:00:00Z\"", "\"now\": \"2026-12-23T17:40:00Z\"")
+        val yesterday = yesterday()
         with(Screens(compose, signedIn = true)) {
             show()
             planDay()

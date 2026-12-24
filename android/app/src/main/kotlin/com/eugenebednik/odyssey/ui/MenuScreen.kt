@@ -43,16 +43,14 @@ fun MenuScreen(app: AppModel<*>, onPage: (LegalPage) -> Unit) {
     SheetBody("Menu", planner::closeSheet) {
         Column(verticalArrangement = Arrangement.spacedBy(22.dp)) {
             // Not the one that is on screen under the menu: its line would lead nowhere.
-            val others = trips.trips.filterNot { trips.viewing && it.code == trips.trip?.code }
-            // The one opened last, while nothing more than its name is known.
-            val opened = trips.opened?.takeIf { last -> !trips.viewing && trips.trips.none { it.code == last.code } }
+            val others = trips.trips.filterNot { trips.isOnScreen && it.code == trips.trip?.code }
             val left = trips.left?.takeIf { gone -> trips.trips.none { it.code == gone.code } }
-            if (others.isNotEmpty() || opened != null || left != null) {
+            if (others.isNotEmpty() || trips.alsoIn.isNotEmpty() || left != null) {
                 Group("Your group trips") {
                     for (trip in others) {
                         TripLine(app, trip.code, trip.name, if (trips.isOver(trip)) "Over" else "${Format.plural(trip.members.size, "person", "people")}${untilText(trip)}")
                     }
-                    if (opened != null) TripLine(app, opened.code, opened.name, null)
+                    for (trip in trips.alsoIn) TripLine(app, trip.code, trip.name, if (trips.hasEnded(trip)) null else "You're in this trip.")
                     if (left != null) TripLine(app, left.code, left.name, "You left this trip. You can join again.")
                 }
             }

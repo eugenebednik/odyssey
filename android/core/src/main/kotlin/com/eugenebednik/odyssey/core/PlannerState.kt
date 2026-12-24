@@ -116,6 +116,8 @@ class Message(
     val stopId: String? = null,
     /** About the person's own day: only the three steps show it, not a sent day or a group trip. */
     val own: Boolean = false,
+    /** Only as long as this is so is it said: the trip or the day it is about can be left. */
+    val holds: () -> Boolean = { true },
 ) {
     class Action(val label: String, val run: () -> Unit)
 

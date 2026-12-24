@@ -78,9 +78,9 @@ interface TripPassStoring {
     /** Every pass on this phone, by the code of its trip. */
     fun all(): Map<String, String>
 
-    /** The trip opened last, so that closing Odyssey does not lose the way back to it. */
-    fun opened(): KnownTrip?
-    fun rememberOpened(trip: KnownTrip?)
+    /** The trips this phone is in, the one opened last first, so that neither closing Odyssey nor another trip loses the way back. */
+    fun opened(): List<KnownTrip>
+    fun rememberOpened(trips: List<KnownTrip>)
 
     /** All of it: somebody signed out, and this phone may be somebody else's next. */
     fun clear()

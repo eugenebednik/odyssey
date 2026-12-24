@@ -113,15 +113,15 @@ class AppModel<Api>(
             // What the group sees, for "Send the new day to the group". Only the host is asked to.
             snapshotFlow { trips.hosted }.collect { trip -> planner.groupPlan = trip?.let { GroupPlan(it.sharedPlan?.plan, it.lastDay) } }
         }
-        scope.launch { snapshotFlow { Triple(trips.trip?.code, trips.viewing, trips.over) }.collect { followInTrip() } }
+        scope.launch { snapshotFlow { Triple(trips.trip?.code, trips.isOnScreen, trips.over) }.collect { followInTrip() } }
         // Its screen says so by itself, and the switch that was there a moment ago is gone.
-        scope.launch { snapshotFlow { trips.viewing && trips.over }.collect { if (it) planner.announce("The trip is over. Nobody is on the map any more.") } }
+        scope.launch { snapshotFlow { trips.isOnScreen && trips.over }.collect { if (it) planner.announce("The trip is over. Nobody is on the map any more.") } }
         // It shows whose account this is, and which trips they have.
         scope.launch { snapshotFlow { planner.sheet == Sheet.Menu }.collect { if (it) trips.menuOpened() } }
     }
 
     /** The one message strip. What is about the person's own day is not said over a sent day or a group trip. */
-    val message: Message? get() = planner.message?.takeUnless { it.own && (links.openId != null || trips.viewing) }
+    val message: Message? get() = planner.message?.takeUnless { it.own && (links.openId != null || trips.viewing) }?.takeIf { it.holds() }
 
     /**
      * Seeing a trip is reason enough to know the way to it, but not to ask for the location: only where that is
@@ -129,7 +129,7 @@ class AppModel<Api>(
      */
     private fun followInTrip() {
         if (!onScreen) return
-        if (trips.trip != null && trips.viewing && !trips.over) {
+        if (trips.isOnScreen && !trips.over) {
             if (planner.permission == PermissionState.Granted) planner.follow()
         } else if (planner.place == null || planner.placeSource != PlaceSource.Device) {
             planner.unfollow()
@@ -171,11 +171,40 @@ class AppModel<Api>(
         return trips.createAround(name, day.title, day.plan, lastDay.coerceIn(trips.lastDays(day.plan)))
     }
 
-    /** Puts that day on the trip there is. False = nothing was sent. What went wrong is in [TripModel.error]. */
-    suspend fun sendDay(): Boolean {
+    /** Puts that day on the trip [code]. False = nothing was sent. What went wrong is in [TripModel.error]. */
+    suspend fun sendDay(code: String): Boolean {
         val day = dayWithClock() ?: return false
-        trips.sharePlan(day.title, day.plan)
+        trips.sharePlan(day.title, day.plan, code)
         return true
+    }
+
+    /** "Send the new day to the group", on the steps. When it works, the trip says so. */
+    suspend fun tellGroup() {
+        if (sendingDay) return
+        val code = trips.hosted?.code ?: return
+        planner.dismissMessage()
+        send(dayWithClock() ?: return, code)
+    }
+
+    /**
+     * The trip has a screen of its own, so on the steps the strip says what went wrong, for as long as both that day
+     * and that trip are there. "Try again" is about the two of them, whatever is open by then.
+     */
+    private suspend fun send(day: DayToSend, code: String) {
+        val own = planner.day?.response
+        trips.sharePlan(day.title, day.plan, code)
+        val wrong = trips.error?.takeUnless { trips.viewing } ?: return
+        val retry = {
+            if (!sendingDay) {
+                planner.dismissMessage()
+                scope.launch(start = CoroutineStart.UNDISPATCHED) { send(day, code) }
+            }
+        }
+        val canRetry = trips.canRetry
+        trips.dismissError()
+        planner.tell(
+            Message(wrong, retry = retry.takeIf { canRetry }, seconds = if (canRetry) null else 10, own = true, holds = { planner.day?.response == own && trips.hosted?.code == code }),
+        )
     }
 
     /** The end of the trip and the next stop are read by that clock on every phone, so it is worth a short wait. */
@@ -220,12 +249,12 @@ class AppModel<Api>(
     /** Whether [back] would do anything. False = it is Android's, and leaves the app. */
     val canGoBack: Boolean get() = planner.sheet != null || links.openId != null || trips.viewing || planner.canGoBack
 
-    /** One step back: what lies on top goes first. A trip that is left this way goes on. */
+    /** One step back: what lies on top goes first. A trip that is left this way goes on, and is there again behind an invite. */
     fun back(): Boolean {
         when {
             planner.sheet != null -> return planner.back()
             links.openId != null -> links.close()
-            trips.viewing -> trips.leaveView()
+            trips.viewing -> trips.back()
             else -> return planner.back()
         }
         return true
@@ -236,7 +265,7 @@ class AppModel<Api>(
     /** What the map shows. Null = there is nothing to show, so no map is loaded. See [MapScene.of] for [compact]. */
     fun mapScene(compact: Boolean): MapScene? = when {
         links.openId != null -> links.link?.let { MapScene.of(it, links.nextIndex) }
-        trips.viewing -> trips.mapScene
+        trips.viewing -> trips.mapScene.takeIf { trips.isOnScreen }
         else -> MapScene.of(planner, compact)
     }
 

@@ -92,15 +92,15 @@ private class MemoryPrefs : PreferencesStoring {
 class MemoryTrips : TripPassStoring, LeftTripStoring {
     private val passes = mutableMapOf<String, String>()
     private var left: KnownTrip? = null
-    private var last: KnownTrip? = null
+    private var known: List<KnownTrip> = emptyList()
     override fun pass(code: String) = passes[code]
     override fun setPass(pass: String?, code: String) { if (pass == null) passes -= code else passes[code] = pass }
     override fun all() = passes.toMap()
-    override fun opened() = last
-    override fun rememberOpened(trip: KnownTrip?) { last = trip }
+    override fun opened() = known
+    override fun rememberOpened(trips: List<KnownTrip>) { known = trips }
     override fun clear() {
         passes.clear()
-        last = null
+        known = emptyList()
     }
     override fun left() = left
     override fun remember(trip: KnownTrip?) { left = trip }

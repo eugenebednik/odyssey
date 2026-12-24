@@ -46,6 +46,7 @@ import com.eugenebednik.odyssey.core.Sheet
 import com.eugenebednik.odyssey.core.SwitchState
 import com.eugenebednik.odyssey.core.TravelMode
 import com.eugenebednik.odyssey.core.Trip
+import com.eugenebednik.odyssey.core.TripCard
 import com.eugenebednik.odyssey.core.TripMember
 import com.eugenebednik.odyssey.core.TripModel
 import com.eugenebednik.odyssey.map.initial
@@ -141,6 +142,7 @@ internal val PlannerModel.hasOwnDay: Boolean get() = day != null || picks.isNotE
 private fun NextStop(trips: TripModel, onLastDay: () -> Unit) {
     val card = trips.card
     val isHost = trips.trip?.youAreHost == true
+    val phone = LocalPhone.current
     OutlinedBox(color = Nocturne.accent(0.6f)) {
         when {
             trips.over -> {
@@ -149,20 +151,11 @@ private fun NextStop(trips: TripModel, onLastDay: () -> Unit) {
                 if (isHost) SentenceLink("Going on?", "Change the last day.", onLastDay)
             }
             // Somebody who tapped a stop wants to see that one, alone or not.
-            trips.isAlone && card?.isNext != false -> {
+            trips.isAlone && (card?.isNext != false || trips.dayDone) -> {
                 Heading("Your trip is ready", Modifier.stepHeading(), small = true)
                 Sub("Send the link to the people coming with you. They only type a name.", Modifier.padding(top = 3.dp))
             }
-            card != null -> {
-                Small(if (card.isNext) "Next stop for everyone" else "Stop ${card.number}")
-                Text(card.stop.name, style = OdyType.body(18, FontWeight.Medium), modifier = Modifier.stepHeading().semantics { heading() })
-                card.time?.let { Sub(it, Modifier.padding(top = 2.dp)) }
-                val other = if (trips.mode == TravelMode.Walk) TravelMode.Drive else TravelMode.Walk
-                val way = card.way ?: "Working out your way.".takeIf { trips.routing }
-                // By car it is no nearer on foot.
-                if (way != null && card.far && other == TravelMode.Walk) Sub(way, Modifier.padding(vertical = 6.dp))
-                else if (way != null) SentenceLink(way, if (other == TravelMode.Drive) "Go by car" else "Go on foot", rememberAction { trips.setMode(other) }, color = Nocturne.textTertiary, size = 14.0)
-            }
+            card != null && !trips.dayDone -> StopOfTheDay(trips, card, Modifier.stepHeading())
             trips.awaitsNextDay -> {
                 Heading("This day is over.", Modifier.stepHeading(), small = true)
                 Sub("The next one shows here once it is added.", Modifier.padding(top = 3.dp))
@@ -173,7 +166,25 @@ private fun NextStop(trips: TripModel, onLastDay: () -> Unit) {
                 Sub(if (isHost) "Plan a day and send it to the group." else "It shows here by itself when someone adds one.", Modifier.padding(top = 3.dp))
             }
         }
+        // Looking back at a stop does not bring the day back: what is said of it stays, and so does the next thing to do.
+        if (card != null && trips.dayDone && !trips.over) {
+            Column(Modifier.padding(top = 12.dp)) { StopOfTheDay(trips, card) }
+            OdyButton("Directions", { phone.openMaps(card.directions) }, Modifier.fillMaxWidth().padding(top = 8.dp), icon = OdyIcons.go)
+        }
     }
+}
+
+/** Which one it is, when the group is there, and how far that is for this person. */
+@Composable
+private fun StopOfTheDay(trips: TripModel, card: TripCard, heading: Modifier = Modifier) {
+    Small(if (card.isNext) "Next stop for everyone" else "Stop ${card.number}")
+    Text(card.stop.name, style = OdyType.body(18, FontWeight.Medium), modifier = heading.semantics { heading() })
+    card.time?.let { Sub(it, Modifier.padding(top = 2.dp)) }
+    val other = if (trips.mode == TravelMode.Walk) TravelMode.Drive else TravelMode.Walk
+    val way = card.way ?: "Working out your way.".takeIf { trips.routing }
+    // By car it is no nearer on foot.
+    if (way != null && card.far && other == TravelMode.Walk) Sub(way, Modifier.padding(vertical = 6.dp))
+    else if (way != null) SentenceLink(way, if (other == TravelMode.Drive) "Go by car" else "Go on foot", rememberAction { trips.setMode(other) }, color = Nocturne.textTertiary, size = 14.0)
 }
 
 /** After it nobody is on the map. Everyone reads the same date, wherever they are; the host can move it, also when it has passed. */
@@ -302,7 +313,7 @@ fun tripBar(app: AppModel<*>): (@Composable () -> Unit)? {
             BarButton("Send the invite", onClick = { phone.send(inviteText(trip.name, trip.shareUrl)) }, icon = OdyIcons.share)
         }
     }
-    val card = trips.card ?: return null
+    val card = trips.card?.takeUnless { trips.dayDone } ?: return null
     return {
         val phone = LocalPhone.current
         BarButton(

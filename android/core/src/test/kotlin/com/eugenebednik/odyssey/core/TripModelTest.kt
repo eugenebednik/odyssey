@@ -57,6 +57,7 @@ private val ONE_DAY = HOSTED.endingOn(DATE, NEW_YORK)
 private const val TO_MIDNIGHT = 630 * 60_000L
 private const val A_DAY = 24 * 3_600_000L
 private const val OFF_THE_MAP = "The trip is over, so you're off the map."
+private const val OFF_THE_FIRST = "You're off the map of SoHo, Dec 23."
 
 private fun ended() = ApiError("trip_ended", 410, "This trip has ended.")
 private fun gone() = ApiError("trip_not_found", 404, "That trip link is not valid any more.")
@@ -462,6 +463,31 @@ class TripModelTest {
         assertEquals(SwitchState.Paused, t.trip.switchState)
     }
 
+    /** An old pin sends the group to the wrong place. */
+    @Test
+    fun nobodyStaysOnTheMapWithoutASignal() = runTest {
+        val t = onTheMap(withBen)
+        t.trip.open(CODE)
+        t.tick()
+        val before = t.trip.members
+        fun people() = t.trip.mapScene!!.people.map { it.name }
+        assertEquals(listOf("Ana", "Ben") to listOf("Ben"), t.trip.pins.map { it.displayName } to people())
+        t.api.trip.answer = { throw offline() }
+        t.api.putPosition.answer = { throw offline() }
+        t.tick(TripModel.LOST_AFTER_MS - 1)
+        assertEquals(2 to listOf("Ben"), t.trip.pins.size to people())
+        t.pass(1)
+        t.trip.tick()
+        assertEquals(emptyList<TripMember>() to emptyList(), t.trip.pins to people())
+        // Still in the trip, and their switch is as it was.
+        assertEquals(before.map { it.copy(position = null) }, t.trip.members)
+        assertEquals(SwitchState.Paused, t.trip.switchState)
+        // With the next answer they are back.
+        t.api.trip.answer = { t.api.current() }
+        t.tick()
+        assertEquals(listOf("Ben"), people())
+    }
+
     @Test
     fun `sends the first position at once then the latest every five seconds`() = runTest {
         val t = hosting()
@@ -508,6 +534,63 @@ class TripModelTest {
     }
 
     /** On, off, on and off again, on a slow connection: the first "off" is still on its way at the second. */
+    /** The answer to this phone's own switch-off is about what was pressed before. */
+    @Test
+    fun offAndOnAgainStaysOn() = runTest {
+        // Asleep right after it, the server says off as well. And when the answers come only after that.
+        for (asleep in listOf(false, true)) {
+            val t = hosting()
+            t.trip.startSharing()
+            val position = t.api.putPosition.later()
+            t.fix()
+            val erased = t.api.stopSharing.later()
+            val off = t.ask { t.trip.stopSharing() }
+            t.trip.startSharing()
+            t.fix()
+            // The position is still on its way, and would come after the erasing.
+            assertEquals(1 to 0, t.api.putPosition.asked.size to t.api.stopSharing.asked.size)
+            t.api.place(FIX)
+            position.complete(t.api.current())
+            t.settle()
+            assertEquals(1, t.api.stopSharing.asked.size)
+            t.api.place(null)
+            erased.complete(t.api.current())
+            off.join()
+            t.settle()
+            assertEquals(1, t.watching)
+            if (asleep) {
+                t.trip.offScreen()
+                t.trip.backOnScreen()
+                t.settle()
+                t.fix()
+            }
+            repeat(2) { t.tick() }
+            assertEquals(Triple(SwitchState.On, 1, 1), Triple(t.trip.switchState, t.watching, t.api.stopSharing.asked.size), "asleep $asleep")
+            assertNotNull(t.api.yours)
+        }
+
+        // Without a signal, and the switch-off does not get through either.
+        val t = onTheMap()
+        for (question in listOf(t.api.trip, t.api.putPosition, t.api.stopSharing)) question.answer = { throw offline() }
+        t.tick(TripModel.LOST_AFTER_MS + 5_000)
+        assertEquals(SwitchState.Paused, t.trip.switchState)
+        val lost = t.api.stopSharing.later()
+        val off = t.ask { t.trip.stopSharing() }
+        t.trip.startSharing()
+        lost.completeExceptionally(offline())
+        off.join()
+        t.settle()
+        assertEquals(1, t.watching)
+        t.api.trip.answer = { t.api.current() }
+        t.api.putPosition.answer = {
+            t.api.place(FIX)
+            t.api.current()
+        }
+        t.fix()
+        t.tick()
+        assertEquals(SwitchState.On to 1, t.trip.switchState to t.watching)
+    }
+
     @Test
     fun offAtTheEndIsOffOnTheServer() = runTest {
         val t = onTheMap()
@@ -769,6 +852,20 @@ class TripModelTest {
     }
 
     @Test
+    fun lookingAtAStopDoesNotUndoTheEndOfTheDay() = runTest {
+        val t = hosting(LONG_TRIP.copy(sharedPlan = PLAN))
+        t.trip.open(CODE)
+        t.tick(3 * 3_600_000L) // 16:30, and the last stop was until 16:09
+        fun state() = listOf(t.trip.dayDone, t.trip.awaitsNextDay, t.trip.asksForDay, t.trip.nextDayStart)
+        val done = state()
+        assertEquals(listOf<Any?>(true, true, true, WallClock.at("2026-12-24", 600)), done)
+        assertNull(t.trip.card)
+        t.trip.showStop(1)
+        assertEquals(1 to false, t.trip.card?.let { it.index to it.isNext })
+        assertEquals(done, state())
+    }
+
+    @Test
     fun `'Go by car' changes this person's way and nobody's plan`() = runTest {
         val t = guest()
         t.trip.setMode(TravelMode.Drive)
@@ -956,6 +1053,78 @@ class TripModelTest {
         assertEquals(GROUP_DAY.copy(timeZone = LISBON_ZONE), t.api.sharePlan.asked.last()[3])
     }
 
+    /** The group sees one day at a time, and nobody else has the one that goes. */
+    @Test
+    fun replacingADayThatGoesOnCanBeUndone() = runTest {
+        val now = "The group sees Thu, Dec 24 now, instead of Wed, Dec 23."
+        val again = "The group sees Wed, Dec 23 again."
+        val moved = "The last day is now Wed, Dec 23."
+        suspend fun replaced(trip: Trip) = hosting(trip.copy(sharedPlan = PLAN)).also { it.trip.sharePlan("A day out, Dec 24", NEXT_DAY) }
+        fun Bench.undo() {
+            told.last().undo!!()
+            settle()
+        }
+
+        // It had moved the last day, and that goes back too, once the day is back: said in one message.
+        val t = replaced(ONE_DAY)
+        assertEquals(listOf("$now The last day is now Thu, Dec 24.") to 12, t.texts to t.told.last().seconds)
+        assertEquals(NEXT_DAY, t.trip.plan)
+        t.api.sharePlan.asked.clear()
+        t.undo()
+        assertEquals(listOf(listOf<Any?>(CODE, "pass-host", PLAN.title, GROUP_DAY)), t.api.sharePlan.asked)
+        assertEquals(listOf(listOf<Any?>(CODE, "pass-host", DATE, NEW_YORK)), t.api.changeLastDay.asked)
+        assertEquals(GROUP_DAY to DATE, t.trip.plan to t.trip.trip?.lastDay)
+        assertEquals("$again $moved" to null, t.told.last().text to t.told.last().undo)
+        assertEquals(2, t.told.size)
+
+        // It had not.
+        val long = replaced(LONG_TRIP)
+        assertEquals(listOf(now), long.texts)
+        long.undo()
+        assertEquals(listOf(now, again) to emptyList<Any?>(), long.texts to long.api.changeLastDay.asked)
+        // Moved by hand since: that one stays.
+        val byHand = replaced(ONE_DAY)
+        byHand.api.server = byHand.api.server.endingOn("2026-12-28", NEW_YORK)
+        byHand.trip.refresh()
+        byHand.told.removeLast()
+        byHand.undo()
+        assertEquals(GROUP_DAY to "2026-12-28", byHand.trip.plan to byHand.trip.trip?.lastDay)
+        // A guest cannot move it.
+        val ben = guest(AS_GUEST.endingOn(DATE, NEW_YORK))
+        ben.trip.sharePlan("A day out, Dec 24", NEXT_DAY)
+        ben.undo()
+        assertEquals(again to emptyList<Any?>(), ben.texts.last() to ben.api.changeLastDay.asked)
+
+        // The day does not get through: then the last day waits for it. Then that does not: it alone is tried again.
+        val offline = replaced(ONE_DAY)
+        offline.api.sharePlan.failsOnce(offline())
+        offline.undo()
+        assertEquals("You seem to be offline." to 0, offline.texts.last() to offline.api.changeLastDay.asked.size)
+        assertNull(offline.trip.error)
+        offline.api.changeLastDay.failsOnce(offline())
+        offline.told.last().retry!!()
+        offline.settle()
+        assertEquals(Triple(GROUP_DAY, "2026-12-24", "You seem to be offline."), Triple(offline.trip.plan, offline.trip.trip?.lastDay, offline.texts.last()))
+        offline.told.last().retry!!()
+        offline.settle()
+        assertEquals(Triple(DATE, "$again $moved", 3), Triple(offline.trip.trip?.lastDay, offline.texts.last(), offline.api.sharePlan.asked.size))
+
+        // With another trip open it is not said any more.
+        val gone = replaced(LONG_TRIP)
+        val message = gone.told.last()
+        assertTrue(message.holds())
+        gone.alsoIn(porto, "pass-porto")
+        gone.trip.open(OTHER)
+        assertFalse(message.holds())
+
+        // The same date again, or one in place of a day that is over: nothing is lost.
+        val same = hosting(LONG_TRIP.copy(sharedPlan = PLAN))
+        same.trip.sharePlan("SoHo, Dec 23", GROUP_DAY)
+        same.tick(3 * 3_600_000L)
+        same.trip.sharePlan("A day out, Dec 24", NEXT_DAY)
+        assertEquals(List(2) { "The group sees this day now." to null }, same.told.map { it.text to it.undo })
+    }
+
     // endregion
 
     // region Starting a trip
@@ -1005,6 +1174,11 @@ class TripModelTest {
     }
 
     private val offFirst = listOf<Any?>(CODE, "pass-host")
+
+    private fun Bench.alsoIn(trip: Trip, pass: String) {
+        api.more[trip.code] = trip
+        passes.all[trip.code] = pass
+    }
 
     @Test
     fun anotherTripTakesMeOffTheFirstMap() = runTest {
@@ -1117,7 +1291,98 @@ class TripModelTest {
         gone.settle()
         gone.tick()
         assertEquals(listOf(offFirst) to setOf(OTHER), gone.api.stopSharing.asked to gone.passes.all.keys.toSet())
-        assertEquals(emptyList(), gone.texts)
+        assertEquals(listOf(OFF_THE_FIRST), gone.texts)
+    }
+
+    @Test
+    fun goingToAnotherTripIsSaid() = runTest {
+        val t = inTwoTrips()
+        t.trip.open(OTHER)
+        t.settle()
+        t.tick()
+        assertEquals(listOf(OFF_THE_FIRST), t.texts)
+
+        // Only once it is true.
+        val slow = inTwoTrips()
+        slow.api.stopSharing.failsOnce(offline())
+        slow.trip.open(OTHER)
+        slow.settle()
+        assertNotNull(slow.api.yours)
+        assertEquals(emptyList(), slow.texts)
+        slow.tick()
+        assertEquals(null to listOf(OFF_THE_FIRST), slow.api.yours to slow.texts)
+
+        // Back in it before that: its own switch says how it is.
+        val back = inTwoTrips()
+        back.api.stopSharing.failsOnce(offline())
+        back.trip.open(OTHER)
+        back.settle()
+        back.trip.open(CODE)
+        back.tick()
+        assertEquals(Triple(null, SwitchState.Off, emptyList()), Triple(back.api.yours, back.trip.switchState, back.texts))
+
+        // Whoever was not on the map, and whoever signs out, reads nothing.
+        val off = hosting()
+        off.alsoIn(porto, "pass-porto")
+        off.trip.open(OTHER)
+        off.settle()
+        assertEquals(emptyList(), off.texts)
+        val out = inTwoTrips()
+        out.api.stopSharing.failsOnce(offline())
+        out.trip.open(OTHER)
+        out.settle()
+        out.trip.signOut()
+        out.settle()
+        out.tick()
+        assertEquals(null to emptyList(), out.api.yours to out.texts)
+    }
+
+    @Test
+    fun aTripThatIsOverDoesNotHideOneThatGoesOn() = runTest {
+        val over = porto.endingOn("2026-12-22", LISBON_ZONE)
+        val rome = porto.copy(code = "BBBB3333", name = "Rome")
+        fun Bench.codes() = trip.running?.code to passes.known.map { it.code }
+        val t = hosting(LONG_TRIP)
+        t.alsoIn(over, "pass-porto")
+        t.trip.open(OTHER)
+        t.settle()
+        assertTrue(t.trip.over)
+        assertEquals(CODE to listOf(OTHER, CODE), t.codes())
+        // The day that is planned now is still one for the trip that goes on.
+        assertEquals(CODE, t.trip.hosted?.code)
+        assertEquals(KnownTrip(CODE, "SoHo, Dec 23", LONG_TRIP.endsAt), t.trip.opened)
+        assertEquals(listOf(OTHER) to listOf(CODE), t.trip.trips.map { it.code } to t.trip.alsoIn.map { it.code })
+
+        // Every one that goes on is remembered, and the strip is about the newest: also with one open that is over.
+        t.alsoIn(rome, "pass-rome")
+        t.trip.open(rome.code)
+        assertEquals(rome.code to listOf(rome.code, CODE), t.codes())
+        t.trip.open(OTHER)
+        assertEquals(rome.code to listOf(OTHER, rome.code, CODE), t.codes())
+
+        // Also after Odyssey was closed: the one that is over is gone from it, and the newest is asked for.
+        val next = again(t) { more += t.api.more }
+        assertEquals(rome.code to listOf(rome.code, CODE), next.codes())
+        assertEquals(listOf<Any?>(rome.code), next.api.trip.asked.map { it[0] })
+        assertEquals(listOf(CODE), next.trip.alsoIn.map { it.code })
+        // Without a signal there are the names.
+        val offline = again(t) { trip.answer = { throw offline() } }
+        assertEquals("Rome" to listOf(rome.code, CODE), offline.trip.running?.name to offline.trip.alsoIn.map { it.code })
+
+        // Left, ended, or over: forgotten.
+        next.trip.open(rome.code)
+        next.trip.leave()
+        assertEquals(CODE to listOf(CODE), next.codes())
+        next.alsoIn(rome, "pass-rome")
+        next.trip.open(rome.code)
+        next.api.trip.answer = { throw ended() }
+        next.tick()
+        assertEquals(CODE to listOf(CODE), next.codes())
+        t.trip.open(CODE)
+        t.tick(6 * A_DAY)
+        assertEquals(null to listOf(CODE), t.codes())
+        t.trip.signOut()
+        assertEquals(null to emptyList(), t.codes())
     }
 
     @Test
@@ -1282,7 +1547,7 @@ class TripModelTest {
         assertEquals(Triple(SwitchState.On, 1, sent + 1), Triple(t.trip.switchState, t.watching, t.api.putPosition.asked.size))
         assertEquals(listOf("The last day is now Mon, Dec 28."), t.texts)
 
-        // Nobody answers: the end as it was known counts, and it is said.
+        // Nobody answers: past the end as it was known nobody is shown and nothing is sent, but nothing is said either.
         val offline = onTheMap(ONE_DAY)
         offline.trip.offScreen()
         offline.makeLonger()
@@ -1292,12 +1557,13 @@ class TripModelTest {
         offline.settle()
         offline.fix()
         offline.tick()
-        assertEquals(Triple(true, listOf(OFF_THE_MAP), 1), Triple(offline.trip.over, offline.texts, offline.api.putPosition.asked.size))
-        // With the first answer it goes on. They have read that they are off the map, so they are.
+        assertEquals(Triple(true, emptyList(), 1), Triple(offline.trip.over, offline.texts, offline.api.putPosition.asked.size))
+        // With the first answer it goes on, and so do they.
         offline.api.trip.answer = { offline.api.current() }
         offline.tick()
-        assertEquals(Triple(false, CODE, SwitchState.Off), Triple(offline.trip.over, offline.trip.running?.code, offline.trip.switchState))
-        assertEquals(1 to null, offline.api.stopSharing.asked.size to offline.api.yours)
+        offline.fix()
+        assertEquals(Triple(false, CODE, SwitchState.On), Triple(offline.trip.over, offline.trip.running?.code, offline.trip.switchState))
+        assertEquals(0 to 2, offline.api.stopSharing.asked.size to offline.api.putPosition.asked.size)
 
         // The end is still to come: without an answer nothing is sent all the same, and with one it goes on.
         val early = onTheMap(ONE_DAY)
@@ -1312,6 +1578,58 @@ class TripModelTest {
         early.fix()
         assertEquals(Triple(SwitchState.On, 1, 2), Triple(early.trip.switchState, early.watching, early.api.putPosition.asked.size))
         assertEquals(emptyList(), early.texts)
+    }
+
+    /** Only an answer says whether it is over: the host may have made it longer. */
+    @Test
+    fun oneFailedRequestAfterWakingDecidesNothing() = runTest {
+        for (viewing in listOf(true, false)) for (longer in listOf(true, false)) for (asleep in listOf(true, false)) {
+            val case = "viewing $viewing, longer $longer, asleep $asleep"
+            val t = onTheMap(withBen)
+            if (viewing) t.trip.open(CODE)
+            if (asleep) {
+                t.trip.offScreen()
+                t.api.trip.answer = { throw offline() }
+                t.pass(TO_MIDNIGHT + 60_000)
+                t.trip.backOnScreen()
+                t.settle()
+            } else {
+                // On screen all the time, and nothing heard since six minutes before the end.
+                t.tick(TO_MIDNIGHT - 360_000)
+                t.api.trip.answer = { throw offline() }
+                t.api.putPosition.answer = { throw offline() }
+                t.tick(355_000)
+                t.tick(10_000)
+            }
+            val sent = t.api.putPosition.asked.size
+            val asked = t.api.trip.asked.size
+            repeat(3) {
+                t.fix()
+                t.tick()
+            }
+            // Nobody is shown and nothing is sent. It is not said either, and nothing is taken off yet.
+            assertEquals(Triple(sent, 0, emptyList()), Triple(t.api.putPosition.asked.size, t.watching, t.trip.pins), case)
+            assertEquals(Triple(0, emptyList(), null), Triple(t.api.stopSharing.asked.size, t.texts, t.trip.error), case)
+            assertEquals(asked + 3, t.api.trip.asked.size, case)
+
+            // The first answer decides.
+            if (longer) t.api.server = t.api.server.endingOn("2026-12-28", NEW_YORK)
+            t.api.trip.answer = { t.api.current() }
+            t.api.putPosition.answer = {
+                t.api.place(FIX)
+                t.api.current()
+            }
+            t.tick()
+            t.fix()
+            if (longer) {
+                assertEquals(Triple(SwitchState.On, 1, sent + 1), Triple(t.trip.switchState, t.watching, t.api.putPosition.asked.size), case)
+                assertEquals(false to listOf("The last day is now Mon, Dec 28."), t.trip.over to t.texts, case)
+            } else {
+                assertEquals(Triple(SwitchState.Off, 0, sent), Triple(t.trip.switchState, t.watching, t.api.putPosition.asked.size), case)
+                assertEquals(true to if (viewing) emptyList() else listOf(OFF_THE_MAP), t.trip.over to t.texts, case)
+            }
+            assertEquals(0, t.api.stopSharing.asked.size, case)
+        }
     }
 
     /** With somebody else on the map, so that there is a pin to come back. */
@@ -1487,7 +1805,7 @@ class TripModelTest {
         val t = hosting(ONE_DAY.copy(sharedPlan = PLAN))
         t.trip.sharePlan("A day out, Dec 24", NEXT_DAY)
         assertEquals("2026-12-24", t.trip.trip?.lastDay)
-        assertEquals(listOf("The group sees this day now. The last day is now Thu, Dec 24."), t.texts)
+        assertEquals(listOf("The group sees Thu, Dec 24 now, instead of Wed, Dec 23. The last day is now Thu, Dec 24."), t.texts)
         t.tick(TO_MIDNIGHT)
         assertEquals(false, t.trip.over)
 
@@ -1826,7 +2144,7 @@ class TripModelTest {
         t.trip.leave()
         assertNull(t.trip.trip)
         assertTrue(t.passes.all.isEmpty())
-        assertEquals(KnownTrip(CODE, "SoHo, Dec 23"), t.leftTrip.trip)
+        assertEquals(KnownTrip(CODE, "SoHo, Dec 23", AS_GUEST.expiresAt), t.leftTrip.trip)
         val message = t.told.last()
         assertEquals("You left the trip. The same link lets you back in." to null, message.text to message.seconds)
         assertEquals("Join again", message.action?.label)
@@ -1849,6 +2167,37 @@ class TripModelTest {
         assertEquals("You left the trip." to null, t.told.last().text to t.told.last().action)
         assertEquals(null to null, t.trip.left to t.leftTrip.trip)
         assertEquals(Triple(null, null, 0), Triple(t.trip.trip, t.trip.opened, t.passes.all.size))
+    }
+
+    @Test
+    fun aTripThatWasLeftIsForgottenAtItsEnd() = runTest {
+        suspend fun left() = guest(LONG_AS_GUEST).also { it.trip.leave() }
+        val looks: Map<String, suspend Bench.() -> Unit> = mapOf(
+            "at a return" to {
+                trip.offScreen()
+                trip.backOnScreen()
+                trip.restore()
+            },
+            "in the Menu" to { trip.menuOpened() },
+        )
+        for ((where, look) in looks) {
+            val t = left()
+            assertEquals(LONG_TRIP.endsAt, t.leftTrip.trip?.endsAt)
+            t.look()
+            assertEquals(CODE, t.trip.left?.code, where)
+            t.pass(6 * A_DAY)
+            t.look()
+            assertEquals(null to null, t.trip.left to t.leftTrip.trip, where)
+        }
+        // And when Odyssey was closed in between.
+        val before = left()
+        for (days in listOf(1, 6)) {
+            val next = Bench(this, since = before.now().plusMillis(days * A_DAY))
+            next.leftTrip.trip = before.leftTrip.trip
+            next.trip.begin()
+            next.trip.restore()
+            assertEquals(days == 1, next.trip.left != null)
+        }
     }
 
     @Test
@@ -2202,7 +2551,7 @@ class TripModelTest {
     private suspend fun TestScope.again(before: Bench, trip: Trip = before.api.server, signedIn: Boolean = false, prepare: FakeTripApi.() -> Unit = {}) =
         Bench(this, trip, signedIn, since = before.now()).also {
             it.passes.all += before.passes.all
-            it.passes.last = before.passes.last
+            it.passes.known = before.passes.known
             it.api.prepare()
             it.trip.begin()
             it.trip.restore()
@@ -2383,7 +2732,7 @@ class TripModelTest {
         val t = Bench(this)
         val good = passUntil("2026-12-23T19:00:00Z")
         t.passes.all += mapOf(OTHER to passUntil("2026-12-23T18:29:00Z"), CODE to good, "ODD" to "not.a.pass", "OLD" to "pass-host")
-        t.passes.last = KnownTrip(OTHER, "Over")
+        t.passes.known = listOf(KnownTrip(OTHER, "Over"))
         t.trip.begin()
         // What cannot be read is for the server to say.
         assertEquals(mapOf(CODE to good, "ODD" to "not.a.pass", "OLD" to "pass-host"), t.passes.all.toMap())

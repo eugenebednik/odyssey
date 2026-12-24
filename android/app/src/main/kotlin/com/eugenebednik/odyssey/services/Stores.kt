@@ -19,6 +19,7 @@ import com.eugenebednik.odyssey.core.TimeFormat
 import com.eugenebednik.odyssey.core.TravelMode
 import com.eugenebednik.odyssey.core.TripPassStoring
 import com.eugenebednik.odyssey.core.UnitSystem
+import kotlinx.serialization.builtins.ListSerializer
 
 // What the app keeps on the phone, each in its own SharedPreferences file named after the entry
 // in the privacy policy's storage table (odyssey.prefs, odyssey.legal…). Private to the app and
@@ -107,8 +108,8 @@ class SharedPreferencesLegalStore(private val prefs: SharedPreferences) : LegalS
 }
 
 /**
- * Trip passes, one per trip joined, with the name of the trip opened last, and the last trip this
- * phone left. A pass proves you are the
+ * Trip passes, one per trip joined, with the names of the trips this phone is in, and the last trip it
+ * left. A pass proves you are the
  * member who already joined, so a relaunch does not put a second you on the map.
  */
 class SharedPreferencesTrips(private val prefs: SharedPreferences) : TripPassStoring, LeftTripStoring {
@@ -124,8 +125,14 @@ class SharedPreferencesTrips(private val prefs: SharedPreferences) : TripPassSto
         for ((key, value) in prefs.all) if (key.startsWith(PASS_PREFIX) && value is String) put(key.removePrefix(PASS_PREFIX), value)
     }
 
-    override fun opened(): KnownTrip? = known(OPENED)
-    override fun rememberOpened(trip: KnownTrip?) = keep(OPENED, trip)
+    // An earlier version kept a single one, not in a list.
+    override fun opened(): List<KnownTrip> = known(OPENED)?.let(::listOf) ?: prefs.getString(OPENED, null)?.let {
+        runCatching { OdysseyJson.decodeFromString(TRIPS, it) }.getOrNull()
+    }.orEmpty()
+
+    override fun rememberOpened(trips: List<KnownTrip>) = prefs.edit {
+        if (trips.isNotEmpty()) putString(OPENED, OdysseyJson.encodeToString(TRIPS, trips)) else remove(OPENED)
+    }
 
     override fun clear() = prefs.edit {
         for (key in prefs.all.keys) if (key.startsWith(PASS_PREFIX)) remove(key)
@@ -147,5 +154,6 @@ class SharedPreferencesTrips(private val prefs: SharedPreferences) : TripPassSto
         const val PASS_PREFIX = "odyssey.trip."
         const val OPENED = "odyssey.opened-trip"
         const val LEFT = "odyssey.left-trip"
+        val TRIPS = ListSerializer(KnownTrip.serializer())
     }
 }

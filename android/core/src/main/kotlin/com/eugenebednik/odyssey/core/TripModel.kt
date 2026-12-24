@@ -112,6 +112,9 @@ class TripModel(
         /** Counts how often sharing was turned on: a position can have been sent while one was being taken off. */
         var starts = 0
 
+        /** The name of the trip, as long as they have yet to read that another one took them off its map. */
+        var leaving: String? = null
+
         /** They have read that they are off the map, and the server has not said yet whether they are. */
         var toldOff = false
     }
@@ -120,12 +123,17 @@ class TripModel(
     private class Trouble(
         val message: String,
         val about: About,
+        /** The open trip it is about. With another one open it says nothing, and there is nothing to try again. */
+        val code: String? = null,
         /** Does again what failed. Absent when the same thing would only fail the same way. */
         val again: (suspend () -> Unit)? = null,
     ) {
         /** Something the person asked for; or a position or a route, which are also sent and asked for by themselves. */
         enum class About { Action, Position, Route }
     }
+
+    /** What there is to say about something this person did, and the way to take it back. */
+    private class Said(val text: String, val undo: (() -> Unit)? = null)
 
     // region State
 
@@ -134,13 +142,16 @@ class TripModel(
     var trip: Trip? by mutableStateOf(null)
         private set
 
-    /** The trip opened last. It outlives the app, until the trip is left or deleted. */
-    var opened: KnownTrip? by mutableStateOf(null)
+    /** The trips this phone is in, the one opened last first. They outlive the app, until they are left, over or deleted. */
+    var known: List<KnownTrip> by mutableStateOf(emptyList())
         private set
 
+    /** The one to come back to: a trip that is over never takes the place of one that goes on. */
+    val opened: KnownTrip? get() = known.firstOrNull { !hasEnded(it) } ?: known.firstOrNull()
+
     /**
-     * That trip as the server told it when Odyssey was opened again. It is not open: nothing asks for
-     * it every few seconds, and nothing of it is on screen.
+     * A trip to come back to as the server told it last: when Odyssey was opened again, or before another
+     * one was opened. It is not open: nothing asks for it every few seconds, and nothing of it is on screen.
      */
     var resting: Trip? by mutableStateOf(null)
         private set
@@ -202,9 +213,17 @@ class TripModel(
     var opening: Boolean by mutableStateOf(false)
         private set
 
-    /** The trip's own screen (or its invite) is up. Leaving it leaves the trip running. */
-    var viewing: Boolean by mutableStateOf(false)
-        private set
+    /** The trip whose screen is up, or its invite, or what came of its link. Not always the open one. */
+    private var page: String? by mutableStateOf(null)
+
+    /** That page came over the screen of the open trip, so the way back leads there. */
+    private var overTrip = false
+
+    /** A trip's own screen (or its invite) is up. Leaving it leaves the trip running. */
+    val viewing: Boolean get() = page != null
+
+    /** The screen of the open trip is up, and not the invite to another one. */
+    val isOnScreen: Boolean get() = page != null && page == trip?.code
 
     /** This member's own way to the stop in the card. */
     var route: MemberRoute? by mutableStateOf(null)
@@ -259,7 +278,10 @@ class TripModel(
     /** Odyssey is not on screen: an answer that comes now starts nothing. */
     private var away = false
 
-    /** The trip has not answered since Odyssey was asleep. Until it does, nobody is told where this phone is. */
+    /**
+     * The trip has not answered since Odyssey was asleep, or since before it was to end ([waitForWord]). Until it
+     * does, nobody is told where this phone is.
+     */
     private var unheard = false
 
     /** And the first question is still under way: whether it is over is for that answer to say. */
@@ -278,24 +300,36 @@ class TripModel(
 
     /** Also while nobody could be asked yet whose sign-in it is: it can be used, and there is something to sign out of. */
     val isSignedIn: Boolean get() = account != null || api.isSignedIn
-    val members: List<TripMember> get() = trip?.members ?: emptyList()
+
+    /** The server has said nothing for so long that every place it told of is too old: an old pin sends the group to the wrong one. */
+    private val isLost: Boolean get() = clock.toEpochMilli() - heardAt.toEpochMilli() >= LOST_AFTER_MS
+
+    /** As they are shown: without a word from the server nobody stays on the map, and past the end nobody is on it. */
+    val members: List<TripMember>
+        get() {
+            val open = trip ?: return emptyList()
+            return if (isLost || hasEnded(open)) open.members.map { it.copy(position = null) } else open.members
+        }
 
     /** Everyone with something worth drawing: the map shows nothing for the rest. */
-    val pins: List<TripMember> get() = trip?.pins ?: emptyList()
+    val pins: List<TripMember> get() = members.filter { it.position != null }
     val you: TripMember? get() = trip?.you
 
     /** What the name field of an invite starts with. */
     val inviteName: String get() = account?.displayName ?: ""
 
     /**
-     * Every trip there is something to open of: the ones this account started, and the one this phone opened
-     * last. Of that one the list has an older copy.
+     * Every trip there is something to show of: the ones this account started, and the one this phone opened
+     * last. Of the open one the list has an older copy.
      */
     val trips: List<Trip>
         get() {
-            val known = trip ?: resting ?: return myTrips
-            return if (myTrips.none { it.code == known.code }) listOf(known) + myTrips else myTrips.map { if (it.code == known.code) known else it }
+            val last = trip ?: resting ?: return myTrips
+            return if (myTrips.none { it.code == last.code }) listOf(last) + myTrips else myTrips.map { if (it.code == trip?.code) last else it }
         }
+
+    /** The others this phone is in, and has only the name of. */
+    val alsoIn: List<KnownTrip> get() = known.filter { one -> trips.none { it.code == one.code } }
 
     /** What time it is for the server, and so on every phone. */
     private val serverClock: Instant get() = clock.plusMillis(ahead)
@@ -304,23 +338,31 @@ class TripModel(
     private fun endOf(of: Trip): Instant? = InstantSerializer.parseIso8601(of.endsAt ?: of.expiresAt)
 
     /** By the server's clock, so it is the same moment on every phone. */
-    fun isOver(of: Trip): Boolean = of.over || (!(waking && of.code == trip?.code) && endOf(of)?.let { serverClock >= it } == true)
+    private fun hasEnded(of: Trip): Boolean = of.over || endOf(of)?.let { serverClock >= it } == true
+    fun hasEnded(of: KnownTrip): Boolean = of.endsAt?.let(InstantSerializer::parseIso8601)?.let { serverClock >= it } == true
+
+    /** While the trip is asked how it is by now, its old end says nothing. */
+    fun isOver(of: Trip): Boolean = of.over || (!(waking && of.code == trip?.code) && hasEnded(of))
 
     /** The open trip is over: nobody is on the map, and nobody can be. */
     val over: Boolean get() = trip?.let(::isOver) == true
 
+    /** Until it is over. One without a last day goes with its day, but never while this phone is on its map. */
+    private fun goesOn(of: Trip): Boolean {
+        if (isOver(of)) return false
+        val day = of.sharedPlan?.plan
+        return of.lastDay != null || day == null || (of.code == trip?.code && (wanted || stuck)) || !DayPlanning.hasPassed(day, clockAt(day, clock, of))
+    }
+
     /**
      * The trip this phone is in, for the strip over the three steps: also after Odyssey was closed, and
-     * between two of its days, until it is over. One without a last day goes with its day, but never while
-     * this phone is on its map.
+     * between two of its days, until it is over. Then it is the one before that, if that goes on.
      */
     val running: KnownTrip?
         get() {
-            val known = trip ?: resting ?: return opened?.takeUnless { last -> last.endsAt?.let(InstantSerializer::parseIso8601)?.let { serverClock >= it } == true }
-            if (isOver(known)) return null
-            val day = known.sharedPlan?.plan
-            if (known.lastDay == null && !wanted && !stuck && day != null && DayPlanning.hasPassed(day, clockAt(day, clock, known))) return null
-            return KnownTrip(known.code, known.name)
+            val told = listOfNotNull(trip, resting)
+            val last = told.firstOrNull(::goesOn) ?: return known.firstOrNull { one -> !hasEnded(one) && told.none { it.code == one.code } }
+            return KnownTrip(last.code, last.name)
         }
 
     /** Until when that is so, as far as it is known now. */
@@ -331,7 +373,7 @@ class TripModel(
     val isOnMap: Boolean get() = stuck || (wanted && (reached || you?.position != null))
 
     /** That trip, when this person started it: the day being planned is its day. */
-    val hosted: Trip? get() = (trip ?: resting)?.takeIf { it.youAreHost && running != null }
+    val hosted: Trip? get() = listOfNotNull(trip, resting).firstOrNull(::goesOn)?.takeIf { it.youAreHost }
 
     /** This person's trip that was over at most a week ago, when a day on [date] makes it go on, with the same people. */
     fun goesOnWith(date: String): Trip? = (trip ?: resting)?.takeIf { known ->
@@ -348,7 +390,7 @@ class TripModel(
     val switchState: SwitchState
         get() = when {
             stuck -> SwitchState.Stuck
-            you?.position != null && clock.toEpochMilli() - heardAt.toEpochMilli() < LOST_AFTER_MS ->
+            you?.position != null && !isLost ->
                 if (wanted || switching) SwitchState.On else if (blocked) SwitchState.Blocked else SwitchState.Old
             wanted -> if (reached) SwitchState.Paused else SwitchState.Waiting
             blocked -> SwitchState.Blocked
@@ -373,7 +415,9 @@ class TripModel(
     /** The stop the group is at, or due at next, by the clock at its place. Null = no plan, or all of it is over. */
     val nextIndex: Int? by derivedStateOf { plan?.let { DayPlanning.nextStopIndex(it, clockAt(it, clock)) } }
     val cardIndex: Int? get() = picked?.takeIf { plan?.stops?.getOrNull(it) != null } ?: nextIndex
-    val dayDone: Boolean get() = plan != null && cardIndex == null
+
+    /** By the clock alone: looking back at one of its stops does not bring the day back. */
+    val dayDone: Boolean get() = plan != null && nextIndex == null
 
     /** The day on the trip is done, and it is not the last one. */
     val awaitsNextDay: Boolean
@@ -493,10 +537,10 @@ class TripModel(
     }
 
     /** What failed by itself, in the background, does not talk over a message about something else. */
-    private fun fail(error: Exception, about: Trouble.About, again: suspend () -> Unit) {
+    private fun fail(error: Exception, about: Trouble.About, code: String? = trip?.code, again: suspend () -> Unit) {
         val present = trouble
         if (about != Trouble.About.Action && present != null && present.about != about) return
-        trouble = Trouble(describeError(error), about, again.takeIf { canRetry(error) })
+        trouble = Trouble(describeError(error), about, code, again.takeIf { canRetry(error) })
     }
 
     /** It works again, so the message about it can go. Any other message stays. */
@@ -506,9 +550,10 @@ class TripModel(
 
     /** "Try again" on the message. */
     suspend fun retry() {
-        val again = trouble?.again
+        val last = trouble ?: return
         trouble = null
-        again?.invoke()
+        // Another trip than the one it was said of may be open by now.
+        if (last.code == null || last.code == trip?.code) last.again?.invoke()
     }
 
     fun dismissError() {
@@ -517,6 +562,21 @@ class TripModel(
 
     /** News, on the app's one message strip. */
     private fun say(text: String) = tell(Message(text, seconds = MESSAGE_SECONDS))
+
+    /** What was pressed on the strip. What went wrong with it is said there too, unless the trip's own screen says it. */
+    private fun onStrip(held: Seat, run: suspend () -> Unit) {
+        if (busy) return
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            run()
+            val wrong = trouble?.takeIf { it.about == Trouble.About.Action && !isOnScreen } ?: return@launch
+            trouble = null
+            val retry = wrong.again?.let { again -> { onStrip(held, again) } }
+            tell(Message(wrong.message, retry = retry, seconds = if (retry == null) MESSAGE_SECONDS else null, holds = { isFree(held) }))
+        }
+    }
+
+    /** That trip is still the open one, and nothing is being done to it. */
+    private fun isFree(held: Seat): Boolean = seat === held && !busy
 
     /**
      * Everything the person asks for goes through here. [again] is the whole of it, with what they
@@ -538,7 +598,9 @@ class TripModel(
             if (code != null && isNews(error, code)) return null
             // The client has let go of a sign-in the server no longer takes, so the screen does too.
             if (!api.isSignedIn) account = null
-            fail(error, Trouble.About.Action, again)
+            // About a trip they have gone on from: with another one open nobody would know what it means.
+            val aboutOpen = code.takeIf { opening == null }
+            if (aboutOpen == null || aboutOpen == trip?.code) fail(error, Trouble.About.Action, aboutOpen, again)
             return null
         } finally {
             if (isWaitedFor()) busy = false
@@ -561,7 +623,7 @@ class TripModel(
      * [changes] was when it was asked. [mine] = it is what this person just did, so it is no news:
      * [said] is what there is to say about it.
      */
-    private fun show(answer: TripAnswer, held: Seat, asOf: Int = changes, mine: Boolean = false, said: String? = null) {
+    private fun show(answer: TripAnswer, held: Seat, asOf: Int = changes, mine: Boolean = false, said: Said? = null) {
         keepPass(answer, held)
         // Closed or signed out meanwhile, or another trip is open by now.
         if (seat !== held) return
@@ -616,16 +678,19 @@ class TripModel(
         }
         if (before != null) {
             val dayNews = when {
-                mine -> said
+                mine -> said?.text
                 !changed -> null
                 day == null -> "The day was taken off the trip."
                 day.plan.date != null && day.plan.date != before.sharedPlan?.plan?.date -> "${day.setBy} added a new day."
                 else -> "${day.setBy} changed the day."
             }
             val lastDayNews = next.lastDay?.takeIf { it != before.lastDay }?.let { "The last day is now ${CalendarDay.text(it)}." }
-            listOfNotNull(offNews, dayNews, lastDayNews).takeIf { it.isNotEmpty() }?.let { say(it.joinToString(" ")) }
+            val news = listOfNotNull(offNews, dayNews, lastDayNews).joinToString(" ")
+            val undo = said?.undo
+            // Gone as soon as it is pressed.
+            if (undo != null) tell(Message(news, undo = undo, seconds = UNDO_SECONDS, holds = { isFree(held) })) else if (news.isNotEmpty()) say(news)
         }
-        if (ended && wasOnMap && !viewing) say(OFF_AT_THE_END)
+        if (ended && wasOnMap && !isOnScreen) say(OFF_AT_THE_END)
         keepRoute()
     }
 
@@ -673,7 +738,10 @@ class TripModel(
      * not asked for again. It opens no trip and shares nothing.
      */
     suspend fun restore() {
+        clock = now()
         if (left == null) left = leftTrips.left()
+        // Nobody gets back into a trip that is over.
+        if (left?.let(::hasEnded) == true) remember(null)
         val running = restoring?.takeIf { it.isActive } ?: scope.launch(start = CoroutineStart.UNDISPATCHED) {
             coroutineScope {
                 launch { loadProviders() }
@@ -695,22 +763,28 @@ class TripModel(
     fun begin() {
         clock = now()
         for ((code, pass) in passes.all()) if (TripPass.expiry(pass)?.let { it <= clock } == true) passes.setPass(null, code)
-        val last = passes.opened() ?: return
-        if (passes.pass(last.code) == null) passes.rememberOpened(null) else opened = last
+        known = passes.opened()
+        val there = known.filter { passes.pass(it.code) != null }
+        // The Menu leads to the last one until it is deleted, unless there is one that goes on.
+        keep(there.filterNot(::hasEnded).ifEmpty { there.take(1) })
     }
 
+    /** The trip to come back to, beside the open one. */
+    private val remembered: String?
+        get() = known.filter { it.code != trip?.code }.let { all -> all.firstOrNull { !hasEnded(it) } ?: all.firstOrNull().takeIf { trip == null } }?.code
+
     /**
-     * Whether the trip opened last still goes on, and which day it has: looked at once each time Odyssey
+     * Whether the trip to come back to still goes on, and which day it has: looked at once each time Odyssey
      * comes on screen, quietly, and without opening it.
      */
     private suspend fun loadResting() {
-        val code = opened?.code ?: return
+        val code = remembered ?: return
         val held = passes.pass(code) ?: return
-        if (restingAsked || trip != null) return
+        if (restingAsked) return
         restingAsked = true
         val asker = person
         val since = breaks
-        fun isWaitedFor() = asker == person && trip == null && opened?.code == code
+        fun isWaitedFor() = asker == person && remembered == code
         try {
             val found = api.trip(code, held)
             if (!isWaitedFor()) return
@@ -719,6 +793,7 @@ class TripModel(
             if (since != breaks) return
             learnTime(found.trip)
             resting = found.trip
+            myTrips = myTrips.map { if (it.code == code) found.trip else it }
             keepOpened()
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -839,7 +914,7 @@ class TripModel(
         others.clear()
         takeOffOthers()
         passes.clear()
-        opened = null
+        known = emptyList()
         resting = null
         remember(null)
         opening = false
@@ -865,8 +940,12 @@ class TripModel(
             emptyList()
         }
         if (asker != person || seq != listSeq) return
-        if (since == breaks) learnTime(mine.firstOrNull())
         myTrips = mine
+        if (since != breaks) return
+        learnTime(mine.firstOrNull())
+        // Asked for just now, so it is newer than what was found when Odyssey was opened.
+        resting = resting?.let { old -> mine.firstOrNull { it.code == old.code } ?: old }
+        keepOpened()
     }
 
     // endregion
@@ -878,12 +957,16 @@ class TripModel(
         create(name, lastDays(null).start, null, again = { create(name) })
     }
 
-    private suspend fun create(name: String, lastDay: String, timeZone: String?, again: suspend () -> Unit): Boolean {
+    /** The place in it. Null = it could not be started. */
+    private suspend fun create(name: String, lastDay: String, timeZone: String?, again: suspend () -> Unit): Seat? {
         val since = breaks
-        val created = attempt(again) { api.createTrip(name, lastDay, timeZone ?: deviceZone().id) } ?: return false
-        adopt(created.trip, created.tripToken, since)
+        val seq = openSeq
+        val created = attempt(again) { api.createTrip(name, lastDay, timeZone ?: deviceZone().id) } ?: return null
+        // Another one was opened meanwhile. That one stays, and this one is in the Menu.
+        if (seq == openSeq) adopt(created.trip, created.tripToken, since) else passes.setPass(created.tripToken, created.trip.code)
+        val held = seat?.takeIf { it.code == created.trip.code } ?: Seat(created.trip.code, created.tripToken)
         loadMyTrips()
-        return true
+        return held
     }
 
     /**
@@ -894,7 +977,9 @@ class TripModel(
      * nobody types a name for a trip that is over, and none is asked for because a request failed.
      */
     suspend fun open(code: String) {
-        viewing = true
+        // From one invite to the next the way back is still the same.
+        if (!viewing || isOnScreen) overTrip = isOnScreen
+        page = code
         openSeq += 1
         val seq = openSeq
         joining = null
@@ -968,20 +1053,31 @@ class TripModel(
         return true
     }
 
-    /** That trip is the one to come back to: by the strip while it goes on, and by the Menu until it is deleted. */
+    /**
+     * That trip is the first to come back to: by the strip while it goes on, and by the Menu until it is deleted.
+     * The ones before it stay until they are over.
+     */
     private fun keepOpened() {
-        val known = trip ?: resting ?: return
-        val next = KnownTrip(known.code, known.name, stripEnd(known))
-        if (next == opened) return
-        opened = next
+        val last = trip ?: resting ?: return
+        fun name(of: Trip) = KnownTrip(of.code, of.name, stripEnd(of))
+        val before = known.filter { it.code != last.code }.map { one -> resting?.takeIf { it.code == one.code }?.let(::name) ?: one }
+        keep(listOf(name(last)) + before.filterNot(::hasEnded))
+    }
+
+    private fun keep(next: List<KnownTrip>) {
+        if (next == known) return
+        known = next
         passes.rememberOpened(next)
     }
 
     /** [since] is what [breaks] was when it was asked for. */
     private fun adopt(next: Trip, tripToken: String, since: Int) {
+        val before = listOfNotNull(trip, resting).firstOrNull { it.code != next.code && goesOn(it) }
         // Sharing was turned on for the people in the other trip, not for these.
         if (next.code != trip?.code) {
             leaveBehind(next.code)
+            // What went wrong there is not about this one.
+            if (trouble?.code != null) trouble = null
             wanted = false
             stopWatching()
             reached = false
@@ -992,6 +1088,7 @@ class TripModel(
         // Back in one they are still being taken off: that goes on, and its switch says so.
         val held = seat?.takeIf { it.code == next.code } ?: others.firstOrNull { it.code == next.code } ?: Seat(next.code, tripToken)
         others -= held
+        held.leaving = null
         held.pass = tripToken
         if (next.you?.position == null) held.stuck = false
         // Odyssey was asleep in between: this is how it was before that.
@@ -999,9 +1096,15 @@ class TripModel(
         unheard = !isNow
         waking = !isNow
         trip = next
-        resting = null
+        resting = before?.withNobodyOnTheMap()
         seat = held
-        if (isNow) heard(next) else clock = now()
+        if (viewing) page = next.code
+        if (isNow) {
+            heard(next)
+        } else {
+            clock = now()
+            heardAt = Instant.EPOCH
+        }
         passes.setPass(tripToken, next.code)
         if (over) takeEveryoneOff()
         keepOpened()
@@ -1015,16 +1118,21 @@ class TripModel(
     }
 
     /**
-     * Whoever goes on to the trip [code] is taken off the map of the one before, also of one that was not opened
+     * Whoever goes on to the trip [code] is taken off the map of the one before, also of those that were not opened
      * again since Odyssey was closed. When nobody could be asked whether they are on it, they are taken to be.
      */
     private fun leaveBehind(code: String) {
-        val held = seat ?: opened?.let { last -> passes.pass(last.code)?.let { Seat(last.code, it) } } ?: return
-        if (held.code == code) return
-        val known = trip ?: resting
-        val me = known?.you
-        val seen = known == null || wanted || held.stuck || held.toldOff || held.switching || held.sending?.isActive == true || me?.sharing == true || me?.position != null
-        if (seen) others += held
+        val open = seat
+        val seats = if (open != null) listOf(open) else known.mapNotNull { last -> passes.pass(last.code)?.let { Seat(last.code, it) } }
+        for (held in seats) {
+            if (held.code == code || others.any { it.code == held.code }) continue
+            val from = (trip ?: resting)?.takeIf { it.code == held.code }
+            val me = from?.you
+            val seen = from == null || wanted || held.stuck || held.toldOff || held.switching || held.sending?.isActive == true || me?.sharing == true || me?.position != null
+            if (!seen) continue
+            if (isOnMap || me?.position != null) held.leaving = from?.name
+            others += held
+        }
     }
 
     suspend fun leave() {
@@ -1044,7 +1152,7 @@ class TripModel(
         if (wasOver) return say("You left the trip.")
         // Remembered so leaving is reversible from the app rather than only from whoever still has
         // the link. The row and the position are gone from the server either way.
-        remember(KnownTrip(open.code, open.name))
+        remember(KnownTrip(open.code, open.name, open.endsAt ?: open.expiresAt))
         val again = Message.Action("Join again") { scope.launch(start = CoroutineStart.UNDISPATCHED) { rejoin(me) } }
         tell(Message("You left the trip. The same link lets you back in.", action = again))
     }
@@ -1058,7 +1166,7 @@ class TripModel(
         join(code, displayName)
         if (trip?.code != code) return
         remember(null)
-        viewing = true
+        page = code
         keepRoute()
     }
 
@@ -1084,61 +1192,104 @@ class TripModel(
      * = the trip is there, and its screen is up.
      */
     suspend fun createAround(name: String, title: String, day: TripPlan, lastDay: String = lastDays(day).start): Boolean {
-        if (!create(name, lastDay, day.timeZone, again = { createAround(name, title, day, lastDay) })) return false
+        val held = create(name, lastDay, day.timeZone, again = { createAround(name, title, day, lastDay) }) ?: return false
         // Its screen shows the day, so nothing has to be said about it.
-        putDay(title, day, said = null)
-        viewing = true
+        putDay(title, day, held, said = null)
+        if (seat !== held) return true
+        page = held.code
         keepRoute()
         return true
     }
 
     /** The host moves the end of the trip, in either direction, also when it is over already. */
     suspend fun changeLastDay(lastDay: String) {
-        val open = trip ?: return
-        if (lastDay == open.lastDay) return
-        val zone = open.timeZone ?: plan?.timeZone ?: deviceZone().id
-        change(again = { changeLastDay(lastDay) }, said = null) { api.changeLastDay(it.code, it.pass, lastDay, zone) }
+        if (lastDay != trip?.lastDay) moveLastDay(lastDay, seat ?: return)
+    }
+
+    private suspend fun moveLastDay(lastDay: String, held: Seat, said: Said? = null) {
+        val zone = tripOf(held)?.let { it.timeZone ?: it.sharedPlan?.plan?.timeZone } ?: deviceZone().id
+        change(held, said, again = { moveLastDay(lastDay, held, said) }) { api.changeLastDay(it.code, it.pass, lastDay, zone) }
     }
 
     /**
-     * Puts the day on the trip. One plan per trip: adding another replaces it, which is the same
+     * Puts the day on the trip [code]. One plan per trip: adding another replaces it, which is the same
      * thing the API does, so the screen never has to reconcile two.
      */
-    suspend fun sharePlan(title: String, day: TripPlan) {
-        if (takeUp(again = { sharePlan(title, day) })) putDay(title, day, said = "The group sees this day now.")
+    suspend fun sharePlan(title: String, day: TripPlan, code: String? = trip?.code ?: opened?.code) {
+        val held = takeUp(code ?: return, again = { sharePlan(title, day, code) }) ?: return
+        putDay(title, day, held, saidOf(day, held))
     }
 
-    private suspend fun putDay(title: String, day: TripPlan, said: String?) {
+    /** To the trip it is meant for, whichever is open by now. False = it did not work. */
+    private suspend fun putDay(title: String, day: TripPlan, held: Seat, said: Said?, again: suspend () -> Unit = { putDay(title, day, held, said) }): Boolean {
         // Its clock is what "today" and the end of the trip are read by, so there is always one. One that is not
         // known never takes the place of the trip's.
-        val sent = day.copy(timeZone = day.timeZone ?: trip?.timeZone ?: deviceZone().id)
-        change(again = { putDay(title, day, said) }, said) { api.sharePlan(it.code, it.pass, title, sent) }
+        val sent = day.copy(timeZone = day.timeZone ?: tripOf(held)?.timeZone ?: deviceZone().id)
+        return change(held, said, again) { api.sharePlan(it.code, it.pass, title, sent) }
     }
 
-    /** The trip that was open before Odyssey was closed is open again; its screen stays away. */
-    private suspend fun takeUp(again: suspend () -> Unit): Boolean {
-        if (trip != null) return true
-        val code = opened?.code ?: return false
-        val held = passes.pass(code) ?: return false
-        val since = breaks
-        val answer = attempt(again, code) { listOfNotNull(unlessOut { api.trip(code, held) }) } ?: return false
-        val found = answer.firstOrNull()
-        if (found == null) noteGone(code) else adopt(found.trip, found.tripToken ?: held, since)
-        return found != null
+    private fun tripOf(held: Seat): Trip? = (listOfNotNull(trip, resting) + myTrips).firstOrNull { it.code == held.code }
+
+    /**
+     * The group sees one day at a time, and nobody else has the one that goes: so it is said which one that was, and
+     * it can be put back. One that is over is in nobody's way.
+     */
+    private fun saidOf(day: TripPlan, held: Seat): Said {
+        val before = trip.takeIf { seat === held }
+        val old = before?.sharedPlan ?: return Said(SEEN_NOW)
+        val there = clockAt(old.plan, clock)
+        val from = old.plan.date ?: there.dateKey
+        val to = day.date ?: from
+        if (to == from || DayPlanning.nextStopIndex(old.plan, there) == null) return Said(SEEN_NOW)
+        return Said("The group sees ${CalendarDay.text(to)} now, instead of ${CalendarDay.text(from)}.") {
+            // This day has moved the end of the trip, and nobody has moved it since.
+            val lastDay = before.lastDay?.takeIf { it < to && trip?.lastDay == to && before.youAreHost }
+            onStrip(held) { putBack(old, lastDay, held, Said("The group sees ${CalendarDay.text(from)} again.")) }
+        }
     }
 
-    suspend fun unsharePlan() = change(again = ::unsharePlan, said = "The day was taken off the trip.") { api.unsharePlan(it.code, it.pass) }
+    /**
+     * With its [lastDay], if there is one to put back: the trip must not go on longer because of a day that was taken
+     * back. That is one thing to the person, so it is [said] once, when all of it is done.
+     */
+    private suspend fun putBack(old: SharedPlan, lastDay: String?, held: Seat, said: Said) {
+        if (putDay(old.title, old.plan, held, said.takeIf { lastDay == null }, again = { putBack(old, lastDay, held, said) }) && lastDay != null) moveLastDay(lastDay, held, said)
+    }
 
-    /** Something the person changes in the open trip. The answer is the trip as it is now. */
-    private suspend fun change(again: suspend () -> Unit, said: String?, ask: suspend (Seat) -> TripAnswer) {
-        val held = seat ?: return
+    /**
+     * The place in that trip. The one that was open before Odyssey was closed is open again; its screen stays away.
+     * But another one that is on screen, or was opened meanwhile, stays there: then what is asked for is done without.
+     */
+    private suspend fun takeUp(code: String, again: suspend () -> Unit): Seat? {
+        seat?.takeIf { it.code == code }?.let { return it }
+        val pass = passes.pass(code) ?: return null
+        val seq = openSeq
+        if (!viewing) {
+            val since = breaks
+            val answer = attempt(again, code, seq) { listOfNotNull(unlessOut { api.trip(code, pass) }) }
+            if (seq == openSeq) {
+                val found = (answer ?: return null).firstOrNull()
+                if (found == null) noteGone(code) else adopt(found.trip, found.tripToken ?: pass, since)
+                return seat?.takeIf { it.code == code }
+            }
+        }
+        return others.firstOrNull { it.code == code } ?: Seat(code, pass)
+    }
+
+    suspend fun unsharePlan() {
+        change(seat ?: return, Said("The day was taken off the trip."), again = ::unsharePlan) { api.unsharePlan(it.code, it.pass) }
+    }
+
+    /** Something the person changes in a trip, as a rule the open one. The answer is the trip as it is now. False = it did not work. */
+    private suspend fun change(held: Seat, said: Said?, again: suspend () -> Unit, ask: suspend (Seat) -> TripAnswer): Boolean {
         val since = breaks
-        val changed = attempt(again, held.code) { ask(held) } ?: return
+        val changed = attempt(again, held.code) { ask(held) } ?: return false
         took(changed, held, since, mine = true, said = said)
+        return true
     }
 
     /** The answer to something this person did. Asked before the trip was over, or before Odyssey was asleep, it does not say how it is now. */
-    private suspend fun took(answer: TripAnswer, held: Seat, since: Int, mine: Boolean = false, said: String? = null) {
+    private suspend fun took(answer: TripAnswer, held: Seat, since: Int, mine: Boolean = false, said: Said? = null) {
         changes += 1
         if (since == breaks) return show(answer, held, mine = mine, said = said)
         keepPass(answer, held)
@@ -1171,7 +1322,7 @@ class TripModel(
      * says where this person is. So only while somebody looks at it.
      */
     fun keepRoute() {
-        if (!viewing || over || unheard) return
+        if (!isOnScreen || over || unheard) return
         val from = hereNow ?: return
         val to = cardIndex ?: return
         val before = routedFrom
@@ -1213,7 +1364,7 @@ class TripModel(
                 }
                 // A route that failed is not worth throwing someone out of a trip for; the stops are
                 // still on the map and the next attempt is a tap away.
-                else -> fail(error, Trouble.About.Route, ::askRoute)
+                else -> fail(error, Trouble.About.Route, again = ::askRoute)
             }
         } finally {
             if (seq == routeSeq) routing = false
@@ -1254,7 +1405,7 @@ class TripModel(
                 )
             }
             val people = pins.filterNot { it.isYou }.mapNotNull { member -> member.position?.let { ScenePerson(member.id, member.displayName, it.coordinate) } }
-            val marks = listOfNotNull((hereNow ?: you?.position?.coordinate)?.let { SceneMark("You", it) })
+            val marks = listOfNotNull((hereNow ?: pins.firstOrNull { it.isYou }?.position?.coordinate)?.let { SceneMark("You", it) })
             // Somebody still in another country would make a dot of the group's day. "Show everyone" shows them.
             fun isNear(at: Coordinate) = stops.isEmpty() || stops.any { Ground.meters(it.at, at) <= Reach.FAR_METERS }
             return MapScene(
@@ -1278,10 +1429,18 @@ class TripModel(
         openSeq += 1
         opening = false
         busy = false
-        viewing = false
+        page = null
         joining = null
         dead = false
         trouble = null
+    }
+
+    /** One step back: from an invite to the trip whose screen it came over, else to the three steps. */
+    fun back() {
+        val under = trip?.code?.takeIf { overTrip && !isOnScreen }
+        leaveView()
+        page = under ?: return
+        keepRoute()
     }
 
     /** There is no trip here any more: after leaving or ending it, or because it is gone. */
@@ -1290,6 +1449,7 @@ class TripModel(
         stopWatching()
         stopRefreshing()
         dropRoute()
+        if (trouble?.code != null) trouble = null
         trip = null
         seat = null
         unheard = false
@@ -1311,31 +1471,46 @@ class TripModel(
     private fun forgetPass(code: String) {
         passes.setPass(null, code)
         if (resting?.code == code) resting = null
-        if (opened?.code != code) return
-        opened = null
-        passes.rememberOpened(null)
+        keep(known.filter { it.code != code })
     }
 
     /** The trip was deleted while we were in it, or since we last looked. */
     private fun noteEnded(code: String) {
         val wasOpen = trip?.code == code
         // Of one that was over, or that nothing is known of, nobody can say that it was the host.
-        endedByHost = (listOfNotNull(trip, resting) + myTrips).firstOrNull { it.code == code }?.let { !isOver(it) } == true
-        ended = true
+        val byHost = (listOfNotNull(trip, resting) + myTrips).firstOrNull { it.code == code }?.let { !isOver(it) } == true
         forgetTrip(code)
-        trouble = null
         // Its screen has nothing else to show; anywhere else the message is enough.
-        dead = viewing
-        if (wasOpen || !viewing) tell(Message(if (endedByHost) "The host ended this trip." else "This trip has ended."))
+        if (page == code) dead = true
+        if (page == null || page == code) {
+            ended = true
+            endedByHost = byHost
+            trouble = null
+        }
+        if (wasOpen || page != code) tell(Message(if (byHost) "The host ended this trip." else "This trip has ended."))
     }
 
     /** The link leads nowhere any more, and nobody can say why. */
     private fun noteGone(code: String) {
-        ended = false
-        endedByHost = false
+        val wasOpen = trip?.code == code
         forgetTrip(code)
-        dead = viewing
-        if (!viewing) say("Your group trip is over.")
+        if (page == code) dead = true else say("Your group trip is over.")
+        if (page != null && page != code) return
+        // For whoever was in it a moment ago it is no invite that does not work.
+        ended = wasOpen
+        endedByHost = false
+    }
+
+    /**
+     * The end this phone remembers has come, but the server has said nothing since Odyssey was asleep, or for five
+     * minutes, and the host may have made the trip longer. Until it answers nothing is sent and nobody is shown, and
+     * only its answer ([show]) turns off what was turned on here, or goes on with it.
+     */
+    private fun waitForWord() {
+        unheard = true
+        stopWatching()
+        dropRoute()
+        works(Trouble.About.Position)
     }
 
     /** The moment has come: by the server's clock, or because it says so itself. Nobody has to be asked for this. */
@@ -1346,7 +1521,7 @@ class TripModel(
         trip = open.copy(over = true)
         takeEveryoneOff()
         keepOpened()
-        if (wasOnMap && !viewing) say(OFF_AT_THE_END)
+        if (wasOnMap && !isOnScreen) say(OFF_AT_THE_END)
         // The host may have made it longer a moment ago. That puts nobody back on the map, and whoever the
         // others still see there is taken off: they have just read that they are.
         if (wasOnMap) seat?.toldOff = true
@@ -1363,8 +1538,10 @@ class TripModel(
         works(Trouble.About.Position)
         endTimer?.cancel()
         endTimer = null
-        trip = trip?.let { open -> open.copy(over = true, members = open.members.map { it.copy(sharing = false, position = null) }) }
+        trip = trip?.withNobodyOnTheMap()?.copy(over = true)
     }
+
+    private fun Trip.withNobodyOnTheMap() = copy(members = members.map { it.copy(sharing = false, position = null) })
 
     /** To the moment. Should the phone sleep through it, [tick] sees it, and so does every position before it is sent. */
     private fun watchEnd() {
@@ -1374,7 +1551,7 @@ class TripModel(
         endTimer = scope.launch {
             delay(end.toEpochMilli() - now().toEpochMilli() - ahead)
             endTimer = null
-            if (!waking) atTheEnd()
+            tick()
         }
     }
 
@@ -1403,8 +1580,9 @@ class TripModel(
     private fun goOnSharing(before: Trip?): String? {
         // With a watch, they have turned it on since they are back.
         if (!wanted || watch != null) return null
-        val hadEnded = before?.let(::endOf)?.let { serverClock >= it } == true
-        if (you?.sharing != true && (reached || hadEnded)) {
+        val hadEnded = before?.let(::hasEnded) == true
+        // While this phone's own switch-off is under way, that is what the server says, and not what was pressed last.
+        if (you?.sharing != true && (hadEnded || (reached && !switching))) {
             wanted = false
             reached = false
             return OFF_MEANWHILE.takeIf { hadEnded }
@@ -1435,7 +1613,7 @@ class TripModel(
                 } else {
                     // Refused, or a phone without a location. Nothing more will come, so say which.
                     refused = true
-                    if (error is LocationError.Denied) blocked = true else trouble = Trouble(LOCATION_NOT_SUPPORTED, Trouble.About.Position)
+                    if (error is LocationError.Denied) blocked = true else trouble = Trouble(LOCATION_NOT_SUPPORTED, Trouble.About.Position, trip?.code)
                     scope.launch(start = CoroutineStart.UNDISPATCHED) { withdraw() }
                 }
             },
@@ -1465,7 +1643,7 @@ class TripModel(
             // With a position in hand it is the connection that is in the way, and [flush] says so. It
             // was on before: that is "no signal", which the switch says, and it keeps looking.
             if (!awaitingFix || latest != null || reached) return@launch
-            trouble = Trouble(NO_POSITION_IN_TIME, Trouble.About.Position) { startSharing() }
+            trouble = Trouble(NO_POSITION_IN_TIME, Trouble.About.Position, trip?.code) { startSharing() }
             // "Nobody sees you" has to be so: an older position may still be on everyone's map.
             if (you?.position != null) {
                 withdraw()
@@ -1490,7 +1668,7 @@ class TripModel(
         if (unheard && latest != null) {
             val error = look()
             if (unheard) {
-                if (error != null && sharing) fail(error, Trouble.About.Position, ::flush)
+                if (error != null && sharing) fail(error, Trouble.About.Position, again = ::flush)
                 return
             }
         }
@@ -1504,14 +1682,16 @@ class TripModel(
     private suspend fun send(held: Seat, position: Fix) {
         val asOf = changes
         val since = breaks
+        val start = held.starts
         try {
             val answer = api.putPosition(held.code, held.pass, position.at.lat, position.at.lng, position.accuracy)
             show(answer, held, asOf)
             // Another trip is open by now, this one was over in between, or Odyssey was asleep.
             if (seat !== held || since != breaks) return
             changes += 1
-            // Turned off, refused or hidden while this was on its way: what is said now is about that.
-            if (!sharing) return
+            // Turned off, refused or hidden while this was on its way: what is said now is about that. Turned on
+            // again since, it is one from before, and about to be taken off.
+            if (!sharing || start != held.starts) return
             works(Trouble.About.Position)
             reached = true
             awaitingFix = false
@@ -1520,7 +1700,7 @@ class TripModel(
             throw cancelled
         } catch (error: Exception) {
             if (seat !== held || since != breaks) return
-            if (!isNews(error, held.code) && sharing) fail(error, Trouble.About.Position, ::flush)
+            if (!isNews(error, held.code) && sharing) fail(error, Trouble.About.Position, again = ::flush)
         }
     }
 
@@ -1554,7 +1734,7 @@ class TripModel(
                 if (isOpen()) took(answer, held, since) else keepPass(answer, held)
                 // Turned on and off again meanwhile: a position may have been sent after this one was taken off.
             } while (before != held.starts && !(isOpen() && wanted))
-            others -= held
+            isOff(held)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -1565,12 +1745,24 @@ class TripModel(
                 // Signed out meanwhile.
                 held !in others -> {}
                 // Gone, and every position with it.
-                isEnded(error) || isOut(error) -> forgetTrip(held.code)
+                isEnded(error) || isOut(error) -> {
+                    isOff(held)
+                    forgetTrip(held.code)
+                }
                 else -> held.stuck = true
             }
         } finally {
             held.switching = false
+            // Turned on again meanwhile: what the others saw before that is gone, or about to go.
+            if (isOpen() && wanted) reached = false
         }
+    }
+
+    /** Off the map of a trip they went on from, and now it is true: so now it is said. */
+    private fun isOff(held: Seat) {
+        if (!others.remove(held)) return
+        held.leaving?.let { say("You're off the map of $it.") }
+        held.leaving = null
     }
 
     /** Off the maps of the trips they went on from: now, and every few seconds until it has worked. */
@@ -1632,7 +1824,7 @@ class TripModel(
      * A trip that is over is looked at until it has answered once, when Odyssey is back on screen. Every few
      * seconds only while its own screen is up, or while there is a position to take off the map.
      */
-    private val isWatched: Boolean get() = viewing || stuck || unheard || running != null
+    private val isWatched: Boolean get() = isOnScreen || stuck || unheard || trip?.let(::goesOn) == true
 
     private fun stopRefreshing() {
         refreshTimer?.cancel()
@@ -1675,7 +1867,7 @@ class TripModel(
         // Asleep again meanwhile, or it is over.
         if (since != breaks) return
         waking = false
-        // No answer: the end as it was known counts.
+        // No answer yet: it is asked for again every few seconds, on every screen.
         if (unheard) tick()
     }
 
@@ -1683,7 +1875,9 @@ class TripModel(
     fun tick() {
         clock = now()
         val open = trip
-        if (open != null && !open.over && !away && isOver(open)) scope.launch(start = CoroutineStart.UNDISPATCHED) { atTheEnd() }
+        if (open != null && !open.over && !away && isOver(open)) {
+            if (unheard || isLost) waitForWord() else scope.launch(start = CoroutineStart.UNDISPATCHED) { atTheEnd() }
+        }
         keepOpened()
     }
 
@@ -1693,7 +1887,7 @@ class TripModel(
     }
 
     /** The trip as it is now. Null = it answered; else why it did not. */
-    private suspend fun look(mine: Boolean = false, said: String? = null): Exception? {
+    private suspend fun look(mine: Boolean = false, said: Said? = null): Exception? {
         val held = seat ?: return null
         val asOf = changes
         try {
@@ -1734,12 +1928,16 @@ class TripModel(
         private const val NEW_ROUTE_METERS = 100.0
         private const val MESSAGE_SECONDS = 6
 
+        /** Long enough to read which day took the place of which, and to take it back. */
+        private const val UNDO_SECONDS = 12
+
         /** Longer than this, a time says less than how far away somebody is. */
         private const val FAR_MINUTES = 180
 
         /** So long after it was over, a trip is offered for another day. */
         private const val GOES_ON_WITHIN_MS = 7 * 86_400_000L
 
+        private const val SEEN_NOW = "The group sees this day now."
         private const val OFF_AT_THE_END = "The trip is over, so you're off the map."
 
         /** It goes on again by now. */

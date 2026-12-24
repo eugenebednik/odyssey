@@ -344,7 +344,7 @@ class AppModelTest {
         t.planner.openDay()
         t.advance(PlannerModel.ZONE_WAIT_MS)
         assertIs<MainAction.SendToGroup>(t.planner.mainAction)
-        fun send() = backgroundScope.launch { t.app.sendDay() }.also { t.settle() }
+        fun send() = backgroundScope.launch { t.app.sendDay(CODE) }.also { t.settle() }
         send()
         // Pressed twice is sent once.
         send()
@@ -353,6 +353,93 @@ class AppModelTest {
         t.settle()
         assertEquals(listOf<String?>(NEW_YORK), t.api.trips.sharePlan.asked.map { (it[3] as TripPlan).timeZone })
         assertFalse(t.app.sendingDay)
+    }
+
+    /** "Try again" is about the day and the trip it was said of, whatever is open by then. */
+    @Test
+    fun tryingAgainSendsTheSameDayToTheSameTrip() = runTest {
+        val porto = makeTrip().copy(code = "AAAA2222", name = "Porto")
+        fun planned(): Bench {
+            val passes = MemoryPasses().apply { all += mapOf(CODE to "pass-1", "AAAA2222" to "pass-porto") }
+            val t = Bench(this, api = FakeServer(trips = FakeTripApi(makeTrip()).apply { more["AAAA2222"] = porto }), passes = passes)
+            t.show()
+            t.open("https://odyssey.example/t/$CODE")
+            t.trips.leaveView()
+            t.planDay()
+            assertIs<MainAction.SendToGroup>(t.planner.mainAction)
+            return t
+        }
+        fun Bench.press() {
+            backgroundScope.launch { app.tellGroup() }
+            settle()
+        }
+        fun Bench.sent() = api.trips.sharePlan.asked.map { (it[0] to it[1]) to it[3] }
+
+        val t = planned()
+        t.api.trips.sharePlan.failsOnce(offline())
+        t.press()
+        val day = t.sent().single()
+        assertEquals((CODE to "pass-1"), day.first)
+        val failed = t.app.message!!
+        assertEquals(Triple("You seem to be offline.", null, null), Triple(failed.text, failed.seconds, t.trips.error))
+        // A day that somebody sent is on screen by now, and the message is about the own one.
+        t.api.planning.openLink.answer = { PlanLink(PLAN_ID, "Lisbon", "https://odyssey.example/p/$PLAN_ID", "2026-12-23T17:00:00Z", "2027-01-22T17:00:00Z", groupDay(DATE).plan) }
+        t.open("https://odyssey.example/p/$PLAN_ID")
+        assertNull(t.app.message)
+        failed.retry!!()
+        t.settle()
+        assertEquals(listOf(day, day), t.sent())
+        t.app.back()
+        assertEquals("The group sees this day now.", t.app.message?.text)
+
+        // Another trip is open, or that day is gone: so is the message.
+        val leaves: Map<String, Bench.() -> Unit> = mapOf(
+            "another trip" to {
+                open("https://odyssey.example/t/AAAA2222")
+                trips.leaveView()
+            },
+            "another day" to { planner.clearDay() },
+        )
+        for ((what, leave) in leaves) {
+            val left = planned()
+            left.api.trips.sharePlan.failsOnce(offline())
+            left.press()
+            val message = left.app.message!!
+            assertNotNull(message.retry, what)
+            left.leave()
+            left.settle()
+            assertFalse(left.app.message === message, what)
+        }
+
+        // The same on the trip's own screen: with another one open there is nothing to try again.
+        val own = planned()
+        own.open("https://odyssey.example/t/$CODE")
+        own.api.trips.sharePlan.failsOnce(offline())
+        backgroundScope.launch { own.trips.sharePlan("x", groupDay(DATE).plan, CODE) }
+        own.settle()
+        assertTrue(own.trips.canRetry)
+        own.open("https://odyssey.example/t/AAAA2222")
+        assertNull(own.trips.error)
+
+        // Pressed, and another trip opened while the clock at the place is still being asked for.
+        val slow = planned()
+        slow.planner.clearDay()
+        val zone = slow.api.planning.context.later()
+        slow.planner.setPlace(LISBON)
+        slow.planner.say("museums")
+        slow.advance(PlannerModel.ZONE_WAIT_MS)
+        slow.planner.togglePick(ART)
+        slow.planner.togglePick(DESIGN)
+        slow.planner.openDay()
+        slow.advance(PlannerModel.ZONE_WAIT_MS)
+        slow.press()
+        assertEquals(true to emptyList(), slow.app.sendingDay to slow.sent())
+        slow.open("https://odyssey.example/t/AAAA2222")
+        zone.complete(makeContext(LISBON_ZONE))
+        slow.settle()
+        assertEquals(listOf<Any?>(CODE to "pass-1"), slow.sent().map { it.first })
+        // And that one stays on screen.
+        assertEquals("AAAA2222" to true, slow.trips.trip?.code to slow.trips.isOnScreen)
     }
 
     // endregion
@@ -390,6 +477,16 @@ class AppModelTest {
         t.planner.openSheet(Sheet.Menu)
         t.settle()
         assertEquals(2, t.trips.trips.size)
+
+        // Opened again later, and looked at once. The host has made it longer since: the list is asked for now, so it is newer.
+        val next = Bench(this, api = FakeServer(trips = FakeTripApi(old, isSignedIn = true, mine = listOf(old))), passes = passes)
+        next.show()
+        assertEquals(DATE to CODE, next.trips.trips.single().lastDay to next.trips.running?.code)
+        next.api.trips.mine = listOf(old.endingOn("2026-12-28", NEW_YORK))
+        next.planner.openSheet(Sheet.Menu)
+        next.settle()
+        assertEquals("2026-12-28" to "2026-12-28", next.trips.trips.single().lastDay to next.trips.hosted?.lastDay)
+        assertEquals(old.endingOn("2026-12-28", NEW_YORK).endsAt, next.trips.opened?.endsAt)
     }
 
     @Test

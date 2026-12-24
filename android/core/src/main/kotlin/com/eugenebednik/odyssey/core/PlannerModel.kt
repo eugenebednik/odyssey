@@ -774,7 +774,7 @@ class PlannerModel(
     /** Beside what is being said of this day already, which keeps its button. Not beside news of the group. */
     private fun tellToo(text: String) {
         val there = message?.takeIf { it.own } ?: return tellPlain(text)
-        tell(Message("${there.text} $text", there.undo, there.retry, there.action, there.seconds, there.stopId, there.own))
+        tell(Message("${there.text} $text", there.undo, there.retry, there.action, there.seconds, there.stopId, there.own, there.holds))
     }
 
     fun dismissMessage() {

@@ -97,7 +97,7 @@ fun ShareSheet(app: AppModel<*>) {
                 val send = rememberAction {
                     wrong = null
                     val here = planner.sheet
-                    if (!app.sendDay()) return@rememberAction
+                    if (!app.sendDay(goesOn.code)) return@rememberAction
                     val error = trips.error
                     trips.dismissError()
                     when {

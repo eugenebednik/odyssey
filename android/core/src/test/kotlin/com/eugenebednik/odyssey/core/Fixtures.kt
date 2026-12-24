@@ -437,16 +437,17 @@ internal class MemoryPasses : TripPassStoring {
 
     override fun all() = all.toMap()
 
-    /** The trip opened last. */
-    var last: KnownTrip? = null
-    override fun opened() = last
-    override fun rememberOpened(trip: KnownTrip?) {
-        last = trip
+    /** The trips it is in, the one opened last first. */
+    var known: List<KnownTrip> = emptyList()
+    val last: KnownTrip? get() = known.firstOrNull()
+    override fun opened() = known
+    override fun rememberOpened(trips: List<KnownTrip>) {
+        known = trips
     }
 
     override fun clear() {
         all.clear()
-        last = null
+        known = emptyList()
     }
 }
 

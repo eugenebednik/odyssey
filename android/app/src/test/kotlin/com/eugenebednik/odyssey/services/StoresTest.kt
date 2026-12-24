@@ -120,9 +120,6 @@ class StoresTest {
         assertNull(trips.left())
         trips.remember(KnownTrip("ABC123", "Lisbon weekend"))
         assertEquals(KnownTrip("ABC123", "Lisbon weekend"), trips.left())
-        // The one opened last, with the moment it is over.
-        trips.rememberOpened(KnownTrip("ABC123", "Lisbon weekend", "2026-12-29T05:00:00Z"))
-        assertEquals("2026-12-29T05:00:00Z", trips.opened()?.endsAt)
         prefs.edit().putString("odyssey.left-trip", "{broken").apply()
         assertNull(trips.left())
         trips.remember(null)
@@ -130,11 +127,33 @@ class StoresTest {
     }
 
     @Test
+    fun theTripsThisPhoneIsIn() {
+        val prefs = MemoryPreferences()
+        val trips = SharedPreferencesTrips(prefs)
+        assertEquals(emptyList<KnownTrip>(), trips.opened())
+        // Each with the moment it is over, the one opened last first.
+        val both = listOf(KnownTrip("ABC123", "Lisbon weekend", "2026-12-29T05:00:00Z"), KnownTrip("XYZ789", "Porto"))
+        trips.rememberOpened(both)
+        assertEquals(both, trips.opened())
+        assertEquals(both, SharedPreferencesTrips(prefs).opened())
+
+        trips.rememberOpened(emptyList())
+        assertNull(prefs.getString("odyssey.opened-trip", null))
+        prefs.edit().putString("odyssey.opened-trip", "{broken").apply()
+        assertEquals(emptyList<KnownTrip>(), trips.opened())
+        // As the version before this one left it.
+        prefs.edit().putString("odyssey.opened-trip", """{"code":"ABC123","name":"Lisbon weekend","endsAt":"2026-12-29T05:00:00Z"}""").apply()
+        assertEquals(both.take(1), trips.opened())
+    }
+
+    @Test
     fun signingOutTakesEveryTripPass() {
         val trips = SharedPreferencesTrips(MemoryPreferences())
         trips.setPass("pass-1", "ABC123")
         trips.setPass("pass-2", "XYZ789")
+        trips.rememberOpened(listOf(KnownTrip("ABC123", "Lisbon weekend")))
         trips.clear()
+        assertEquals(emptyList<KnownTrip>(), trips.opened())
         assertNull(trips.pass("ABC123"))
         assertNull(trips.pass("XYZ789"))
     }
