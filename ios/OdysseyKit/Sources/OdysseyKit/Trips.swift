@@ -111,8 +111,8 @@ public struct TripPlan: Codable, Sendable, Equatable {
     }
 
     /// The same day on that clock, unless it is on one of its own.
-    func on(clockOf zone: TimeZone) -> TripPlan {
-        TripPlan(date: date, mode: mode, timeZone: timeZone ?? zone.identifier, startTime: startTime, stops: stops)
+    func on(clockOf zone: String?) -> TripPlan {
+        TripPlan(date: date, mode: mode, timeZone: timeZone ?? zone, startTime: startTime, stops: stops)
     }
 }
 

@@ -112,7 +112,8 @@ public final class PlannerModel {
     /// The day the group of a trip sees, for whoever started that trip. Told by `AppModel`.
     public enum GroupPlan: Equatable, Sendable {
         case noTrip
-        case hosting(TripPlan?)
+        /// With the last day of the trip, where it has one.
+        case hosting(TripPlan?, until: String?)
     }
     public internal(set) var groupPlan: GroupPlan = .noTrip
 
@@ -799,17 +800,22 @@ public final class PlannerModel {
             if let answer = try? await api.context(location: at, localTime: time) {
                 // Another place by now, or nobody's phone: nothing of this one is kept.
                 guard seq == contextSeq else { return }
-                contexts = contexts.suffix(4) + [(at: at, answer: answer, since: now)]
+                // One that does not know the clock there is asked for again the next time.
+                if Self.zone(in: answer) != nil { contexts = contexts.suffix(4) + [(at: at, answer: answer, since: now)] }
                 use(answer)
             }
             if seq == contextSeq { contextRequest = nil }
         }
     }
 
+    private static func zone(in answer: ContextResponse) -> String? {
+        answer.timeZone.flatMap { TimeZone(identifier: $0) == nil ? nil : $0 }
+    }
+
     private func use(_ answer: ContextResponse) {
         context = answer
-        let next = answer.timeZone.flatMap { TimeZone(identifier: $0) == nil ? nil : $0 }
-        guard next != zone else { return }
+        // What is not known replaces nothing that is.
+        guard let next = Self.zone(in: answer), next != zone else { return }
         let before = localNow
         zone = next
         // Nobody has had time to read the list by the wrong clock.
@@ -824,23 +830,19 @@ public final class PlannerModel {
     /// museum in Lisbon was "closed" at 3 in the afternoon. A time the person picked waits too: only
     /// that clock says whether it has passed.
     func zoneReady() async {
-        guard !clockKnown else { return }
+        if !clockKnown { await askZone() }
+    }
+
+    /// The same for a day that others are to see, also one that starts where the phone is: its clock
+    /// would become theirs.
+    func groupZoneReady() async {
+        if zone == nil, place != nil { await askZone() }
+    }
+
+    private func askZone() async {
         // Nothing under way: the last attempt failed, so this is also the moment to ask again.
         if contextRequest == nil { loadContext() }
-        guard let request = contextRequest else { return }
-        await withCheckedContinuation { continuation in
-            var waiting: CheckedContinuation<Void, Never>? = continuation
-            func goOn() {
-                waiting?.resume()
-                waiting = nil
-            }
-            let patience = timers.after(Self.zoneWait) { goOn() }
-            Task {
-                await request.value
-                patience.cancel()
-                goOn()
-            }
-        }
+        if let contextRequest { await timers.wait(for: contextRequest, atMost: Self.zoneWait) }
     }
 
     /// A chosen time that is over: what is asked for next is asked for now. Says so, when it was.
@@ -868,6 +870,12 @@ public final class PlannerModel {
         }
         if screen == .day, day != nil, !again || dayChanged { plan(from: .day) }
         return true
+    }
+
+    /// "Plan the next day": what is said from here on is for then. It can be changed like any other.
+    func plan(for next: When) {
+        when = next
+        orderAt = chosen
     }
 
     public func setReach(_ next: Reach) {
@@ -909,6 +917,9 @@ public final class PlannerModel {
 
     // MARK: The person's own pin
 
+    /// The place is where the phone is, so its pin moves with it.
+    var startsHere: Bool { place != nil && placeSource == .device }
+
     /// Follows the phone while Odyssey is on screen. Only the pin moves: a walk is not a new request.
     func follow() {
         guard !away, locationWatch == nil, permission != .denied else { return }
@@ -942,7 +953,7 @@ public final class PlannerModel {
         away = false
         tick()
         if let kept, !isBusy, dayWork == .none, kept.isOver(at: timers.now, device: deviceTimeZone) { dropDay() }
-        if placeSource == .device, here != nil { follow() }
+        if startsHere, here != nil { follow() }
         let waiting = waitingForScreen
         waitingForScreen = []
         for goOn in waiting { goOn.resume() }

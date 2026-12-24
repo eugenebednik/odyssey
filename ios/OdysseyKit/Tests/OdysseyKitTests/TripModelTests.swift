@@ -523,6 +523,190 @@ struct TwoTripsTests {
         #expect(model.trip?.code == porto.code)
         #expect(rig.passes.kept[code] == "pass-guest")
     }
+
+    // MARK: On the map of the first
+
+    /// A phone in both, on the screen of the first.
+    private func inBoth() async -> TripRig {
+        let rig = TripRig()
+        rig.passes.kept = [code: "pass-1", porto.code: "pass-2"]
+        rig.api.second = porto
+        await rig.model.open(code: code)
+        return rig
+    }
+
+    private func share(_ rig: TripRig) async {
+        rig.model.startSharing()
+        await rig.move()
+        #expect(rig.model.switchState == .on)
+    }
+
+    private func isOnTheMapOfPorto(_ rig: TripRig) -> Bool { rig.api.second?.you?.position != nil }
+
+    @Test(arguments: ["sharing", "a position under way", "an older position", "not known since Odyssey was closed"])
+    func anotherTripTakesMeOffTheFirstMap(_ how: String) async {
+        let rig: TripRig
+        if how == "not known since Odyssey was closed" {
+            rig = TripRig()
+            rig.passes.kept = [code: "pass-1", porto.code: "pass-2"]
+            rig.passes.last = KnownTrip(code: code, name: "SoHo, Dec 23")
+            rig.api.second = porto
+            rig.model.begin()
+        } else {
+            rig = await inBoth()
+        }
+        let model = rig.model
+        switch how {
+        case "sharing": await share(rig)
+        case "a position under way":
+            let slow = rig.api.positions.wait()
+            model.startSharing()
+            await rig.move()
+            await model.open(code: porto.code)
+            await settle()
+            // It would arrive after the erasing.
+            #expect(rig.api.stops.count == 0)
+            rig.api.put(fix)
+            slow.resolve(rig.api.trip)
+            await settle()
+        default:
+            rig.api.put(fix)
+            if model.trip != nil { await model.refresh() }
+        }
+        await model.open(code: porto.code)
+        await settle()
+        #expect(rig.api.stops.asked.map(\.code) == [code] && rig.api.stops.last?.pass == "pass-1")
+        #expect(rig.yours == nil)
+        #expect(model.trip?.code == porto.code && model.switchState == .off && !rig.location.isWatched)
+        // Once is enough.
+        await rig.timers.advance(.seconds(20))
+        #expect(rig.api.stops.count == 1)
+    }
+
+    @Test func joiningAndStartingOneDoItTooAndWhoeverWasNotSeenIsNotTakenOff() async {
+        for start in [true, false] {
+            let rig = await inBoth(), model = rig.model
+            await share(rig)
+            rig.api.created.next(TripResponse(trip: porto, tripToken: "pass-host"))
+            rig.api.joins.next(TripResponse(trip: porto, tripToken: "pass-guest"))
+            if start { await model.create(name: "Porto") } else { await model.join(code: porto.code, displayName: "Ana") }
+            await settle()
+            #expect(model.trip?.code == porto.code)
+            #expect(rig.yours == nil && rig.api.stops.last?.pass == "pass-1")
+        }
+        let quiet = await inBoth()
+        await quiet.model.open(code: porto.code)
+        await quiet.timers.advance(.seconds(20))
+        #expect(quiet.api.stops.count == 0)
+    }
+
+    @Test func aFailedSwitchOffIsTriedAgainFromAnotherTrip() async {
+        let rig = await inBoth(), model = rig.model
+        await share(rig)
+        for _ in 0..<3 { rig.api.stops.fail(APIError.offline) }
+        await model.stopSharing()
+        #expect(model.switchState == .stuck)
+        await model.open(code: porto.code)
+        await settle()
+        // This switch is about these people.
+        #expect(model.switchState == .off)
+        #expect(rig.yours != nil && rig.api.stops.count == 2)
+        // Back in it, it says so again.
+        await model.open(code: code)
+        #expect(model.switchState == .stuck)
+        await model.open(code: porto.code)
+        await settle()
+        #expect(rig.api.stops.count == 3)
+        // Not while nobody looks, and at once when they are back.
+        model.offScreen()
+        await rig.timers.advance(.seconds(20))
+        #expect(rig.api.stops.count == 3 && rig.yours != nil)
+        await model.backOnScreen()
+        await settle()
+        #expect(rig.yours == nil && rig.api.stops.count == 4)
+        #expect(rig.api.stops.asked.allSatisfy { $0.pass == "pass-1" })
+        await rig.timers.advance(.seconds(20))
+        #expect(rig.api.stops.count == 4)
+        #expect(rig.passes.kept[code] == "pass-1" && model.trip?.code == porto.code && model.error == nil)
+    }
+
+    /// The switch of the second works while the first is still being switched off.
+    @Test func switchingOffBelongsToATripNotToTheApp() async {
+        let rig = await inBoth(), model = rig.model
+        await share(rig)
+        let slow = rig.api.stops.wait()
+        let off = Task { await model.stopSharing() }
+        await settle()
+        await model.open(code: porto.code)
+        await share(rig)
+        await model.stopSharing()
+        #expect(!isOnTheMapOfPorto(rig) && model.switchState == .off)
+        #expect(rig.api.stops.last?.pass == "pass-2")
+        await share(rig)
+        rig.api.put(nil)
+        slow.resolve(rig.api.trip)
+        await off.value
+        // The answer about the first is none about this one.
+        #expect(model.trip?.code == porto.code && model.switchState == .on && isOnTheMapOfPorto(rig))
+    }
+
+    /// The first was deleted meanwhile: nothing is left to take off, and nobody has to hear of it here.
+    @Test func aFirstTripThatIsGoneIsForgottenWithoutAWord() async {
+        for answer in [ended, gone, notMember] {
+            let rig = await inBoth(), model = rig.model
+            await share(rig)
+            rig.api.stops.fail(answer)
+            await model.open(code: porto.code)
+            await rig.timers.advance(.seconds(20))
+            #expect(rig.api.stops.count == 1)
+            #expect(rig.passes.kept == [porto.code: "pass-2"])
+            #expect(model.trip?.code == porto.code && rig.around.told.isEmpty && !model.dead)
+        }
+    }
+
+    @Test func signingOutStopsEveryTrip() async {
+        let rig = await inBoth(), model = rig.model
+        await share(rig)
+        rig.api.stops.fail(APIError.offline)
+        await model.open(code: porto.code)
+        await share(rig)
+        await model.signOut()
+        #expect(rig.yours == nil && !isOnTheMapOfPorto(rig))
+        #expect(Set(rig.api.stops.asked.map(\.pass)) == ["pass-1", "pass-2"])
+        #expect(rig.passes.kept.isEmpty && rig.timers.running == 0)
+
+        // Whatever the switch says: the answer to a position was lost, and so was the switch-off. It is
+        // tried until it worked, and brings nothing of the trip back.
+        let lost = await inBoth()
+        lost.api.positions.usual = { [api = lost.api] sent in
+            api.put(sent.at)
+            throw APIError.tooSlow
+        }
+        lost.model.startSharing()
+        await lost.move()
+        lost.api.stops.fail(APIError.offline)
+        await lost.model.stopSharing()
+        lost.api.stops.fail(APIError.offline)
+        lost.api.stops.fail(APIError.offline)
+        await lost.model.signOut()
+        #expect(lost.yours != nil)
+        await lost.tick()
+        #expect(lost.yours == nil)
+        await lost.tick()
+        #expect(lost.timers.running == 0)
+        #expect(lost.model.trip == nil && lost.passes.kept.isEmpty && lost.around.told.isEmpty && lost.model.error == nil)
+
+        // This phone took them off at the end, and the host had made the trip longer.
+        let longer = await inBoth()
+        await share(longer)
+        longer.api.tripsRead.usual = { _ in throw APIError.offline }
+        longer.api.positions.usual = { _ in throw APIError.says("trip_over", 409) }
+        await longer.move()
+        await longer.tick()
+        #expect(longer.model.over && longer.yours != nil)
+        await longer.model.signOut()
+        #expect(longer.yours == nil)
+    }
 }
 
 @Suite("Trips: the switch \"Show me on the map\"")
@@ -1492,7 +1676,7 @@ struct TripAccountTests {
         #expect(rig.around.forgotten == 1)
         // Off the map while the pass is still in hand; its answer does not open the trip again.
         await settle()
-        #expect(rig.api.stops.last?.pass == "pass-host")
+        #expect(rig.api.stops.asked.map(\.pass).sorted() == ["pass-host", "pass-of-another-trip"])
         #expect(rig.yours == nil)
         #expect(model.trip == nil)
 

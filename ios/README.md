@@ -92,7 +92,7 @@ button at the bottom is the next thing to do, and the map lies behind.
 - **Time at the place** — "now", "today" and every opening status use the time zone
   `/v1/context` gives for the place, not the phone's; a time somebody chooses is the clock there
   too. Until the zone is known the phone's clock stands in, and a search or plan in a typed place
-  waits for it, at most three seconds.
+  waits for it, at most three seconds. So does a day that is sent to a group.
 - **Nothing is lost by a failure** — while something is looked for or planned, and when that fails,
   the old list or the old day stays. Taking something away can be undone. A request that was cut
   off because the app went to the background is asked again when it is back.
@@ -102,6 +102,7 @@ button at the bottom is the next thing to do, and the map lies behind.
   Associated Domains, for people without an account too. A trip that was open is found again when
   Odyssey is opened again. Showing yourself on the map never starts by itself, and ends when the
   app is closed and at the moment the trip is over, wherever the phone is and with or without a signal.
+  Opening another trip, or signing out, takes you off the map of the one before.
 - **Signing in** (Apple or Google) is needed only to start a group trip. Deleting the account:
   Menu, *Delete my account*.
 - **Texts** — about, privacy, cookies and terms come from `GET /v1/legal`, at most once per launch,

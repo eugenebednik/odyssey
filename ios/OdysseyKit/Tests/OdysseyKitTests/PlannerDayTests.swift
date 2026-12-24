@@ -588,9 +588,9 @@ struct PlannerDayTests {
 
     @Test func isSentToTheGroupWhenItIsNotWhatTheGroupSees() async throws {
         let rig = await Rig.withDay(), planner = rig.planner
-        planner.groupPlan = .hosting(nil)
+        planner.groupPlan = .hosting(nil, until: nil)
         #expect(planner.mainAction == .sendToGroup(text: "Send the new day to the group"))
-        planner.groupPlan = .hosting(TripPlan(try #require(planner.day).response, timeZone: Fixtures.newYorkZone))
+        planner.groupPlan = .hosting(TripPlan(try #require(planner.day).response, timeZone: Fixtures.newYorkZone), until: nil)
         #expect(planner.mainAction?.text == "Directions to stop 1")
         planner.changeStay(art.id, by: 15)
         await rig.timers.advance(PlannerModel.editWait)

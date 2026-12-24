@@ -405,6 +405,12 @@ extension PlannerModel {
 
     // MARK: Sharing it
 
+    /// The day as a group gets it, with the clock at the place as far as it is known.
+    var groupDay: (title: String, plan: TripPlan)? {
+        guard let day, let title = dayTexts?.title else { return nil }
+        return (title, TripPlan(day.response, timeZone: day.basis.zone ?? zone))
+    }
+
     /// A link to the stops and their times, handed over in `handOver` when it is there. The same day
     /// gets the same link.
     public func makeLink() {
@@ -413,14 +419,14 @@ extension PlannerModel {
             handOver = .link(link.link)
             return
         }
-        guard let title = dayTexts?.title else { return }
+        guard let sent = groupDay else { return }
         linking = true
         dismissMessage()
         let again: @MainActor () -> Void = { [weak self] in self?.makeLink() }
         Task {
             defer { linking = false }
             do {
-                let made = try await api.createPlanLink(title: title, plan: TripPlan(day.response, timeZone: day.basis.zone ?? zone))
+                let made = try await api.createPlanLink(title: sent.title, plan: sent.plan)
                 guard let url = URL(string: made.shareUrl) else { throw APIError(code: "decoding_failed", status: 200) }
                 // Cleared, or another day by now, while it was being made.
                 guard self.day?.response == day.response else { return }

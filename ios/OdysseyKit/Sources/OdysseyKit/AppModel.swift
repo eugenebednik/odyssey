@@ -46,11 +46,15 @@ public final class AppModel {
 
     private func tripChanged() {
         // What the group sees, for "Send the new day to the group". Only the host is asked to.
-        let group: PlannerModel.GroupPlan = trips.hosted.map { .hosting($0.sharedPlan?.plan) } ?? .noTrip
+        let group: PlannerModel.GroupPlan = trips.hosted.map { .hosting($0.sharedPlan?.plan, until: $0.lastDay) } ?? .noTrip
         if planner.groupPlan != group { planner.groupPlan = group }
         // Seeing a trip is reason enough to know the way to it, but not to ask for the location:
-        // only where that is allowed already.
-        if trips.trip != nil, !trips.over, trips.viewing, onScreen, planner.permission == .granted { planner.follow() }
+        // only where that is allowed already. Once nobody needs it, the phone is not asked any more.
+        if trips.needsLocation {
+            if onScreen, planner.permission == .granted { planner.follow() }
+        } else if !planner.startsHere {
+            planner.unfollow()
+        }
     }
 
     // MARK: On screen and off
@@ -94,24 +98,87 @@ public final class AppModel {
 
     // MARK: From a trip to the three steps
 
-    /// The trip the day being planned is for: the one this person started, unless the group's day is
-    /// more than a week later than this one.
+    /// The trip the day being planned is for: the one this person started, unless this day is more than
+    /// a week away from it.
     public var groupTrip: Trip? {
-        guard let trip = trips.hosted else { return nil }
-        let isEarlier = planner.day.map { DayPlanning.isLongBefore($0.response.date, trip.sharedPlan?.plan) } ?? false
-        return isEarlier ? nil : trip
+        trips.hosted.flatMap { isApart(from: $0) ? nil : $0 }
+    }
+
+    /// This person's trip that was over a short while ago, when the day on screen would make it go on.
+    public var tripToGoOn: Trip? {
+        guard let trip = trips.endedLately, let lastDay = trip.lastDay, let date = planner.day?.response.date, date > lastDay else { return nil }
+        return isApart(from: trip) ? nil : trip
+    }
+
+    private func isApart(from trip: Trip) -> Bool {
+        planner.day.map { DayPlanning.isApart($0.response.date, from: trip.sharedPlan?.plan, until: trip.lastDay) } ?? false
     }
 
     /// This person has a day with something left of it to do.
     public var hasOwnDay: Bool { planner.day != nil && !planner.dayOver && planner.nextStop != nil }
 
-    /// For the group's next day, or for one of this person's own. Their old one goes when there is
-    /// nothing left of it to do.
+    /// For the group's first or next day, or for one of this person's own. Their old one goes when there
+    /// is nothing left of it to do.
     public func planAnotherDay() {
+        let start = trips.nextDayStart
         trips.leaveView()
-        guard planner.day != nil else { return }
-        guard hasOwnDay else { return planner.clearDay() }
-        if planner.canOpen(.day) { planner.goTo(.day) }
+        if hasOwnDay {
+            if planner.canOpen(.day) { planner.goTo(.day) }
+            return
+        }
+        if planner.day != nil { planner.clearDay() }
+        if let start { planner.plan(for: start) }
+    }
+
+    // MARK: A day for the group
+
+    /// A trip is being started, or a day sent to it. The button says so, and hears no second press.
+    public private(set) var isSending = false
+
+    /// What a trip starts with: the day of the link that is open, or this person's own.
+    public var groupDay: (title: String, plan: TripPlan)? {
+        links.openID != nil ? links.groupDay : planner.groupDay
+    }
+
+    /// Its clock becomes that of the whole trip, so while it is still being asked for it is waited for,
+    /// but no longer than a search would. Nil = there is no such day any more.
+    private func dayWithItsClock() async -> (title: String, plan: TripPlan)? {
+        guard let asked = groupDay else { return nil }
+        guard asked.plan.timeZone == nil else { return asked }
+        if links.openID != nil { await links.zoneReady() } else { await planner.groupZoneReady() }
+        guard let day = groupDay, day.plan.date == asked.plan.date, day.plan.stops == asked.plan.stops else { return nil }
+        return day
+    }
+
+    /// "Start the trip". False = it could not be started, and `trips.error` says why.
+    public func startTrip(name: String, lastDay: String) async -> Bool {
+        guard !isSending else { return false }
+        isSending = true
+        defer { isSending = false }
+        guard let day = await dayWithItsClock() else { return false }
+        // Midnight can have passed there with the question open.
+        let lastDay = max(lastDay, trips.lastDays(for: day.plan).lowerBound)
+        guard await trips.createAround(name: name, title: day.title, plan: day.plan, lastDay: lastDay) else { return false }
+        links.close()
+        return true
+    }
+
+    /// "Send the new day to the group". The trip has a screen of its own, so when it did not work, that
+    /// has to be said here. False = it did not.
+    @discardableResult
+    public func sendDay() async -> Bool {
+        guard !isSending else { return false }
+        isSending = true
+        defer { isSending = false }
+        planner.dismissMessage()
+        let code = trips.trip?.code
+        // It is for this group, and for no other that was opened meanwhile.
+        guard let day = await dayWithItsClock(), trips.trip?.code == code else { return false }
+        await trips.sharePlan(title: day.title, plan: day.plan, said: TripModel.groupSeesIt)
+        guard let error = trips.error else { return true }
+        trips.dismissError()
+        planner.tell(Message(text: error, retry: { [weak self] in Task { await self?.sendDay() } }))
+        return false
     }
 
     // MARK: Links

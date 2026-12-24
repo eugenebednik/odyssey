@@ -173,7 +173,7 @@ struct TripOverTests {
         await rig.share()
 
         // The same while the phone was asleep, whether or not it knew of the end.
-        for lastDay in [Fixtures.date, "2026-12-28"] {
+        for (lastDay, said) in [(Fixtures.date, "The trip was over, so you're off the map. "), ("2026-12-28", "")] {
             let slept = await trip(until: lastDay)
             await slept.share()
             slept.model.leaveView()
@@ -184,26 +184,25 @@ struct TripOverTests {
             await slept.move()
             #expect(slept.model.switchState == .off && !slept.location.isWatched)
             #expect(slept.api.positions.count == 1)
-            #expect(slept.around.texts == ["The last day is now Tue, Dec 29."])
+            #expect(slept.around.texts == ["\(said)The last day is now Tue, Dec 29."])
         }
     }
 
     /// The host made it longer just before the end, and this phone had not heard of it: for the server
     /// it never ended, so it still shows where they were.
-    @Test(arguments: ["awake", "asleep", "without a signal at first"])
+    @Test(arguments: ["awake", "without a signal at first"])
     func whoeverWasTakenOffAtTheEndIsOffOnTheServerToo(_ way: String) async {
         let rig = await trip(until: Fixtures.date, now: "2026-12-24T04:59:58Z"), model = rig.model
         await rig.share()
         rig.api.end(on: "2026-12-25", Fixtures.newYorkZone)
-        if way == "asleep" {
-            rig.sleep(until: "2026-12-24T05:00:30Z")
-            await model.backOnScreen()
-        } else {
-            if way != "awake" { rig.api.tripsRead.fail(APIError.offline) }
-            await rig.timers.advance(.seconds(2.5))
-            if way != "awake" { await model.refresh() }
+        if way != "awake" { rig.api.tripsRead.fail(APIError.offline) }
+        await rig.timers.advance(.seconds(2.5))
+        // Their screen is up, or it is asked again until the server has agreed.
+        if way != "awake" {
+            model.tick()
+            model.leaveView()
+            await rig.tick()
         }
-        await settle()
         #expect(!model.over)
         #expect(rig.yours == nil)
         #expect(rig.api.stops.count == 1)
@@ -298,9 +297,385 @@ struct TripOverTests {
     }
 }
 
+@Suite("Trips: answers from before the end, or before a sleep")
+@MainActor
+struct TripLateAnswerTests {
+    private let off = "The trip is over, so you're off the map."
+
+    @Test(arguments: ["a look", "a position"])
+    func aSlowAnswerFromBeforeTheEndChangesNothing(_ what: String) async {
+        /// Asked and answered 15 seconds before the end; the answer is still on its way.
+        func asked() async -> (TripRig, Later<Trip>, Trip) {
+            let rig = await trip(until: Fixtures.date, now: "2026-12-24T04:59:40Z")
+            await rig.share()
+            rig.model.leaveView()
+            await rig.move()
+            let late = what == "a look" ? rig.api.tripsRead.wait() : rig.api.positions.wait()
+            await rig.tick()
+            // No signal from here on.
+            rig.api.tripsRead.usual = { _ in throw APIError.offline }
+            rig.api.positions.usual = { _ in throw APIError.offline }
+            return (rig, late, rig.api.answered)
+        }
+        // It arrives two seconds after the end.
+        let (rig, late, answer) = await asked()
+        await rig.timers.advance(.seconds(17))
+        let sent = rig.api.positions.count
+        rig.expectOver(sent: sent)
+        late.resolve(answer)
+        await settle()
+        rig.expectOver(sent: sent)
+        #expect(rig.around.texts == [off])
+
+        // The host makes it shorter, and that is heard first.
+        let (cut, first, earlier) = await asked()
+        cut.api.end(on: "2026-12-22", Fixtures.newYorkZone)
+        cut.api.tripsRead.usual = { [api = cut.api] _ in api.trip }
+        await cut.model.refresh()
+        let last = cut.api.positions.count
+        cut.expectOver(sent: last)
+        first.resolve(earlier)
+        await settle()
+        cut.expectOver(sent: last)
+
+        // It arrives just before: the server's clock has gone on meanwhile, and the end stays where it is.
+        let (soon, slow, before) = await asked()
+        await soon.timers.advance(.seconds(12))
+        slow.resolve(before)
+        await settle()
+        #expect(!soon.model.over && soon.model.pins.count == 2)
+        await soon.timers.advance(.seconds(3.1))
+        soon.expectOver(sent: soon.api.positions.count)
+
+        // It is delivered as the phone wakes up, hours later, and there is no other one.
+        let (slept, old, given) = await asked()
+        slept.sleep(until: "2026-12-24T12:00:00Z")
+        let count = slept.api.positions.count
+        let back = Task { await slept.model.backOnScreen() }
+        old.resolve(given)
+        await back.value
+        await slept.move()
+        await slept.timers.advance(.seconds(30))
+        slept.expectOver(sent: count)
+        #expect(slept.around.texts == [off])
+    }
+
+    /// "Change", pressed just before the end: it is done, but what the answer says of the time is old.
+    @Test func whatTheHostChangedJustBeforeTheEndIsDone() async {
+        let rig = await trip(until: Fixtures.date, host: true, now: "2026-12-24T04:59:58Z"), model = rig.model
+        await rig.share()
+        let late = rig.api.lastDays.wait()
+        let changing = Task { await model.changeLastDay(to: "2026-12-26") }
+        await settle()
+        rig.api.end(on: "2026-12-26", Fixtures.newYorkZone)
+        let answer = rig.api.answered
+        rig.api.tripsRead.usual = { _ in throw APIError.offline }
+        await rig.timers.advance(.seconds(4))
+        #expect(model.over)
+        rig.api.tripsRead.usual = { [api = rig.api] _ in api.trip }
+        late.resolve(answer)
+        await changing.value
+        #expect(!model.over && model.trip?.lastDay == "2026-12-26")
+        #expect(rig.around.texts.last == "The last day is now Sat, Dec 26.")
+        // The end has taken them off, and that is so.
+        #expect(rig.yours == nil && model.switchState == .off)
+    }
+
+    @Test(arguments: ["awake", "asleep", "asleep without an answer", "the server first"])
+    func theEndIsSaidOnce(_ way: String) async {
+        let rig = await trip(until: Fixtures.date, now: "2026-12-24T04:59:52Z"), model = rig.model
+        await rig.share()
+        model.leaveView()
+        switch way {
+        case "awake": await rig.timers.advance(.seconds(10))
+        case "the server first":
+            rig.api.end(on: "2026-12-22", Fixtures.newYorkZone)
+            rig.api.positions.usual = { _ in throw APIError.says("trip_over", 409) }
+            let late = rig.api.tripsRead.wait()
+            await rig.move()
+            await rig.tick()
+            late.reject(APIError.offline)
+        default:
+            if way != "asleep" { rig.api.tripsRead.fail(APIError.offline) }
+            rig.sleep(until: "2026-12-24T12:00:00Z")
+            await model.backOnScreen()
+        }
+        await rig.timers.advance(.seconds(60))
+        // That the host moved the last day is news of its own.
+        func said() -> [String] { rig.around.texts.filter { !$0.hasPrefix("The last day") } }
+        #expect(said() == [off])
+        rig.expectOver(sent: rig.api.positions.count)
+        // The server agrees by now: nobody asks any more, until the next return, which says nothing either.
+        #expect(rig.timers.running == 0)
+        rig.sleep(until: "2026-12-25T12:00:00Z")
+        await model.backOnScreen()
+        #expect(said() == [off])
+    }
+
+    @Test func aTripMadeLongerWhileAsleepGoesOn() async {
+        let rig = await trip(until: Fixtures.date), model = rig.model
+        await rig.share()
+        let ways = rig.api.routes.count
+        // The host added days in the evening: for nobody was it ever over. Their position is too old to
+        // be shown, but nobody has switched it off.
+        rig.sleep(until: "2026-12-24T15:00:00Z")
+        rig.api.end(on: "2026-12-28", Fixtures.newYorkZone)
+        rig.api.setPlan(plan("2026-12-24"), by: "Ben")
+        rig.goQuiet()
+        let answer = rig.api.tripsRead.wait()
+        let back = Task { await model.backOnScreen() }
+        await settle()
+        // Until the answer is there nothing is judged, sent, or asked for.
+        rig.around.here = FakeLocation.here.offset(north: 900)
+        model.keepRoute()
+        await model.showStop(0)
+        model.tick()
+        await rig.timers.advance(.seconds(10))
+        #expect(!model.over && model.strip != nil && rig.around.texts.isEmpty)
+        // By what this phone knows it is over: nobody else is shown either.
+        #expect(!model.pins.contains { !$0.isYou })
+        #expect(!rig.location.isWatched)
+        #expect(rig.api.positions.count == 1 && rig.api.routes.count == ways)
+        answer.resolve(rig.api.trip)
+        await back.value
+        #expect(rig.location.isWatched && model.wanted)
+        #expect(rig.api.routes.count == ways + 1)
+        await rig.move()
+        #expect(model.switchState == .on && rig.api.positions.count == 2)
+        #expect(rig.around.texts == ["Ben added a new day. The last day is now Mon, Dec 28."])
+        #expect(rig.api.stops.count == 0)
+        await rig.timers.advance(.seconds(30))
+        #expect(model.switchState == .on)
+    }
+
+    @Test func withoutAnAnswerTheRememberedEndCountsAndNothingIsSent() async {
+        // It has not passed: sharing goes on with the first answer, and not before.
+        let rig = await trip(), model = rig.model
+        await rig.share()
+        model.leaveView()
+        rig.sleep(until: "2026-12-24T15:00:00Z")
+        rig.api.tripsRead.fail(APIError.offline)
+        await model.backOnScreen()
+        // Not by hand either: nobody knows whether these people are still travelling.
+        model.startSharing()
+        await rig.move()
+        #expect(!model.over && !rig.location.isWatched && rig.api.positions.count == 1)
+        #expect(model.switchState == .waiting)
+        await rig.tick()
+        await rig.move()
+        #expect(model.switchState == .on && rig.api.positions.count == 2)
+        #expect(rig.around.texts.isEmpty)
+
+        // It passes before anybody answers.
+        rig.sleep(until: "2026-12-29T04:59:50Z")
+        rig.api.tripsRead.usual = { _ in throw APIError.offline }
+        await model.backOnScreen()
+        await rig.timers.advance(.seconds(20))
+        rig.expectOver(sent: 2)
+        #expect(rig.around.texts == [off])
+    }
+
+    /// It says how things were in the evening. The host may have ended the trip since.
+    @Test func anAnswerFromBeforeTheSleepStartsNothing() async {
+        let rig = await trip(), model = rig.model
+        await rig.share()
+        model.leaveView()
+        let late = rig.api.tripsRead.wait()
+        await rig.tick()
+        let answer = rig.api.answered, sent = rig.api.positions.count
+        rig.sleep(until: "2026-12-24T15:00:00Z")
+        rig.api.tripsRead.usual = { _ in throw APIError.offline }
+        let back = Task { await model.backOnScreen() }
+        late.resolve(answer)
+        await back.value
+        await rig.move()
+        #expect(!rig.location.isWatched && rig.api.positions.count == sent)
+
+        // Nor does one that was to open a trip: who was where is long past.
+        let new = await trip(day: plan("2026-12-24"))
+        await new.model.leave()
+        new.passes.kept[code] = "pass-1"
+        let slow = new.api.tripsRead.wait()
+        let opening = Task { await new.model.open(code: code) }
+        await settle()
+        let evening = new.api.answered
+        new.sleep(until: "2026-12-24T15:00:00Z")
+        await new.model.backOnScreen()
+        new.api.tripsRead.usual = { _ in throw APIError.offline }
+        new.around.here = FakeLocation.here
+        let ways = new.api.routes.count
+        slow.resolve(evening)
+        await opening.value
+        await settle()
+        #expect(new.model.trip?.code == code && new.model.viewing)
+        #expect(new.model.pins.isEmpty && new.api.routes.count == ways)
+        // The next answer says who is there now.
+        new.api.tripsRead.usual = { [api = new.api] _ in api.trip }
+        await new.tick()
+        #expect(new.model.pins.count == 1 && new.api.routes.count == ways + 1)
+    }
+
+    /// Gone again before the answer: it is of no use to anybody.
+    @Test func leavingTheScreenAgainBeforeTheAnswerStartsNothing() async {
+        let rig = await trip(), model = rig.model
+        await rig.share()
+        model.offScreen()
+        let answer = rig.api.tripsRead.wait()
+        let back = Task { await model.backOnScreen() }
+        await settle()
+        // The way that is known stays on screen meanwhile.
+        let way = model.route
+        rig.around.here = FakeLocation.here.offset(north: 900)
+        model.keepRoute()
+        #expect(way != nil && model.route == way)
+        model.offScreen()
+        answer.resolve(rig.api.trip)
+        await back.value
+        #expect(!rig.location.isWatched && rig.timers.running == 0)
+        await model.backOnScreen()
+        #expect(rig.location.isWatched)
+    }
+}
+
 @Suite("Trips: until it is over")
 @MainActor
 struct TripOfSeveralDaysTests {
+    @Test func aTripWithoutADayAsksTheHostForOne() async {
+        let host = await trip(host: true, day: nil)
+        #expect(host.model.next == .firstDay)
+        host.api.setPlan(plan(Fixtures.date))
+        await host.model.refresh()
+        #expect(host.model.next == host.model.card.map(TripNext.directions))
+        host.timers.now = Fixtures.moment("2026-12-24T03:00:00Z")
+        await host.model.refresh()
+        #expect(host.model.next == .nextDay)
+        // Guests wait for it, and one that is over asks nobody.
+        #expect(await trip(day: nil).model.next == nil)
+        #expect(await trip(host: true, day: nil, now: "2026-12-29T18:30:00Z").model.next == .ownDay)
+
+        // Started around a day, it does not ask for one while that is on its way.
+        let new = TripRig(signedIn: true), late = new.api.shared.wait()
+        let starting = Task { await new.model.createAround(name: "SoHo", title: "SoHo", plan: plan(Fixtures.date)) }
+        await settle()
+        #expect(new.model.trip != nil && new.model.plan == nil)
+        #expect(new.model.next == .invite)
+        late.reject(APIError.offline)
+        _ = await starting.value
+        #expect(new.model.next == .firstDay)
+    }
+
+    @Test func theTimesThereAreExplained() async throws {
+        let tokyo = try #require(TimeZone(identifier: "Asia/Tokyo")), lisbon = try #require(TimeZone(identifier: Fixtures.lisbonZone))
+        let london = try #require(TimeZone(identifier: "Europe/London"))
+        let evening = plan(Fixtures.date, Fixtures.lisbonZone, at: [("22:00", "23:30")])
+        func line(_ device: TimeZone, day: TripPlan? = evening, until: String = "2026-12-28") async -> String? {
+            await trip(until: until, Fixtures.lisbonZone, day: day, now: "2026-12-23T23:00:00Z", device: device).model.clockThere
+        }
+        // 8 AM in Tokyo.
+        #expect(await line(tokyo) == "These are the times there. It's 11\(nb)PM there now.")
+        // London is another zone with the same clock.
+        #expect(await line(lisbon) == nil)
+        #expect(await line(london) == nil)
+        // A day that does not say is on the clock of the trip; without a day there is nothing to explain.
+        #expect(await line(tokyo, day: plan(Fixtures.date, nil)) != nil)
+        #expect(await line(tokyo, day: nil) == nil)
+        #expect(await line(tokyo, until: "2026-12-22") == nil)
+    }
+
+    @Test func aDayWithoutAClockKeepsTheTripsClock() async throws {
+        let tokyo = try #require(TimeZone(identifier: "Asia/Tokyo"))
+        let rig = await trip(until: Fixtures.date, Fixtures.lisbonZone, host: true, day: nil, device: tokyo)
+        // One day longer: the end is midnight in Lisbon, not in Tokyo.
+        await rig.model.sharePlan(title: "Alfama", plan: plan("2026-12-24", nil))
+        #expect(rig.api.shared.last?.plan.timeZone == Fixtures.lisbonZone)
+        #expect(rig.api.shared.last?.plan.date == "2026-12-24")
+        #expect(rig.model.trip?.endsAt == Fixtures.moment("2026-12-25T00:00:00Z"))
+        // Its own comes first.
+        await rig.model.sharePlan(title: "SoHo", plan: plan("2026-12-24"))
+        #expect(rig.api.shared.last?.plan.timeZone == Fixtures.newYorkZone)
+        // With neither, that of the phone is the best there is.
+        let open = TripRig(device: tokyo)
+        open.passes.kept[code] = "pass-1"
+        await open.model.open(code: code)
+        await open.model.sharePlan(title: "SoHo", plan: plan("2026-12-24", nil))
+        #expect(open.api.shared.last?.plan.timeZone == "Asia/Tokyo")
+    }
+
+    @Test func leavingATripThatIsOverPromisesNothing() async {
+        let rig = await trip(now: "2026-12-29T18:30:00Z"), model = rig.model
+        #expect(model.leaveQuestion == "Your name is deleted from the trip.")
+        await model.leave()
+        #expect(rig.around.told.map(\.text) == ["You left the trip."])
+        #expect(rig.around.told.last?.action == nil)
+        #expect(model.left == nil && rig.leftTrips.kept == nil)
+        #expect(model.trip == nil && model.opened == nil && rig.passes.kept.isEmpty && !model.viewing)
+        // While it goes on there is a way back.
+        #expect(await trip().model.leaveQuestion == "Your name and place on the map are deleted. You can join again with the same link.")
+    }
+
+    @Test func theMenuShowsTheTripAsItIs() async {
+        let rig = await trip(until: Fixtures.date, host: true, listed: true), model = rig.model
+        await model.changeLastDay(to: "2026-12-28")
+        rig.api.trip.members.append(Fixtures.member("member-cleo", "Cleo", host: false, you: false))
+        await model.refresh()
+        model.leaveView()
+        // Also once another one is open, and what the list knew is older.
+        rig.api.second = Fixtures.trip("AAAA2222", name: "Porto", host: false)
+        rig.passes.kept["AAAA2222"] = "pass-2"
+        await model.open(code: "AAAA2222")
+        rig.timers.now = Fixtures.moment("2026-12-24T15:00:00Z")
+        model.tick()
+        #expect(model.trips.first { $0.code == code }.map(model.line(of:)) == "3 people, until Dec 28")
+
+        // Opened, it is asked for again; without a signal it stays as it was.
+        let asked = rig.api.mine.count
+        rig.api.end(on: "2026-12-30", Fixtures.newYorkZone)
+        rig.api.mine.usual = { [api = rig.api] _ in [api.trip] }
+        await model.menuOpened()
+        #expect(rig.api.mine.count == asked + 1)
+        #expect(model.trips.first { $0.code == code }.map(model.line(of:)) == "3 people, until Dec 30")
+        rig.api.mine.usual = { _ in throw APIError.offline }
+        await model.menuOpened()
+        #expect(model.trips.count == 2)
+
+        // Nobody asks for a trip that is over any more, but the Menu does as it opens.
+        let guest = await trip(until: Fixtures.date, now: "2026-12-24T15:00:00Z")
+        guest.model.leaveView()
+        await guest.timers.advance(.seconds(10))
+        guest.api.end(on: "2026-12-28", Fixtures.newYorkZone)
+        #expect(guest.model.trips.map(guest.model.line(of:)) == ["Over"])
+        await guest.model.menuOpened()
+        #expect(guest.model.trips.map(guest.model.line(of:)) == ["2 people, until Dec 28"])
+        #expect(guest.model.strip != nil)
+    }
+
+    @Test func aRememberedTripIsAskedForAtEveryReturn() async {
+        let before = await trip(until: Fixtures.date)
+        let rig = TripRig(trip: before.api.trip), model = rig.model
+        rig.passes.kept = before.passes.kept
+        rig.passes.last = before.passes.last
+        // When it is over, not whether.
+        #expect(rig.passes.last?.until == Fixtures.moment("2026-12-24T05:00:00Z"))
+        rig.api.tripsRead.usual = { _ in throw APIError.offline }
+        model.begin()
+        await model.restore()
+        #expect(model.trip == nil && model.strip != nil)
+        rig.sleep(until: "2026-12-24T15:00:00Z")
+        await model.backOnScreen()
+        #expect(rig.api.tripsRead.count == 2 && model.strip == nil)
+        // The host has added days: the next return knows.
+        rig.api.end(on: "2026-12-28", Fixtures.newYorkZone)
+        rig.api.tripsRead.usual = { [api = rig.api] _ in api.trip }
+        rig.sleep(until: "2026-12-24T16:00:00Z")
+        await model.backOnScreen()
+        #expect(model.strip == "You're in a group trip: SoHo, Dec 23")
+        #expect(rig.passes.last?.until == Fixtures.moment("2026-12-29T05:00:00Z"))
+        let asked = rig.api.tripsRead.count
+        rig.sleep(until: "2026-12-24T17:00:00Z")
+        await model.backOnScreen()
+        #expect(rig.api.tripsRead.count == asked + 1)
+    }
+
     @Test func aTripGoesOnBetweenTwoDays() async {
         let rig = await trip(host: true, now: "2026-12-24T15:00:00Z"), model = rig.model
         #expect(model.running == KnownTrip(code: code, name: "SoHo, Dec 23"))
@@ -415,9 +790,9 @@ struct TripOfSeveralDaysTests {
         // The evening of yesterday that is still going on.
         let night = plan("2026-12-22", from: "21:00", at: [("23:50", "01:30")])
         #expect(DayPlanning.lastDays(night, at: WallClock(string: "2026-12-23T00:30")!).lowerBound == "2026-12-22")
-        #expect(DayPlanning.isLongBefore("2026-12-23", plan("2026-12-31")))
-        #expect(!DayPlanning.isLongBefore("2026-12-23", plan("2026-12-30")))
-        #expect(!DayPlanning.isLongBefore("2026-12-23", plan(nil)) && !DayPlanning.isLongBefore("2026-12-23", nil))
+        #expect(DayPlanning.isApart("2026-12-23", from: plan("2026-12-31"), until: nil))
+        #expect(!DayPlanning.isApart("2026-12-23", from: plan("2026-12-30"), until: "2027-01-05"))
+        #expect(!DayPlanning.isApart("2026-12-23", from: plan(nil), until: nil) && !DayPlanning.isApart("2026-12-23", from: nil, until: nil))
     }
 
     /// Started before there was a last day, or by an older app: over when it is deleted.

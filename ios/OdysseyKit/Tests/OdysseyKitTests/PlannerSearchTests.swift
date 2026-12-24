@@ -418,6 +418,30 @@ struct PlannerTimeTests {
         #expect(rig.api.searches.last?.localTime == "\(Fixtures.date)T17:40")
     }
 
+    /// The weather came, the clock did not: that is no answer about the clock.
+    @Test func anEmptyAnswerAboutTheClockIsAskedAgain() async {
+        let rig = Rig(), planner = rig.planner
+        rig.api.contexts.next(Fixtures.context(zone: nil))
+        planner.setPlace(Fixtures.lisbon)
+        await settle()
+        #expect(planner.context != nil && planner.zone == nil)
+        rig.api.contexts.usual = { _ in Fixtures.context(zone: Fixtures.lisbonZone) }
+        planner.say("museums")
+        await settle()
+        #expect(rig.api.contexts.count == 2 && planner.zone == Fixtures.lisbonZone)
+        #expect(rig.api.searches.last?.localTime == "\(Fixtures.date)T17:40")
+        // Nor does a later one take away what is known by then.
+        rig.api.contexts.usual = { _ in Fixtures.context(zone: nil) }
+        rig.pass(minutes: 24 * 60)
+        planner.loadContext()
+        await settle()
+        #expect(rig.api.contexts.count == 3 && planner.zone == Fixtures.lisbonZone)
+        // Another place does.
+        planner.setPlace(Fixtures.soho)
+        await settle()
+        #expect(planner.zone == nil)
+    }
+
     @Test(arguments: [nil, "Mars/Olympus_Mons"] as [String?])
     func withoutAZoneThisPhoneKnowsItsOwnClockStandsIn(zone: String?) async {
         let rig = Rig()

@@ -341,10 +341,12 @@ final class FakeAPI: OdysseyAPI, TripAPI {
     func legal(ifNoneMatch etag: String?) async throws -> LegalFetch { try await legalTexts.answer(etag) }
 
     // Accounts and trips. `trip` is the one trip there is, as the server has it; answers carry it.
+    // `second` is there for whoever is in two.
 
     var isSignedIn = false
     var signInProviders: [String] = []
     var trip = Fixtures.trip()
+    var second: Trip?
     let providersAsked = Endpoint<Void, [String]> { ["apple", "google"] }
     let signIns = Endpoint<(provider: String, idToken: String, name: String?), Account> { _ in Fixtures.ana }
     let accounts = Endpoint<Void, Account> { Fixtures.ana }
@@ -357,15 +359,16 @@ final class FakeAPI: OdysseyAPI, TripAPI {
     let mine = Endpoint<Void, [Trip]> { [] }
     lazy var joins = Endpoint<(code: String, name: String), TripResponse> { [unowned self] _ in TripResponse(trip: trip, tripToken: "pass-joined") }
     let openness = Endpoint<String, Bool> { _ in true }
-    lazy var tripsRead = Endpoint<(code: String, pass: String), Trip> { [unowned self] _ in trip }
+    lazy var tripsRead = Endpoint<(code: String, pass: String), Trip> { [unowned self] asked in held(asked.code) }
     lazy var positions = Endpoint<PositionSent, Trip> { [unowned self] sent in
-        put(sent.at)
-        return trip
+        put(sent.at, in: sent.code)
+        return held(sent.code)
     }
-    lazy var stops = Endpoint<(code: String, pass: String), Trip> { [unowned self] _ in
-        put(nil)
-        return trip
+    lazy var stops = Endpoint<(code: String, pass: String), Trip> { [unowned self] asked in
+        put(nil, in: asked.code)
+        return held(asked.code)
     }
+    private func held(_ code: String) -> Trip { second.flatMap { $0.code == code ? $0 : nil } ?? trip }
     let leaves = Endpoint<(code: String, pass: String), Bool> { _ in true }
     let ends = Endpoint<(code: String, pass: String), Bool> { _ in true }
     lazy var lastDays = Endpoint<(lastDay: String, timeZone: String), Trip> { [unowned self] sent in
@@ -405,9 +408,13 @@ final class FakeAPI: OdysseyAPI, TripAPI {
         return TripAnswer(trip: timed(trip), tripToken: newPass)
     }
 
-    /// As the server sends it at that moment: over or not, and then with nobody on the map.
+    /// The trip as the server sends it at this moment, for an answer that arrives later.
+    var answered: Trip { timed(trip) }
+
+    /// As the server sends it at that moment: over or not, and then with nobody on the map. An answer
+    /// that was given before keeps the time it was given at.
     private func timed(_ trip: Trip) -> Trip {
-        guard let clock else { return trip }
+        guard let clock, trip.now == nil else { return trip }
         var trip = trip
         trip.now = clock()
         trip.over = trip.endsAt.map { clock() >= $0 } ?? false
@@ -423,8 +430,16 @@ final class FakeAPI: OdysseyAPI, TripAPI {
     }
 
     /// Puts this phone's person somewhere on the server's map, or takes them off it.
-    func put(_ at: Coordinate?) {
-        trip.members = trip.members.map { $0.isYou ? Fixtures.member($0.id, $0.displayName, host: $0.isHost, at: at) : $0 }
+    func put(_ at: Coordinate?, in code: String? = nil) {
+        func put(_ members: [TripMember]) -> [TripMember] {
+            members.map { $0.isYou ? Fixtures.member($0.id, $0.displayName, host: $0.isHost, at: at) : $0 }
+        }
+        if var other = second, other.code == code {
+            other.members = put(other.members)
+            second = other
+        } else {
+            trip.members = put(trip.members)
+        }
     }
 
     /// The same, sent at another moment than the usual one.

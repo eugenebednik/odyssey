@@ -15,6 +15,8 @@ struct ShareSheet: View {
     private var waits: Bool { planner.dayWork != .none }
     /// Whoever has started a trip goes together already.
     private var hosted: Trip? { app.groupTrip }
+    /// The one that was over a few days ago can go on with this day.
+    private var before: Trip? { app.tripToGoOn }
 
     var body: some View {
         SheetFrame(planner: planner, title: "Share this day") {
@@ -33,10 +35,19 @@ struct ShareSheet: View {
                         Task { await app.trips.open(code: hosted.code) }
                     }
                 } else {
+                    if let before {
+                        ListRow(
+                            symbol: "person.2", title: "Send it to \(before.name)", detail: app.isSending ? "Sending the new day." : "The trip goes on with the same people."
+                        ) { Task { if await app.sendDay(), planner.sheet == .share { planner.closeSheet() } } }
+                        .disabled(app.isSending)
+                        Divider1()
+                    }
                     ListRow(
                         symbol: "person.2", title: "Go together as a group",
-                        detail: "Everyone sees this day and, if they want, each other on the map.\(app.trips.isSignedIn ? "" : " You sign in, they don't.")"
+                        detail: before != nil ? "Starts a new trip with a new link."
+                            : "Everyone sees this day and, if they want, each other on the map.\(app.trips.isSignedIn ? "" : " You sign in, they don't.")"
                     ) { planner.openSheet(app.trips.isSignedIn ? .tripName : .signIn) }
+                    .disabled(app.isSending)
                 }
                 Divider1()
                 ListRow(
@@ -181,16 +192,7 @@ struct TripNameSheet: View {
 
     private static let longest = 60
 
-    /// The day of a link that is open, or this person's own.
-    private var start: (title: String, plan: TripPlan)? {
-        if app.links.openID != nil {
-            guard let link = app.links.link else { return nil }
-            let plan = link.plan
-            return (link.title, TripPlan(date: plan.date, mode: plan.mode, timeZone: plan.timeZone ?? app.links.zone, startTime: plan.startTime, stops: plan.stops))
-        }
-        guard let day = app.planner.day, let title = app.planner.dayTexts?.title else { return nil }
-        return (title, TripPlan(day.response, timeZone: day.basis.zone ?? app.planner.zone))
-    }
+    private var start: (title: String, plan: TripPlan)? { app.groupDay }
 
     var body: some View {
         SheetFrame(planner: app.planner, title: "What should we call the trip?") {
@@ -204,7 +206,7 @@ struct TripNameSheet: View {
             }
             if let error = app.trips.error { WrongText("I couldn't start the trip. \(error)").padding(.top, 10) }
         } foot: {
-            Button(app.trips.busy ? "Starting the trip" : "Start the trip", action: begin).buttonStyle(OdyButtonStyle(.glow)).disabled(app.trips.busy)
+            Button(app.isSending ? "Starting the trip" : "Start the trip", action: begin).buttonStyle(OdyButtonStyle(.glow)).disabled(app.isSending)
         }
         .onAppear {
             app.trips.dismissError()
@@ -215,16 +217,10 @@ struct TripNameSheet: View {
     }
 
     private func begin() {
-        guard let start, !app.trips.busy else { return }
+        guard let start else { return }
         let typed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Midnight can have passed with the sheet open.
-        let lastDay = max(lastDay, app.trips.lastDays(for: start.plan).lowerBound)
         Task {
-            guard await app.trips.createAround(
-                name: typed.isEmpty ? String(start.title.prefix(Self.longest)) : typed, title: start.title, plan: start.plan, lastDay: lastDay
-            ) else { return }
-            app.links.close()
-            app.planner.closeSheet()
+            if await app.startTrip(name: typed.isEmpty ? String(start.title.prefix(Self.longest)) : typed, lastDay: lastDay) { app.planner.closeSheet() }
         }
     }
 }

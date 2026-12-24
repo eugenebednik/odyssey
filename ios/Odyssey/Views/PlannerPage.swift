@@ -35,7 +35,7 @@ struct PlannerPage: View {
                 }
             }
         } bar: {
-            if planner.screen == .day { DayBar(planner: planner, trips: app.trips) } else { PickBar(planner: planner) }
+            if planner.screen == .day { DayBar(app: app) } else { PickBar(planner: planner) }
         }
     }
 

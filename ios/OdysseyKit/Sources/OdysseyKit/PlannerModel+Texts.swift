@@ -318,7 +318,8 @@ extension PlannerModel {
         if dayChanged { return .update(text: "Update my day · \(Format.plural(picks.count, "place"))") }
         if dayOver { return .newDay(text: "Plan a new day") }
         let plan = day.response
-        if case .hosting(let theirs) = groupPlan, dayWork == .none, !DayPlanning.isLongBefore(plan.date, theirs), !DayPlanning.isSame(plan, as: theirs) {
+        if case .hosting(let theirs, let lastDay) = groupPlan, dayWork == .none,
+           !DayPlanning.isApart(plan.date, from: theirs, until: lastDay), !DayPlanning.isSame(plan, as: theirs) {
             return .sendToGroup(text: "Send the new day to the group")
         }
         let now = DayPlanning.minutes(into: plan.date, at: localNow)

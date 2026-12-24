@@ -11,6 +11,25 @@ public protocol Timers: AnyObject {
     @discardableResult func every(_ interval: Duration, _ run: @escaping @MainActor () -> Void) -> Waiting
 }
 
+extension Timers {
+    /// Until it is done, but no longer than this. What was waited for goes on.
+    func wait(for task: Task<Void, Never>, atMost patience: Duration) async {
+        await withCheckedContinuation { continuation in
+            var waiting: CheckedContinuation<Void, Never>? = continuation
+            func goOn() {
+                waiting?.resume()
+                waiting = nil
+            }
+            let end = after(patience) { goOn() }
+            Task {
+                await task.value
+                end.cancel()
+                goOn()
+            }
+        }
+    }
+}
+
 /// Something that is going to happen, unless it is cancelled. Cancelling twice is fine.
 @MainActor
 public final class Waiting {

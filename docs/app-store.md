@@ -122,8 +122,9 @@ The honest shape of it:
 
 - **On our servers**: planning stores nothing. Signing in stores an account (the provider's id, a name,
   an email address if there is one). A group trip stores the names of its members, the *current*
-  position of those who share it — overwritten, never a history, and erased when the trip is over — and one
-  day plan, until 30 days after the trip's last day. A day sent as a link is kept for 30 days without where it starts.
+  position of those who share it — overwritten, never a history, and erased at once when sharing is switched
+  off, or a few hours at most after Odyssey was closed or the trip was over — and one day plan, until 30
+  days after the trip's last day. A day sent as a link is kept for 30 days without where it starts.
 - **On the phone only**: the places picked and the finished day, with where it starts, until the day
   after it. Apple's form asks about data that leaves the phone, so this is not "collected"; the
   privacy policy describes it all the same.

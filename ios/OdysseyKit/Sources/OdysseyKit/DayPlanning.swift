@@ -79,9 +79,11 @@ public enum DayPlanning {
         return first...max(first, CalendarDay.adding(365, to: now.dateKey))
     }
 
-    /// More than a week before the day the group sees: planned as if there were no trip yet.
-    public static func isLongBefore(_ mine: String, _ theirs: TripPlan?) -> Bool {
-        theirs?.date.map { CalendarDay.adding(7, to: mine) < $0 } ?? false
+    /// More than a week before the day the group sees, or after the last day of the trip: planned as if
+    /// there were no trip.
+    public static func isApart(_ mine: String, from theirs: TripPlan?, until lastDay: String?) -> Bool {
+        if let date = theirs?.date, CalendarDay.adding(7, to: mine) < date { return true }
+        return lastDay.map { CalendarDay.adding(7, to: $0) < mine } ?? false
     }
 
     /// Whether the group sees this day already.

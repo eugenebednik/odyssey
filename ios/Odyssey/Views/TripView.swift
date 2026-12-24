@@ -55,29 +55,18 @@ struct TripPage: View {
 
     // MARK: In it
 
-    private var alone: Bool { trips.members.count == 1 && trips.trip?.youAreHost == true }
-
-    /// The one next thing, for the bar.
-    private enum Next { case ownDay, nextDay, invite, directions(TripCard) }
-
-    private var next: Next? {
-        if trips.over { return .ownDay }
-        if trips.awaitsNextDay, trips.trip?.youAreHost == true { return .nextDay }
-        if alone { return .invite }
-        return trips.card.map(Next.directions)
-    }
-
     private func inside(_ trip: Trip) -> some View {
         PanelFrame(
             message: app.message, shape: .sheet, scene: scene, camera: camera, step: "trip \(trip.code)", share: (0.62, 0.66), size: $size, open: open,
-            hasBar: next != nil, onPress: press
+            hasBar: trips.next != nil, onPress: press
         ) {
             StepBar(planner: planner, title: trip.name, ownDay: planner.day != nil || !planner.picks.isEmpty ? { myDay() } : nil)
         } content: {
-            TripView(app: app, trip: trip, alone: alone, showPerson: show, showEveryone: showEveryone, showStop: showStop)
+            TripView(app: app, trip: trip, showPerson: show, showEveryone: showEveryone, showStop: showStop)
         } bar: {
-            switch next {
+            switch trips.next {
             case .ownDay: BottomBar(text: app.hasOwnDay ? "Back to my day" : "Plan a day of my own") { app.planAnotherDay() }
+            case .firstDay: BottomBar(text: "Plan a day") { app.planAnotherDay() }
             case .nextDay: BottomBar(text: "Plan the next day") { app.planAnotherDay() }
             case .invite:
                 InviteLink(trip: trip) { BarLabel(text: "Send the invite", symbol: Symbols.share) }
@@ -235,8 +224,6 @@ struct InviteLink<Label: View>: View {
 struct TripView: View {
     let app: AppModel
     let trip: Trip
-    /// Only the host is in it.
-    let alone: Bool
     let showPerson: (String) -> Void
     let showEveryone: () -> Void
     let showStop: (Int) -> Void
@@ -255,9 +242,13 @@ struct TripView: View {
                 card {
                     name("The trip is over")
                     Text("Nobody is on the map any more.").odyLine()
+                    if trip.youAreHost {
+                        SentenceWithLink(text: "Going on?", link: "Change the last day.", color: Theme.textTertiary, size: 14) { planner.openSheet(.lastDay) }.padding(.top, 4)
+                    }
                 }
             } else {
                 nextStop
+                if let clock = trips.clockThere { Text(clock).odyQuiet().padding(.top, 8).padding(.horizontal, 14) }
                 SharingSwitch(trips: trips).padding(.top, 10)
             }
             lastDay.padding(.top, 10)
@@ -281,7 +272,10 @@ struct TripView: View {
             if trips.awaitsNextDay {
                 name("This day is over")
                 Text("The next one shows here once it is added.").odyLine()
-            } else if alone, trips.card?.isNext != false {
+            } else if trips.next == .firstDay {
+                name("No plan yet")
+                Text("Plan a day and send it to the group.").odyLine()
+            } else if trips.alone, trips.card?.isNext != false {
                 name("Your trip is ready")
                 Text("Send the link to the people coming with you. They only type a name.").odyLine()
             } else if let card = trips.card {
@@ -359,7 +353,7 @@ struct TripView: View {
                 row(member).scrollRow(member.id)
             }
             // Alone, it is what the bar is for.
-            if !trips.over, !alone || trips.awaitsNextDay {
+            if !trips.over, trips.next != .invite {
                 InviteLink(trip: trip) { Label("Invite more people", systemImage: "plus").labelStyle(TightLabelStyle()) }.buttonStyle(LinkButtonStyle())
             }
         }
@@ -538,7 +532,7 @@ struct TripQuestionSheet: View {
         case .endTrip:
             ("End the trip for everyone?", "The link stops working, and everyone's place on the map is deleted. This can't be undone.", "Keep the trip", "End it for everyone")
         case .removePlan: ("Take the day off for everyone?", nil, "Keep it", "Take it off")
-        default: ("Leave this trip?", "Your name and place on the map are deleted. You can join again with the same link.", "Stay", "Leave the trip")
+        default: ("Leave this trip?", trips.leaveQuestion, "Stay", "Leave the trip")
         }
     }
 

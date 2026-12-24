@@ -49,7 +49,7 @@ struct MenuView: View {
             }
             .padding(.top, 8)
         }
-        .task { await trips.restore() }
+        .task { await trips.menuOpened() }
     }
 
     private func section(_ title: String, @ViewBuilder _ content: () -> some View) -> some View {

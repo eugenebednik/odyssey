@@ -120,6 +120,7 @@ public final class PlanLinkModel {
     @ObservationIgnored private let timers: any Timers
     @ObservationIgnored private let deviceTimeZone: TimeZone
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var zoneRequest: Task<Void, Never>?
 
     public init(api: any OdysseyAPI, timers: any Timers = SystemTimers(), deviceTimeZone: TimeZone = .autoupdatingCurrent) {
         self.api = api
@@ -190,6 +191,7 @@ public final class PlanLinkModel {
         generation += 1
         openID = nil
         zone = nil
+        zoneRequest = nil
         state = .loading
     }
 
@@ -203,6 +205,7 @@ public final class PlanLinkModel {
         let mine = generation
         state = .loading
         zone = nil
+        zoneRequest = nil
         tick()
         let next: State
         do {
@@ -215,9 +218,34 @@ public final class PlanLinkModel {
         // A link opened after this one, or a closed page, wins over a late answer.
         guard mine == generation else { return }
         state = next
+        askZone()
+        await zoneRequest?.value
+    }
+
+    /// Quietly: without it the phone's own clock is the best there is.
+    private func askZone() {
         guard let first = link?.plan.stops.first else { return }
-        // Quietly: without it the phone's own clock is the best there is.
-        let sky = try? await api.context(location: first.coordinate, localTime: localNow.localTimeString)
-        if mine == generation, let known = sky?.timeZone, TimeZone(identifier: known) != nil { zone = known }
+        let mine = generation, time = localNow.localTimeString
+        zoneRequest = Task {
+            let sky = try? await api.context(location: first.coordinate, localTime: time)
+            guard mine == generation else { return }
+            if let known = sky?.timeZone, TimeZone(identifier: known) != nil { zone = known }
+            zoneRequest = nil
+        }
+    }
+
+    /// Before a trip is started with this day: waited for, briefly, and asked for again when the last
+    /// attempt brought nothing.
+    func zoneReady() async {
+        guard zone == nil else { return }
+        if zoneRequest == nil { askZone() }
+        if let zoneRequest { await timers.wait(for: zoneRequest, atMost: PlannerModel.zoneWait) }
+    }
+
+    /// The day as a group gets it, with the clock at the place as far as it is known.
+    var groupDay: (title: String, plan: TripPlan)? {
+        guard let link else { return nil }
+        let plan = link.plan
+        return (link.title, TripPlan(date: plan.date, mode: plan.mode, timeZone: plan.timeZone ?? zone, startTime: plan.startTime, stops: plan.stops))
     }
 }

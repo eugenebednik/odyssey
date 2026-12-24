@@ -39,8 +39,9 @@ private final class Phone {
     }
 
     /// A planned day, the way a person gets to one.
-    func planDay() async {
+    func planDay(_ when: When = .now) async {
         planner.setPlace(Fixtures.soho)
+        planner.setWhen(when)
         planner.say("museums")
         await settle()
         planner.togglePick(Fixtures.art)
@@ -239,6 +240,51 @@ struct AppScreenTests {
         #expect(phone.trips.switchState == .off)
     }
 
+    @Test func theLocationIsNotWatchedForNothing() async {
+        let phone = Phone(inTrip: true)
+        phone.api.clock = { [timers = phone.timers] in timers.now }
+        phone.api.end(on: Fixtures.date, Fixtures.newYorkZone)
+        await phone.start()
+        phone.planner.setPlace(Fixtures.soho)
+        await phone.openTrip()
+        #expect(phone.location.isWatched)
+        // Its screen is closed, and the day is planned somewhere else.
+        phone.trips.leaveView()
+        #expect(!phone.location.isWatched)
+        await phone.openTrip()
+        #expect(phone.location.isWatched)
+        // It is over, and its screen still open.
+        phone.timers.now = Fixtures.moment("2026-12-24T04:59:58Z")
+        phone.app.leftScreen()
+        phone.app.cameOnScreen()
+        await settle()
+        #expect(phone.location.isWatched)
+        await phone.timers.advance(.seconds(3))
+        #expect(phone.trips.over && !phone.location.isWatched)
+
+        // "Where I am" goes on without the trip, and with no place at all nobody needs to know.
+        for isHere in [true, false] {
+            let own = Phone(inTrip: true)
+            await own.start()
+            if isHere { own.planner.useDevice() }
+            await settle()
+            await own.openTrip()
+            own.location.move(to: FakeLocation.here)
+            own.trips.leaveView()
+            #expect(own.location.isWatched == isHere)
+            own.app.leftScreen()
+            own.app.cameOnScreen()
+            await settle()
+            #expect(own.location.isWatched == isHere)
+        }
+        let rig = Rig(permission: .granted)
+        rig.planner.follow()
+        rig.location.move(to: FakeLocation.here)
+        rig.planner.offScreen()
+        rig.planner.backOnScreen()
+        #expect(rig.planner.here != nil && !rig.location.isWatched)
+    }
+
     // The question about the location covers the app. Taking that for leaving it would drop the
     // very thing that was asked for.
     @Test func theQuestionAboutTheLocationIsNotLeavingTheApp() async {
@@ -261,7 +307,7 @@ struct AppScreenTests {
         await phone.start()
         #expect(phone.planner.groupPlan == .noTrip)
         await phone.openTrip()
-        #expect(phone.planner.groupPlan == .hosting(nil))
+        #expect(phone.planner.groupPlan == .hosting(nil, until: nil))
         phone.api.trip = Fixtures.trip(host: false)
         await phone.trips.refresh()
         #expect(phone.planner.groupPlan == .noTrip)
@@ -305,6 +351,36 @@ struct AppTripDayTests {
         #expect(!phone.trips.viewing)
         #expect(phone.planner.day == nil && phone.planner.screen == .say)
         #expect(phone.app.message?.undo != nil)
+        // For the day after the one that is over.
+        #expect(phone.planner.when == .local("2026-12-24T10:00"))
+    }
+
+    @Test func theNextDayIsPlannedForTheNextDay() async {
+        // The afternoon of the 23rd, and either side of ten on the 24th.
+        let morning = When.local("2026-12-24T10:00")
+        for (now, when) in [("2026-12-23T18:00:00Z", morning), ("2026-12-24T14:59:00Z", morning), ("2026-12-24T15:01:00Z", When.now)] {
+            let phone = Phone(inTrip: true)
+            phone.timers.now = Fixtures.moment(now)
+            phone.api.setPlan(day(Fixtures.date))
+            phone.api.end(on: "2026-12-28", Fixtures.newYorkZone)
+            await phone.start()
+            await phone.openTrip()
+            #expect(phone.trips.next == .nextDay)
+            phone.app.planAnotherDay()
+            #expect(phone.planner.when == when)
+            #expect(!phone.trips.viewing && phone.app.message == nil)
+            // It can be another one.
+            #expect(phone.planner.setWhen(.local("2026-12-25T09:00")))
+            #expect(phone.planner.when == .local("2026-12-25T09:00"))
+        }
+        // The first day of a trip is for whenever they say.
+        let first = Phone(inTrip: true)
+        first.api.end(on: "2026-12-28", Fixtures.newYorkZone)
+        await first.start()
+        await first.openTrip()
+        #expect(first.trips.next == .firstDay)
+        first.app.planAnotherDay()
+        #expect(first.planner.when == .now && !first.trips.viewing)
     }
 
     /// A trip for the summer, started in winter: today is not the group's business.
@@ -315,6 +391,161 @@ struct AppTripDayTests {
         #expect(far.trips.hosted?.code == code)
         #expect(far.app.groupTrip == nil)
         #expect(far.planner.mainAction != .sendToGroup(text: "Send the new day to the group"))
+    }
+
+    /// The host of a trip that ends on that day has planned one for `mine`.
+    private func ending(_ lastDay: String?, now: String = "2026-12-23T17:40:00Z", mine: When, host: Bool = true) async -> Phone {
+        let phone = Phone(inTrip: true)
+        phone.timers.now = Fixtures.moment(now)
+        phone.api.clock = { [timers = phone.timers] in timers.now }
+        phone.api.trip = Fixtures.trip(host: host, members: [Fixtures.member(host: host)])
+        phone.api.setPlan(day(lastDay ?? Fixtures.date))
+        if let lastDay { phone.api.end(on: lastDay, Fixtures.newYorkZone) }
+        await phone.start()
+        await phone.planDay(mine)
+        await phone.openTrip()
+        phone.trips.leaveView()
+        return phone
+    }
+
+    @Test func aDayLongAfterTheTripIsPlannedAlone() async {
+        let near = await ending(Fixtures.date, mine: .local("2026-12-30T10:00")), far = await ending(Fixtures.date, mine: .local("2026-12-31T10:00"))
+        #expect(near.app.groupTrip?.code == code)
+        #expect(near.planner.mainAction == .sendToGroup(text: "Send the new day to the group"))
+        #expect(far.trips.hosted?.code == code && far.app.groupTrip == nil)
+        #expect(far.planner.mainAction != .sendToGroup(text: "Send the new day to the group"))
+        // The last day counts, not the one the group sees.
+        let long = await ending("2026-12-25", mine: .local("2027-01-01T10:00"))
+        #expect(long.app.groupTrip?.code == code)
+    }
+
+    @Test func aTripThatIsOverCanGoOn() async {
+        let phone = await ending(Fixtures.date, now: "2026-12-24T15:00:00Z", mine: .now)
+        #expect(phone.trips.over && phone.app.groupTrip == nil)
+        #expect(phone.app.tripToGoOn?.name == "SoHo, Dec 23")
+        // "Share your day" stays the button.
+        #expect(phone.planner.mainAction != .sendToGroup(text: "Send the new day to the group"))
+        phone.api.shared.fail(APIError.offline)
+        #expect(await phone.app.sendDay() == false)
+        #expect(phone.planner.message?.text == "You seem to be offline." && phone.planner.message?.retry != nil)
+        #expect(await phone.app.sendDay())
+        #expect(phone.api.shared.last?.plan.date == "2026-12-24")
+        #expect(!phone.trips.over && phone.app.groupTrip?.code == code && phone.app.tripToGoOn == nil)
+        #expect(phone.api.created.count == 0)
+
+        // Up to a week after its end, for a day after its last one, by the host.
+        let last = await ending(Fixtures.date, now: "2026-12-30T15:00:00Z", mine: .now)
+        #expect(last.app.tripToGoOn != nil)
+        last.timers.now = Fixtures.moment("2026-12-31T05:00:01Z")
+        last.trips.tick()
+        #expect(last.planner.day != nil && last.app.tripToGoOn == nil)
+        #expect(await ending(Fixtures.date, now: "2026-12-31T05:01:00Z", mine: .now).app.tripToGoOn == nil)
+        #expect(await ending(Fixtures.date, now: "2026-12-24T15:00:00Z", mine: .local("2026-12-31T10:00")).app.tripToGoOn == nil)
+        #expect(await ending(Fixtures.date, now: "2026-12-24T15:00:00Z", mine: .now, host: false).app.tripToGoOn == nil)
+        #expect(await ending(nil, now: "2026-12-24T15:00:00Z", mine: .now).app.tripToGoOn == nil)
+        // One that goes on has "Send it to the group".
+        #expect(await ending("2026-12-28", mine: .now).app.tripToGoOn == nil)
+        // Its last day is not a day after it.
+        let same = await ending("2026-12-24", mine: .local("2026-12-24T10:00"))
+        same.timers.now = Fixtures.moment("2026-12-25T05:00:01Z")
+        same.trips.tick()
+        #expect(same.trips.over && same.app.tripToGoOn == nil)
+    }
+
+    /// A day in Lisbon planned in New York, while nobody knows yet what time it is in Lisbon.
+    private func lisbonDay(inTrip: Bool) async -> (Phone, Later<ContextResponse>) {
+        let phone = Phone(signedIn: true, inTrip: inTrip), clock = phone.api.contexts.wait()
+        await phone.start()
+        if inTrip {
+            await phone.openTrip()
+            phone.trips.leaveView()
+        }
+        phone.planner.setPlace(Fixtures.lisbon)
+        phone.planner.say("museums")
+        await phone.timers.advance(PlannerModel.zoneWait)
+        phone.planner.togglePick(Fixtures.art)
+        phone.planner.togglePick(Fixtures.market)
+        phone.planner.openDay()
+        await phone.timers.advance(PlannerModel.zoneWait)
+        #expect(phone.planner.day != nil && phone.planner.zone == nil)
+        return (phone, clock)
+    }
+
+    @Test func startingATripWaitsForTheClockThere() async throws {
+        let (phone, clock) = await lisbonDay(inTrip: false)
+        let starting = Task { await phone.app.startTrip(name: "Lisbon", lastDay: Fixtures.date) }
+        await settle()
+        // The button says so, and a second press does nothing.
+        #expect(phone.app.isSending)
+        #expect(await phone.app.startTrip(name: "Lisbon", lastDay: Fixtures.date) == false)
+        #expect(phone.api.created.count == 0)
+        clock.resolve(Fixtures.context(zone: Fixtures.lisbonZone))
+        #expect(await starting.value)
+        #expect(phone.api.created.last?.timeZone == Fixtures.lisbonZone)
+        #expect(phone.api.shared.last?.plan.timeZone == Fixtures.lisbonZone)
+        #expect(phone.api.created.count == 1 && !phone.app.isSending)
+
+        // Three seconds, and no longer: then this phone's clock is the best there is.
+        let (late, _) = await lisbonDay(inTrip: false)
+        let waited = Task { await late.app.startTrip(name: "Lisbon", lastDay: Fixtures.date) }
+        await late.timers.advance(PlannerModel.zoneWait - .milliseconds(1))
+        #expect(late.api.created.count == 0)
+        await late.timers.advance(.milliseconds(1))
+        #expect(await waited.value)
+        #expect(late.api.created.last?.timeZone == Fixtures.newYorkZone)
+
+        // The same for a day that is sent to a trip there is.
+        let (host, there) = await lisbonDay(inTrip: true)
+        let sending = Task { await host.app.sendDay() }
+        await settle()
+        #expect(host.app.isSending && host.api.shared.count == 0)
+        there.resolve(Fixtures.context(zone: Fixtures.lisbonZone))
+        #expect(await sending.value)
+        #expect(host.api.shared.last?.plan.timeZone == Fixtures.lisbonZone)
+
+        // Another trip was opened meanwhile: the day is not for those people.
+        let (moved, slow) = await lisbonDay(inTrip: true)
+        let other = Task { await moved.app.sendDay() }
+        await settle()
+        moved.api.second = Fixtures.trip("AAAA2222", name: "Porto")
+        moved.passes.kept["AAAA2222"] = "pass-2"
+        await moved.trips.open(code: "AAAA2222")
+        slow.resolve(Fixtures.context(zone: Fixtures.lisbonZone))
+        #expect(await other.value == false)
+        #expect(moved.trips.trip?.code == "AAAA2222" && moved.api.shared.count == 0)
+
+        // It was cleared meanwhile: there is nothing to send any more.
+        let (cleared, open) = await lisbonDay(inTrip: false)
+        let nothing = Task { await cleared.app.startTrip(name: "Lisbon", lastDay: Fixtures.date) }
+        await settle()
+        cleared.planner.clearDay()
+        open.resolve(Fixtures.context(zone: Fixtures.lisbonZone))
+        #expect(await nothing.value == false)
+        #expect(cleared.api.created.count == 0 && !cleared.app.isSending)
+    }
+
+    /// Of a day somebody sent the clock is asked for once more, when the first answer was none.
+    @Test func startingATripWithASentDayWaitsForTheClockThereToo() async throws {
+        for first in [nil, Fixtures.context(zone: nil)] as [ContextResponse?] {
+            let phone = Phone(signedIn: true)
+            let plan = TripPlan(date: Fixtures.date, mode: .walk, stops: day(Fixtures.date).stops)
+            phone.api.openedLinks.usual = { id in
+                PlanLink(id: id, title: "Alfama", shareUrl: "https://odyssey.example/p/\(id)", sharedAt: nil, expiresAt: "2027-01-22T17:40:00Z", plan: plan)
+            }
+            if let first { phone.api.contexts.next(first) } else { phone.api.contexts.fail(APIError.offline) }
+            await phone.start()
+            phone.app.open(try #require(URL(string: "https://odyssey.eugenebednik.com/p/K7M2PQ4TXH")))
+            await settle()
+            #expect(phone.app.groupDay?.title == "Alfama" && phone.app.groupDay?.plan.timeZone == nil)
+            let clock = phone.api.contexts.wait()
+            let starting = Task { await phone.app.startTrip(name: "Alfama", lastDay: Fixtures.date) }
+            await settle()
+            #expect(phone.app.isSending && phone.api.created.count == 0)
+            clock.resolve(Fixtures.context(zone: Fixtures.lisbonZone))
+            #expect(await starting.value)
+            #expect(phone.api.created.last?.timeZone == Fixtures.lisbonZone)
+            #expect(phone.api.contexts.count == 2 && phone.app.links.openID == nil)
+        }
     }
 }
 
@@ -332,7 +563,7 @@ struct AppWayTests {
         #expect(again.planner.screen == .day)
         #expect(!again.trips.viewing)
         #expect(again.trips.running?.code == code)
-        #expect(again.planner.groupPlan == .hosting(nil))
+        #expect(again.planner.groupPlan == .hosting(nil, until: nil))
         #expect(again.planner.mainAction == .sendToGroup(text: "Send the new day to the group"))
         #expect(again.api.positions.count == 0)
         // Its day passes while the phone lies in a pocket: it is no running trip any more.

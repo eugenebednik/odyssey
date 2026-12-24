@@ -130,18 +130,19 @@ private struct HintThread: View {
 
 /// The one next thing on "Your day", as the planner sees it.
 struct DayBar: View {
-    let planner: PlannerModel
-    let trips: TripModel
+    let app: AppModel
 
     @Environment(\.openURL) private var openURL
+
+    private var planner: PlannerModel { app.planner }
 
     var body: some View {
         if let action = planner.mainAction {
             let wait = isRetry(action) ? planner.retryIn : 0
             BottomBar(
-                text: wait > 0 ? "Try again in \(wait) s" : action.text, detail: detail(action), symbol: symbol(action), glows: !isStop(action), kind: kind(action)
+                text: wait > 0 ? "Try again in \(wait) s" : isSending(action) ? "Sending the new day" : action.text, detail: detail(action), symbol: symbol(action), glows: !isStop(action), kind: kind(action)
             ) { press(action) }
-            .disabled(wait > 0 || (isGroup(action) && trips.busy))
+            .disabled(wait > 0 || isSending(action))
         }
     }
 
@@ -159,7 +160,7 @@ struct DayBar: View {
 
     private func isRetry(_ action: MainAction) -> Bool { if case .retry = action { true } else { false } }
     private func isStop(_ action: MainAction) -> Bool { if case .stop = action { true } else { false } }
-    private func isGroup(_ action: MainAction) -> Bool { if case .sendToGroup = action { true } else { false } }
+    private func isSending(_ action: MainAction) -> Bool { if case .sendToGroup = action { app.isSending } else { false } }
 
     private func detail(_ action: MainAction) -> String? {
         if case .directions(_, _, let name, _) = action { name } else { nil }
@@ -181,23 +182,10 @@ struct DayBar: View {
         case .update: planner.makeDay()
         case .newDay: planner.clearDay()
         case .share: planner.openSheet(.share)
-        case .sendToGroup: tellGroup()
+        case .sendToGroup: Task { await app.sendDay() }
         case .directions(_, _, _, let url), .directionsBack(_, let url):
             planner.setOff()
             if let url { openURL(url) }
-        }
-    }
-
-    /// The trip has a screen of its own, so when it did not work that has to be said here.
-    private func tellGroup() {
-        guard let day = planner.day, let title = planner.dayTexts?.title, !trips.busy else { return }
-        planner.dismissMessage()
-        Task {
-            await trips.sharePlan(title: title, plan: TripPlan(day.response, timeZone: day.basis.zone ?? planner.zone), said: TripModel.groupSeesIt)
-            if let error = trips.error {
-                trips.dismissError()
-                planner.tell(Message(text: error, retry: tellGroup))
-            }
         }
     }
 }
