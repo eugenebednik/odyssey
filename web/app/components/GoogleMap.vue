@@ -5,6 +5,7 @@ import MemberPin from '~/components/MemberPin.vue'
 import PlacePin from '~/components/PlacePin.vue'
 import RadarOverlay from '~/components/RadarOverlay.vue'
 import UserPin from '~/components/UserPin.vue'
+import { useFrame } from '~/composables/useFrame'
 import { createCameraTracker, type Padding, type Point } from '~/lib/mapCamera'
 import type { MapScene } from '~/lib/mapScene'
 import type { PlacedPin } from '~/lib/pinLabels'
@@ -16,7 +17,7 @@ import { fitPadding, layoutPins, UNPLACED } from '~/utils/pin'
 // The live Google map. Everything on it is anchored in geographic coordinates (HTML overlays for
 // pins, people and the radar, polylines for the way), so it stays where it belongs while the person
 // drags and zooms. The camera is never locked.
-const props = defineProps<{ scene: MapScene; free: Padding; apiKey: string; mapId?: string }>()
+const props = defineProps<{ scene: MapScene; free: Padding; uncovered?: number | null; apiKey: string; mapId?: string }>()
 const emit = defineEmits<{ moved: [moved: boolean]; failed: [] }>()
 
 interface HtmlOverlay extends google.maps.OverlayView {
@@ -30,10 +31,13 @@ const ACCENT = '#9184d9'
 const CLOSEST_METERS = 300
 
 const el = ref<HTMLElement | null>(null)
+const { sideways } = useFrame()
 /**
  * Google's logo and its line of text stand at the bottom of the map, and have to be seen. So the map
- * ends where a phone's sheet begins, instead of going on behind it.
+ * ends where a phone's sheet begins, instead of going on behind it. On a phone held sideways the panel
+ * reaches down to the logo at the left, so there the map begins beside it.
  */
+const cut = computed(() => ({ left: sideways.value ? props.free.left : 0, bottom: Math.min(props.free.bottom, props.uncovered ?? Infinity) }))
 const inside = computed<Padding>(() => ({ ...props.free, bottom: 0 }))
 const tracker = createCameraTracker()
 let map: google.maps.Map | null = null
@@ -46,7 +50,8 @@ const overlays = new Map<string, HtmlOverlay>()
 let placed: Record<string, PlacedPin> = {}
 
 const toLiteral = (c: Coordinates): google.maps.LatLngLiteral => ({ lat: c.lat, lng: c.lng })
-const mapSize = () => ({ width: el.value?.clientWidth ?? 0, height: el.value?.clientHeight ?? 0 })
+/** Sizes and pixels count from the left edge of the page, as `free` does, wherever the map begins. */
+const mapSize = () => ({ width: (el.value?.clientWidth ?? 0) + cut.value.left, height: el.value?.clientHeight ?? 0 })
 
 function defineOverlay() {
   return class extends google.maps.OverlayView implements HtmlOverlay {
@@ -76,7 +81,7 @@ function defineOverlay() {
 
     containerPixel(position: google.maps.LatLngLiteral): Point | null {
       const at = this.getProjection()?.fromLatLngToContainerPixel(new google.maps.LatLng(position))
-      return at ? { x: at.x, y: at.y } : null
+      return at ? { x: at.x + cut.value.left, y: at.y } : null
     }
   }
 }
@@ -156,8 +161,23 @@ function frame() {
   if (least) bounds.union(least)
   tracker.beginProgrammatic()
   tracker.reset()
-  map.fitBounds(bounds, fitPadding(inside.value, mapSize()))
+  const padding = fitPadding(inside.value, mapSize())
+  map.fitBounds(bounds, { ...padding, left: padding.left - cut.value.left })
 }
+
+/**
+ * What will be in the middle once the map has its new height. With it, nothing on the map moves while a
+ * sheet is pulled off it, nor when somebody has moved the map. Null = it is framed anew.
+ */
+let middle: google.maps.LatLng | null = null
+watch(() => cut.value.bottom, (end, before) => {
+  const [center, projection] = [map?.getCenter(), map?.getProjection()]
+  middle = null
+  if ((props.uncovered == null && !tracker.panned.value) || !center || !projection) return
+  const at = projection.fromLatLngToPoint(center)!
+  // The world is 256 px wide at zoom 0, and twice as wide with each level.
+  middle = projection.fromPointToLatLng(new google.maps.Point(at.x, at.y + (before - end) / 2 / 2 ** (map!.getZoom() ?? 14)))
+}, { flush: 'pre' })
 
 function zoomBy(levels: number) {
   tracker.onCameraChange(true)
@@ -198,7 +218,10 @@ onMounted(async () => {
     ]
     if (typeof ResizeObserver !== 'undefined') {
       resized = new ResizeObserver(() => {
-        if (!tracker.panned.value) frame()
+        const still = middle
+        middle = null
+        if (still) map?.setCenter(still)
+        else if (!tracker.panned.value) frame()
       })
       resized.observe(el.value)
     }
@@ -240,7 +263,7 @@ defineExpose({
 </script>
 
 <template>
-  <div ref="el" class="ody-live" :style="{ bottom: `${free.bottom}px` }" data-test="google-map" />
+  <div ref="el" class="ody-live" :style="{ left: `${cut.left}px`, bottom: `${cut.bottom}px` }" data-test="google-map" />
 </template>
 
 <style scoped>

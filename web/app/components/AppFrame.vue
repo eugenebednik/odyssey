@@ -15,7 +15,7 @@ import EarlyNotes from '~/components/EarlyNotes.vue'
 import MessageStrip from '~/components/MessageStrip.vue'
 import SheetHandle, { type SheetSize } from '~/components/SheetHandle.vue'
 import SheetLayer from '~/components/SheetLayer.vue'
-import { focusFirst, focusOn, openerNow, reveal, usePressed } from '~/composables/useFocus'
+import { focusFirst, focusOn, openerNow, reveal, scrollBox, usePressed } from '~/composables/useFocus'
 import { useFrame } from '~/composables/useFrame'
 import { takeOver } from '~/lib/early'
 import { freeArea, type Padding, type Rect } from '~/lib/mapCamera'
@@ -82,6 +82,11 @@ function showMap() {
 const free = shallowRef<Padding>({ top: 0, right: 0, bottom: 0, left: 0 })
 /** With less than this left over there is no map to speak of; it stays as it was, for when it is back. */
 const LEAST_FREE = 90
+/**
+ * The map ends where the sheet begins. Under one that is being pulled down it has to go on at once, as
+ * far down as the sheet can go: px from the bottom. Null = nothing is being uncovered.
+ */
+const uncovered = ref<number | null>(null)
 
 /** A plain object: the fields of a DOMRect are not its own, so `{ ...rect }` has none of them. */
 function rectOf(el: HTMLElement): Rect {
@@ -106,6 +111,7 @@ function settle() {
   clearTimeout(settled)
   settled = setTimeout(() => {
     measure()
+    if (held.value === null) uncovered.value = null
     keepPlace()
   }, 80)
 }
@@ -113,6 +119,7 @@ function settle() {
 // when it lets go.
 watch(held, (height) => {
   if (height === null) settle()
+  else if (height < free.value.bottom) uncovered.value ??= heights().map
 })
 onMounted(() => {
   measure()
@@ -128,9 +135,10 @@ onBeforeUnmount(() => {
 
 // — scrolling: a list is where it was when it is on screen again —
 const scrolled = new Map<string, number>()
-watch(() => props.scrollKey, (_, before) => scrolled.set(before, body.value?.scrollTop ?? 0), { flush: 'pre' })
+watch(() => props.scrollKey, (_, before) => scrolled.set(before, scrollBox(body.value)?.scrollTop ?? 0), { flush: 'pre' })
 watch(() => props.scrollKey, (key) => {
-  if (body.value) body.value.scrollTop = scrolled.get(key) ?? 0
+  const box = scrollBox(body.value)
+  if (box) box.scrollTop = scrolled.get(key) ?? 0
 }, { flush: 'post' })
 
 // A phone that is turned has other line breaks and another panel. What was being read is still there:
@@ -143,7 +151,7 @@ function onScroll() {
   resting = setTimeout(notePlace, 120)
 }
 function notePlace() {
-  const box = body.value
+  const box = scrollBox(body.value)
   atTop = null
   if (!box || box.scrollTop < 8) return
   const { top: edge } = box.getBoundingClientRect()
@@ -156,7 +164,7 @@ function keepPlace() {
   const now = root.value?.clientWidth ?? 0
   const turned = width !== 0 && now !== width
   width = now
-  const box = body.value
+  const box = scrollBox(body.value)
   if (!turned || !box) return
   const open = box.querySelector<HTMLElement>(':is([data-row], [data-stop]) [aria-expanded="true"]')?.closest<HTMLElement>('[data-row], [data-stop]')
   if (open) reveal(open, false)
@@ -239,7 +247,7 @@ defineExpose({ show, showMap })
 
 <template>
   <div ref="root" class="ody-frame" :class="[`is-${shape}`, `is-${size}`]" data-test="frame">
-    <div class="ody-column" :inert="planner.sheet !== null">
+    <div class="ody-column" :inert="planner.sheet !== null" @scroll.passive="onScroll">
       <header v-if="slots.top" ref="top" class="ody-top ody-glass"><slot name="top" /></header>
       <main ref="panel" class="ody-panel ody-glass" :class="{ 'is-held': held !== null }" :style="panelStyle">
         <div class="ody-hairline" aria-hidden="true" />
@@ -251,7 +259,7 @@ defineExpose({ show, showMap })
         </footer>
       </main>
     </div>
-    <MapCanvas v-if="scene" :scene="scene" :free="free" :inert="planner.sheet !== null" @press="$emit('press', $event)" @hot="$emit('hot', $event)" />
+    <MapCanvas v-if="scene" :scene="scene" :free="free" :uncovered="uncovered" :inert="planner.sheet !== null" @press="$emit('press', $event)" @hot="$emit('hot', $event)" />
     <SheetLayer />
     <EarlyNotes v-if="!live" />
     <p class="ody-sr" role="status" aria-live="polite" data-test="announcement">{{ planner.announcement }}</p>

@@ -1,19 +1,22 @@
 <script lang="ts">
-/** What the bar on screen does, and since when. "Plan my day" and "Stop" are two bars at the same place. */
-let shown = { action: '', since: -Infinity }
+const NEVER = -Infinity
+/** What the bar on screen does, and when a press last did something. "Plan my day" and "Stop" are two bars at the same place. */
+let shown = { action: '', pressed: NEVER, deafSince: NEVER }
 /** So long a press still belongs to the button that was there before. */
 const DEAF_MS = 700
+/** Another button that comes later than this after a press does not come from it. A slow phone takes a moment to draw one. */
+const CAUSED_MS = 2_000
 </script>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, ref, watch } from 'vue'
+import { computed, onBeforeUpdate, onMounted, onUpdated, ref, watch } from 'vue'
 import AppIcon, { type IconName } from '~/components/AppIcon.vue'
 
 // The bottom bar: the one next action, or one plain sentence that says what to do first. Every
 // screen with something to do next has it at the same place.
 const props = defineProps<{
   text: string
-  /** What a press does, in one word. When it becomes another one, a press meant for the old one does nothing. */
+  /** What a press does, in one word. When a press has made it another one, a second press meant for the old one does nothing. */
   action?: string
   /** Under the text, smaller: the name of the stop. */
   detail?: string
@@ -35,22 +38,20 @@ const said = computed(() => {
 const DOTS = [22, 48]
 
 // The second half of a double tap on "Plan my day" would press "Stop", and one on "Send the invite"
-// leave for Google Maps. A sentence is nothing to press, so after one the button hears at once.
+// leave for Google Maps. Only a press on the bar itself has a second half: after "Add" it hears at once.
 function note() {
   const action = props.hint === undefined ? props.action ?? props.text : ''
-  if (action !== shown.action) shown = { action, since: shown.action === '' || action === '' ? -Infinity : performance.now() }
+  if (action === shown.action) return
+  const now = performance.now()
+  const { pressed, deafSince } = shown
+  shown = { action, pressed: NEVER, deafSince: now - pressed < CAUSED_MS ? now : deafSince }
 }
 onMounted(note)
 watch(() => [props.action, props.text, props.hint], note, { flush: 'post' })
-onBeforeUnmount(() => {
-  // The next step has a bar of its own, or none.
-  const last = shown
-  setTimeout(() => {
-    if (shown === last) shown = { action: '', since: -Infinity }
-  }, DEAF_MS)
-})
 function press(event: MouseEvent) {
-  if (performance.now() - shown.since < DEAF_MS) return event.preventDefault()
+  const now = performance.now()
+  if (now - shown.deafSince < DEAF_MS) return event.preventDefault()
+  shown.pressed = now
   emit('press')
 }
 

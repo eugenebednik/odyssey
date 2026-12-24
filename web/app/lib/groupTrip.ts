@@ -1137,8 +1137,16 @@ export function createGroupTrip(deps: TripDeps) {
     stopRefreshing()
     // No immediate call: adopt() has just been handed the current trip by the create or join
     // response, so one here would be a request that learns nothing.
-    refreshTimer = deps.setInterval(() => void refresh(), REFRESH_INTERVAL_MS)
+    refreshTimer = deps.setInterval(() => {
+      if (worthAsking()) void refresh()
+    }, REFRESH_INTERVAL_MS)
   }
+
+  /**
+   * A trip whose day has passed is looked at once when the page is loaded and when it is back on screen.
+   * In between only while its page is open, or while there is a position to take off the map.
+   */
+  const worthAsking = () => viewing.value || running.value !== null || stuck.value
 
   function stopRefreshing(): void {
     if (refreshTimer !== null) {

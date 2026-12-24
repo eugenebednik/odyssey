@@ -44,14 +44,17 @@ export async function focusFirst(root: () => HTMLElement | null, ...wanted: (HTM
   }
 }
 
+/** The box that moves when `part` is scrolled: in a very low window all of the column scrolls instead of the panel in it. */
+export function scrollBox(part: HTMLElement | null | undefined): HTMLElement | null {
+  return (part && window.getComputedStyle(part).overflowY === 'visible' ? part.closest<HTMLElement>('.ody-column') : part) ?? null
+}
+
 /**
  * Brings all of it into view inside the part that scrolls, or its beginning when it is higher than that.
  * `spare`: so much is to stay free under it.
  */
 export function reveal(el: HTMLElement | null, smooth = true, spare = 10): void {
-  const part = el?.closest<HTMLElement>('[data-scroll]')
-  // In a very low window all of the column scrolls instead.
-  const box = part && window.getComputedStyle(part).overflowY === 'visible' ? part.closest<HTMLElement>('.ody-column') : part
+  const box = scrollBox(el?.closest<HTMLElement>('[data-scroll]'))
   if (!el || !box) return
   const row = el.getBoundingClientRect()
   const view = box.getBoundingClientRect()

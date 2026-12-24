@@ -1245,6 +1245,40 @@ describe('after a reload', () => {
     expect(open.trip.running.value?.code).toBe(CODE)
   })
 
+  it('aPassedTripIsLookedAtOnce', async () => {
+    const t = await again(await guest(), {}, (next) => next.pass(11 * 3_600_000))
+    expect(t.trip.running.value).toBeNull()
+    const looks = () => t.api.trip.mock.calls.length
+    expect(looks()).toBe(1)
+    for (let i = 0; i < 3; i++) await t.tick()
+    expect(looks()).toBe(1)
+    // On its own page it is followed as any other, and no longer once that is closed.
+    await t.trip.open(CODE)
+    await t.tick()
+    expect(looks()).toBe(3)
+    t.trip.leaveView()
+    await t.tick()
+    expect(looks()).toBe(3)
+    // Back on screen it is looked at again, and with a new day it goes on.
+    t.server.trip.sharedPlan = { ...PLAN, setAt: '2026-12-24T09:00:00Z', plan: { ...DAY, date: '2026-12-24' } }
+    await t.trip.refresh()
+    await t.tick()
+    expect([t.trip.running.value?.code, looks()]).toEqual([CODE, 5])
+  })
+
+  it('a position that could not be taken off is tried again, also when the day has passed', async () => {
+    const t = await onTheMap({ trip: guestTrip() })
+    t.pass(11 * 3_600_000)
+    t.api.stopSharing.mockImplementationOnce(offline).mockImplementationOnce(offline)
+    await t.trip.stopSharing()
+    await t.tick()
+    // By now it is known to be over, and nobody looks at it.
+    expect([t.trip.switchState.value, t.trip.viewing.value, t.trip.running.value]).toEqual(['stuck', false, null])
+    await t.tick()
+    expect(t.api.stopSharing).toHaveBeenCalledTimes(3)
+    expect(t.server.yours()).toBeNull()
+  })
+
   it('the page of a trip asks for its own one only', async () => {
     const t = setup()
     t.passes.set('AAAA2222', 'pass-1').set(CODE, 'pass-2')

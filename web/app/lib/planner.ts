@@ -13,7 +13,7 @@ import {
 } from '~/utils/time'
 import { ApiError, type ApiClient } from './apiClient'
 import { isSameDay, legBetween, minutesInto, nextStopIndex, sharedDayFrom, stopRequest, timeline, withNotes } from './dayPlan'
-import { isOver, keptUntil as keptUntilDate, STORED_DAY_VERSION, type DayStore, type StoredDay } from './dayStore'
+import { isOver, keptUntil as keptUntilDate, NOT_KEPT, STORED_DAY_VERSION, type DayStore, type StoredDay } from './dayStore'
 import { decodePolyline } from './polyline'
 import { distanceMeters } from './radar'
 import { DEFAULT_REACH, FAR_METERS, estimateMinutes, nextReach, reachRadius, readReach, sameReach, type Reach } from './reach'
@@ -81,10 +81,22 @@ export interface Day {
 }
 
 interface PlanHow {
-  /** Also the stops that are over: somebody wants them again. */
-  all?: boolean
+  /** Also the stops that are over: somebody wants them again, as they were before they were left out. */
+  again?: Made
   /** "Start from now": all of it, from the beginning. */
   anew?: boolean
+}
+
+/** The places a day is made of, and what the person has made of them by hand. */
+interface Made {
+  picks: Venue[]
+  order: string[]
+  own: boolean
+  stays: Record<string, number>
+  /** The answer it was: how long each stop was meant to take, and its note. */
+  response?: PlanResponse
+  /** "Put it back", to be offered once more when putting it back is stopped. */
+  offer?: Message
 }
 
 /** The order and the stays as they were tapped, until the server has answered. */
@@ -554,12 +566,14 @@ export function createPlanner(deps: PlannerDeps) {
     const times = timeline(of.response.stops)
     return of.response.stops.filter((_, i) => times[i]!.depart <= now).map((stop) => stop.id)
   })
+  /** Closed by then, or not open yet. */
+  const isShut = (status: PlaceStatus | null) => status?.kind === 'closed' || status?.kind === 'later'
   /** Not one of them can be visited when one would get there. */
   const nothingOpen = computed(() => {
     const of = day.value
     if (!of) return false
     const times = timeline(of.response.stops)
-    return of.response.stops.every((stop, i) => statusAt(picks.value.find((v) => v.id === stop.id), of.response.date, times[i]!.arrive)?.kind === 'closed')
+    return of.response.stops.every((stop, i) => isShut(statusAt(picks.value.find((v) => v.id === stop.id), of.response.date, times[i]!.arrive)))
   })
 
   /** The stops as they were tapped, with the times the server last gave: it alone reckons times. */
@@ -607,14 +621,14 @@ export function createPlanner(deps: PlannerDeps) {
     venue ? statusOf(venue, addDays(date, Math.floor(minutes / 1440)), minutes % 1440) : null
 
   function openText(status: PlaceStatus | null): string {
-    if (status === null || status.kind === 'closed' || status.kind === 'later') return ''
+    if (status === null || isShut(status)) return ''
     if (status.kind === 'unknown') return ', hours unknown'
     return status.closes ? `, open until ${show12(status.closes)}` : ', open 24 hours'
   }
 
   /** Open when one gets there: the visit is only cut short, and nothing has to be put right. */
   function fixFor(venue: Venue | undefined, response: PlanResponse, onArrival: PlaceStatus | null, index: number): StopRow['warningFix'] {
-    if (onArrival !== null && onArrival.kind !== 'closed' && onArrival.kind !== 'later') return null
+    if (onArrival !== null && !isShut(onArrival)) return null
     if (index > 0 && helpsToGoFirst(venue, response, onArrival)) return 'goFirst'
     return nothingOpen.value ? 'anotherTime' : 'remove'
   }
@@ -1237,9 +1251,7 @@ export function createPlanner(deps: PlannerDeps) {
     const words = pendingWords.value ?? current.value?.words ?? null
     const base = editBase ?? { day: day.value, picks: picks.value }
     cancelSearch()
-    const before = {
-      ...base, place: place.value, source: placeSource.value, zone: zone.value, screen: screen.value, searches: searches.value, n: n.value, dayMode: dayMode.value, when: when.value,
-    }
+    const before = { ...base, ...settingsNow(), screen: screen.value, searches: searches.value, n: n.value }
     stopRequests()
     picks.value = []
     day.value = null
@@ -1253,13 +1265,9 @@ export function createPlanner(deps: PlannerDeps) {
       text: name ? `New day in ${name}.` : 'New day where you are.',
       undo: () => {
         cancelWork()
-        when.value = before.when
-        dayMode.value = before.dayMode
         searches.value = before.searches
         n.value = before.n
-        if (before.place) changePlace(before.place, before.source)
-        zone.value ??= before.zone
-        orderAt.value = chosen.value
+        settingsBack(before)
         putBack(before, false)
         go(before.screen, { replace: true })
       },
@@ -1433,7 +1441,9 @@ export function createPlanner(deps: PlannerDeps) {
     if (!abort.signal.aborted) await zoneReady()
     if (abort.signal.aborted) return
     const passed = dropPastTime()
-    if (passed && !message.value) tellPlain(passed)
+    // After "New day in Alfama." it is one message, with the same Undo.
+    if (passed && message.value?.own) tellOwn({ ...message.value, text: `${message.value.text} ${passed}` })
+    else if (passed) tellPlain(passed)
     try {
       const { venues } = await deps.api.searchVenues({
         location: labelled(place.value!),
@@ -1507,8 +1517,10 @@ export function createPlanner(deps: PlannerDeps) {
   /** "Stop", and Back while something is under way. What was there before is there again. */
   function stop() {
     if (dayWork.value === 'making' && planFrom === 'day') {
+      const offer = planHow.again?.offer
       cancelPlan()
-      tellPlain('Nothing changed.')
+      if (offer) tellOwn({ ...offer, text: `Nothing changed. ${offer.text}` })
+      else tellPlain('Nothing changed.')
     } else if (isBusy()) {
       if (hasLayer()) return closeLayer(stop)
       // The step back puts everything in its place (`apply`). Until it has arrived, no answer counts.
@@ -1562,6 +1574,27 @@ export function createPlanner(deps: PlannerDeps) {
     dayMode.value = day.value.basis.mode === reach.value.mode ? null : day.value.basis.mode
   }
 
+  /**
+   * What a day is made with, for Undo: a day that comes back needs its own, and not what was chosen since.
+   * It keeps its own way to get around, too. Places without a day go as "How far" says by then (null).
+   */
+  const settingsNow = () => ({
+    place: place.value, source: placeSource.value, zone: zone.value, when: when.value, mode: day.value ? mode.value : dayMode.value,
+  })
+  type Settings = ReturnType<typeof settingsNow>
+
+  function placeBack(before: Settings) {
+    if (before.place && !(place.value && sameSpot(place.value, before.place))) changePlace(before.place, before.source)
+    zone.value ??= before.zone
+  }
+
+  function settingsBack(before: Settings) {
+    placeBack(before)
+    when.value = before.when
+    dayMode.value = before.mode === reach.value.mode ? null : before.mode
+    orderAt.value = chosen.value
+  }
+
   // — the choices behind the cells —
   /** False = that time is over. */
   function setWhen(next: When): boolean {
@@ -1601,6 +1634,7 @@ export function createPlanner(deps: PlannerDeps) {
     dismissMessage()
     if (isPicked(venue.id)) {
       const before = picks.value
+      const settings = settingsNow()
       picks.value = before.filter((v) => v.id !== venue.id)
       // Its row goes with it, when it is in no list on screen: nothing but this brings it back.
       if (screen.value !== 'pick' || !rows.value.some((row) => row.venue.id === venue.id)) {
@@ -1608,6 +1642,8 @@ export function createPlanner(deps: PlannerDeps) {
           text: `${venue.name} taken out.`,
           undo: () => {
             picks.value = before
+            // It was the last one, and another area has been chosen since. A day can only be in one.
+            if (place.value && !isNear(place.value)) placeBack(settings)
             dismissMessage()
             announcement.value = `${venue.name} is back in your day.`
           },
@@ -1674,13 +1710,17 @@ export function createPlanner(deps: PlannerDeps) {
     const passed = dropPastTime()
     const old = day.value
     // Who is under way goes on from here: what is over is not planned a second time.
-    const over = how.all || how.anew || when.value.kind !== 'now' ? [] : doneStops.value.filter(isPicked)
-    const left = over.length < picks.value.length ? picks.value.filter((v) => over.includes(v.id)) : []
-    const places = picks.value.filter((v) => !left.includes(v))
+    const over = how.again || how.anew || when.value.kind !== 'now' ? [] : doneStops.value.filter(isPicked)
     /** The order the person made, with what they tapped a moment ago in it. */
-    const order = draft.value?.order ?? old?.response.stops.map((stop) => stop.id) ?? []
-    const own = draft.value !== null || old?.own === true
-    const stays = draft.value?.dwell ?? old?.dwell ?? {}
+    const made: Made = how.again ?? {
+      picks: picks.value,
+      order: draft.value?.order ?? old?.response.stops.map((stop) => stop.id) ?? [],
+      own: draft.value !== null || old?.own === true,
+      stays: draft.value?.dwell ?? old?.dwell ?? {},
+      response: old?.response,
+    }
+    const left = over.length < made.picks.length ? made.picks.filter((v) => over.includes(v.id)) : []
+    const places = made.picks.filter((v) => !left.includes(v))
     announcement.value = `Putting your ${plural(places.length, 'place')} in order`
 
     await zoneReady()
@@ -1688,12 +1728,12 @@ export function createPlanner(deps: PlannerDeps) {
     const at = place.value
     const asked = chosen.value
     const basis = { ...basisNow(at), ids: idsOf(places).sort() }
-    const dwell = without(stays, (id) => basis.ids.includes(id))
+    const dwell = without(made.stays, (id) => basis.ids.includes(id))
     // The person's order stands as long as the places are the same. One place has only one order.
-    const rest = order.filter((id) => !left.some((v) => v.id === id))
-    const asBefore = own && sameList([...rest].sort(), basis.ids)
+    const rest = made.order.filter((id) => !left.some((v) => v.id === id))
+    const asBefore = made.own && sameList([...rest].sort(), basis.ids)
     const keepOrder = asBefore || places.length === 1
-    const intended = new Map(old?.response.stops.map((stop) => [stop.id, stop.intendedMinutes]))
+    const intended = new Map(made.response?.stops.map((stop) => [stop.id, stop.intendedMinutes]))
     const stops = asBefore ? rest.map((id) => places.find((v) => v.id === id)!) : places
     try {
       const response = await deps.api.planDay({
@@ -1708,21 +1748,19 @@ export function createPlanner(deps: PlannerDeps) {
       if (abort.signal.aborted) return
       draft.value = null
       editBase = null
-      const allPicks = picks.value
-      if (left.length > 0) picks.value = places
+      if (left.length > 0 || how.again) picks.value = places
       day.value = {
-        response: withNotes(response, old?.response), basis, place: at, dwell, own: asBefore, asked, started: !how.anew && basis.when.kind === 'now' && old?.started === true,
+        response: withNotes(response, made.response), basis, place: at, dwell, own: asBefore, asked, started: !how.anew && basis.when.kind === 'now' && old?.started === true,
       }
       dayWork.value = 'none'
       plans.value++
-      const said = [passed, left.length === 1 ? `${left[0]!.name} is done, so I left it out.` : left.length > 1 ? `${left.length} stops are done, so I left them out.` : null]
-        .filter(Boolean).join(' ')
-      if (left.length > 0) {
-        const again = () => {
-          picks.value = allPicks
-          void plan('day', { all: true })
+      const leftOut = left.length === 1 ? `${left[0]!.name} is done, so I left it out.` : left.length > 1 ? `${left.length} stops are done, so I left them out.` : null
+      const said = [passed, leftOut].filter(Boolean).join(' ')
+      if (leftOut) {
+        const offer: Message = {
+          text: leftOut, action: { label: left.length === 1 ? 'Put it back' : 'Put them back', run: () => void plan('day', { again: { ...made, offer } }) }, seconds: null,
         }
-        tellOwn({ text: said, action: { label: left.length === 1 ? 'Put it back' : 'Put them back', run: again }, seconds: null })
+        tellOwn({ ...offer, text: said })
       } else if (said) tellPlain(said)
       const ready = nothingOpen.value
         ? `${response.stops.length === 1 ? 'Your place is' : `Your ${response.stops.length} places are`} closed then. You can choose another time.`
@@ -1744,6 +1782,9 @@ export function createPlanner(deps: PlannerDeps) {
         tellOwn({ text: `That change didn't work. ${reasonText(failure)} Your day is as it was.`, retry: again, seconds: null })
         return
       }
+      // The places had changed as well, so it is not the old day either way. "Try again" is for what was asked for.
+      when.value = wanted.when
+      dayMode.value = wanted.dayMode
       // Without an old day there is nothing to show here: back to the list, and said there.
       if (day.value === null && screen.value === 'day') goBack({ applied: false, then: () => (dayError.value = failure) })
       else dayError.value = failure
@@ -1786,6 +1827,7 @@ export function createPlanner(deps: PlannerDeps) {
     const said = text(next.order)
 
     if (next.order.length === 0) {
+      const before = settingsNow()
       draft.value = null
       editBase = null
       picks.value = after
@@ -1793,7 +1835,11 @@ export function createPlanner(deps: PlannerDeps) {
       // The step before: the list it came from, or the question when there is none.
       if (shown.value) orderAt.value = chosen.value
       go(shown.value ? 'pick' : 'say', { replace: true })
-      tellOwn({ text: `${said} Your day is empty.`, undo: () => putBack(base, true), seconds: null })
+      const undo = () => {
+        settingsBack(before)
+        putBack(base, true)
+      }
+      tellOwn({ text: `${said} Your day is empty.`, undo, seconds: null })
       return
     }
     send(base, next, after, said, id, EDIT_WAIT_MS)
@@ -2010,7 +2056,9 @@ export function createPlanner(deps: PlannerDeps) {
    * The day was changed in another tab, or cleared there (null). This one follows, unless something is
    * under way here: that is what the person is doing now.
    */
-  function changedElsewhere(stored: StoredDay | null) {
+  function changedElsewhere(stored: StoredDay | null | typeof NOT_KEPT) {
+    // There was no room for it there, and what this one had kept has made way. The day here is no worse for that.
+    if (stored === NOT_KEPT) return void (kept.value = null)
     if (!ready.value || isBusy() || dayWork.value !== 'none') return
     if (stored === null) {
       if (kept.value) dropDay()
@@ -2023,6 +2071,8 @@ export function createPlanner(deps: PlannerDeps) {
     dayError.value = null
     link.value = null
     restore(stored)
+    // What is not answered yet is worked out in that tab. Counted as gone here, it would be written away under it.
+    kept.value = { ...kept.value!, draft: null }
     orderAt.value = chosen.value
     screen.value = at
     if (moved) {
@@ -2046,7 +2096,10 @@ export function createPlanner(deps: PlannerDeps) {
   function clearDay() {
     const base = editBase ?? { day: day.value, picks: picks.value }
     if (base.picks.length === 0 && !base.day) return
-    const before = { when: when.value, dayMode: dayMode.value }
+    // What was only being asked for is no part of it.
+    cancelSearch()
+    cancelPlan()
+    const before = settingsNow()
     stopRequests()
     picks.value = []
     day.value = null
@@ -2058,8 +2111,7 @@ export function createPlanner(deps: PlannerDeps) {
     tellOwn({
       text: 'Your day is cleared.',
       undo: () => {
-        when.value = before.when
-        dayMode.value = before.dayMode
+        settingsBack(before)
         putBack(base, true)
       },
       seconds: null,

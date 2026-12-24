@@ -1,7 +1,7 @@
 import type { Coordinates, TravelMode } from '~/types/api'
 import { METERS_PER_KM, METERS_PER_MILE } from '~/utils/format'
 import { ApiClient } from './apiClient'
-import { isOver, parseStoredDay, type DayStore, type StoredDay } from './dayStore'
+import { isOver, NOT_KEPT, parseStoredDay, type DayStore, type StoredDay } from './dayStore'
 import type { KnownTrip } from './groupTrip'
 import type { PermissionState, PlannerDeps, Prefs } from './planner'
 import { nearestReach, readReach } from './reach'
@@ -111,7 +111,8 @@ export const browserDayStore: DayStore & { clearEverywhere(): void } = {
   load() {
     try {
       const raw = localStorage.getItem(DAY_KEY)
-      if (raw === null) return null
+      // Removed, the note would tell the other tabs that the day was cleared.
+      if (raw === null || raw === NOT_KEPT) return null
       const stored = parseStoredDay(raw)
       if (stored === null) localStorage.removeItem(DAY_KEY)
       return stored
@@ -124,8 +125,13 @@ export const browserDayStore: DayStore & { clearEverywhere(): void } = {
       localStorage.setItem(DAY_KEY, JSON.stringify(day))
       return true
     } catch {
-      // Full, or not allowed. An older day that is still there would come back in place of this one.
-      this.clear()
+      // Full, or not allowed. An older day that is still there would come back in place of this one, so a
+      // note that needs less room takes its place. The other tabs keep the day they have on screen.
+      try {
+        localStorage.setItem(DAY_KEY, NOT_KEPT)
+      } catch {
+        this.clear()
+      }
       return false
     }
   },
@@ -153,9 +159,10 @@ export function onForgottenElsewhere(forget: () => void): () => void {
   })
 }
 
-/** The day was changed in another tab, or cleared there (null). */
-export function onChangedElsewhere(change: (day: StoredDay | null) => void): () => void {
+/** The day was changed in another tab, cleared there (null), or there was no room there to keep it. */
+export function onChangedElsewhere(change: (day: StoredDay | null | typeof NOT_KEPT) => void): () => void {
   return onDayElsewhere((value) => {
+    if (value === NOT_KEPT) return change(NOT_KEPT)
     const day = value === null ? null : parseStoredDay(value)
     // What cannot be read is no reason to give up a day.
     if (value === null || day !== null) change(day)

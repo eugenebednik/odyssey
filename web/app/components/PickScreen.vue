@@ -88,13 +88,13 @@ watch(() => planner.openVenueId, (id, before) => {
     </template>
 
     <template v-if="!empty && !lost && listed">
+      <p v-if="planner.closedPicks && !planner.searching" class="ody-pick-closed ody-warn" data-test="closed-picks">
+        {{ planner.closedPicks }} <button type="button" class="ody-inline" data-test="another-time" @click="planner.openSheet('when')">Choose another time</button>
+      </p>
       <EarlierPlaces v-if="planner.earlierRows.length > 0 && !planner.searching" :rows="planner.earlierRows" :hot="hot" @hot="$emit('hot', $event)">
         <template v-if="planner.earlierRows.length === 1"><b>{{ planner.earlierRows[0]!.venue.name }}</b> is in your day</template>
         <template v-else><b>{{ planner.earlierRows.length }} earlier places</b> are in your day</template>
       </EarlierPlaces>
-      <p v-if="planner.closedPicks && !planner.searching" class="ody-pick-closed ody-warn" data-test="closed-picks">
-        {{ planner.closedPicks }} <button type="button" class="ody-inline" data-test="another-time" @click="planner.openSheet('when')">Choose another time</button>
-      </p>
       <ol class="ody-rows" :class="{ 'ody-old': planner.searching }" :inert="planner.searching" data-test="rows">
         <PlaceRow
           v-for="row in planner.rows" :key="row.venue.id" :row="row" :hot="hot === row.venue.id" :glow="glows(row)" @open="planner.openRow(row.venue.id)"

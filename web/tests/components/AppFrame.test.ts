@@ -205,6 +205,31 @@ describe('the handle of the sheet', () => {
   })
 })
 
+describe('where a step begins', () => {
+  const steps = async (scrolls: 'panel' | 'column') => {
+    const page = await withDay()
+    const body = page.view.get('.ody-body').element as HTMLElement
+    const column = page.view.get('.ody-column').element as HTMLElement
+    // As the style sheet has it: in a window up to 400 px high all of the column scrolls.
+    body.style.overflowY = scrolls === 'column' ? 'visible' : 'auto'
+    return { page, box: scrolls === 'column' ? column : body }
+  }
+
+  it.each(['panel', 'column'] as const)('at its top, and where it was when it is on screen again, when the %s scrolls', async (scrolls) => {
+    const { page, box } = await steps(scrolls)
+    box.scrollTop = 470
+    await page.press('add-place')
+    expect([page.planner.screen, box.scrollTop]).toEqual(['pick', 0])
+    box.scrollTop = 120
+    await page.press('main')
+    expect([page.planner.screen, box.scrollTop]).toEqual(['day', 470])
+    await page.press('add-place')
+    expect(box.scrollTop).toBe(120)
+    await say(page, 'lunch')
+    expect(box.scrollTop).toBe(0)
+  })
+})
+
 describe('the free part of the map', () => {
   it('is measured again when the finger lets go of a sheet that is already as low as it gets', async () => {
     let panel = 565
@@ -223,5 +248,33 @@ describe('the free part of the map', () => {
     handle.vm.$emit('size', 'map')
     handle.vm.$emit('drag', null)
     await vi.waitFor(() => expect(map.props('free').bottom).toBe(230))
+  })
+
+  it('goes on under a sheet that is being pulled down, until it is let go', async () => {
+    let panel = 565
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const [top, bottom] = this.classList.contains('ody-panel') ? [844 - panel, 844] : this.classList.contains('ody-top') ? [10, 62] : [0, 844]
+      return new DOMRect(0, top, 390, bottom! - top!)
+    })
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(844)
+    const page = await withList(await openPage(PlannerScreen))
+    const map = await vi.waitFor(() => page.view.getComponent(MapCanvas))
+    await vi.waitFor(() => expect(map.props('free').bottom).toBe(565))
+    const handle = page.view.getComponent(SheetHandle)
+    const drag = async (height: number | null) => {
+      handle.vm.$emit('drag', height)
+      if (height !== null) panel = height
+      await page.settle()
+      return map.props('uncovered')
+    }
+    // Pulled up it covers more, and nothing is needed.
+    expect(await drag(600)).toBeNull()
+    // Down: all of it at once, not a little more with each step.
+    expect(await drag(560)).toBe(230)
+    expect(await drag(300)).toBe(230)
+    expect(map.props('free').bottom).toBe(565)
+    // Let go, it is still on its way to where it will stand.
+    expect(await drag(null)).toBe(230)
+    await vi.waitFor(() => expect([map.props('free').bottom, map.props('uncovered')]).toEqual([300, null]))
   })
 })

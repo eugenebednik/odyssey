@@ -110,6 +110,22 @@ describe('the list', () => {
     expect(words(page.find('message'))).toContain('Stopped. Your 2 places are still here.')
   })
 
+  it('after "Add" the bar hears at once', async () => {
+    const page = await withList(await openPage(PlannerScreen))
+    await page.press('add', 0)
+    await page.press('add', 1)
+    await page.press('main')
+    await page.press('step-2')
+    expect(words(page.find('main'))).toBe('Back to my day')
+    await page.press('add', 2)
+    expect(words(page.find('main'))).toBe('Update my day · 3 places')
+    // No moment later, as somebody quick would.
+    await page.find('main').trigger('click')
+    await page.settle()
+    expect(page.planner.screen).toBe('day')
+    expect(page.planner.stopRows).toHaveLength(3)
+  })
+
   it('a pin opens the row of its place', async () => {
     const page = await withList(await openPage(PlannerScreen))
     const { id, name } = page.planner.rows[1]!.venue
@@ -159,6 +175,17 @@ describe('closed at that time', () => {
     await page.press('another-time')
     expect(page.planner.sheet).toBe('when')
   })
+})
+
+it('that some are closed then stands above the places from another list', async () => {
+  const page = await withList(await openPage(PlannerScreen))
+  await page.press('add', 0)
+  page.answers['/v1/venues/search'] = makeResponse([MARKET, KITCHEN])
+  await say(page, 'lunch')
+  page.planner.setWhen({ kind: 'at', local: `${DATE}T21:00` })
+  await page.settle()
+  const [closed, earlier] = [page.find('closed-picks').element, page.find('earlier').element]
+  expect(closed.compareDocumentPosition(earlier) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 })
 
 describe('looking for something', () => {

@@ -20,6 +20,7 @@ class FakeMap {
   static last: FakeMap
   zoom = 14
   fits: { points: { lat: number; lng: number }[]; padding: { top: number; right: number; bottom: number; left: number } }[] = []
+  center: { lat: number; lng: number } = SOHO
   private heard: Record<string, () => void> = {}
   private view = ''
   constructor(readonly el: HTMLElement, readonly options: Record<string, unknown>) {
@@ -33,6 +34,10 @@ class FakeMap {
 
   say(type: string) { this.heard[type]?.() }
   getZoom() { return this.zoom }
+  getCenter() { return this.center }
+  setCenter(center: { lat: number; lng: number }) { this.center = center }
+  /** Flat: one degree is one of the 256 px the world is wide at zoom 0. */
+  getProjection() { return { fromLatLngToPoint: (at: typeof this.center) => ({ x: at.lng, y: -at.lat }), fromPointToLatLng: (at: { x: number; y: number }) => ({ lat: -at.y, lng: at.x }) } }
   setZoom(zoom: number) {
     this.zoom = zoom
     this.say('zoom_changed')
@@ -84,6 +89,7 @@ const maps = {
     }
   },
   LatLngBounds: Bounds,
+  Point: class { constructor(readonly x: number, readonly y: number) {} },
   Circle: class { getBounds() { return null } },
   Polyline: class {
     line: (typeof lines)[number]
@@ -231,6 +237,50 @@ describe("Google's map", () => {
     expect(FakeMap.last.fits.at(-1)!.padding.bottom).toBeLessThan(60)
     await map.setProps({ free: { top: 62, right: 0, bottom: 230, left: 0 } })
     expect(FakeMap.last.el.style.bottom).toBe('230px')
+  })
+
+  it('goes on under a sheet that is pulled down, and nothing on it moves for that', async () => {
+    let resize = () => {}
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(run: () => void) { resize = run }
+      observe() {}
+      disconnect() {}
+    })
+    const sheet = { top: 62, right: 0, bottom: 566, left: 0 }
+    const map = await open({ free: sheet })
+    const last = FakeMap.last
+    const before = last.fits.length
+    await map.setProps({ uncovered: 230 })
+    expect(last.el.style.bottom).toBe('230px')
+    resize()
+    expect(last.fits).toHaveLength(before)
+    // 336 px more at the bottom: what was 168 px under the middle is the middle now.
+    expect(last.center.lng).toBe(SOHO.lng)
+    expect(last.center.lat).toBeCloseTo(SOHO.lat - 168 / 2 ** 14, 9)
+    // Let go: it ends where the sheet begins, and shows all there is again.
+    await map.setProps({ uncovered: null, free: { ...sheet, bottom: 400 } })
+    expect(last.el.style.bottom).toBe('400px')
+    resize()
+    expect(last.fits.length).toBeGreaterThan(before)
+  })
+
+  it("begins beside the panel on a phone held sideways, so that Google's logo can be seen", async () => {
+    const list = Object.assign(new EventTarget(), { matches: false })
+    vi.stubGlobal('matchMedia', (query: string) => (query.includes('max-height: 520px') ? list : { matches: false, addEventListener() {}, removeEventListener() {} }))
+    await open({ free: { top: 0, right: 0, bottom: 0, left: 440 } })
+    // On a computer it goes on behind the panel, which leaves the logo free.
+    expect(FakeMap.last.el.style.left).toBe('0px')
+    const wide = FakeMap.last.fits.at(-1)!.padding
+    list.matches = true
+    list.dispatchEvent(new Event('change'))
+    await flushPromises()
+    expect(FakeMap.last.el.style.left).toBe('440px')
+
+    document.body.innerHTML = ''
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1180 - 440)
+    await open({ free: { top: 0, right: 0, bottom: 0, left: 440 } })
+    // The same view: room for the panel is not kept a second time, and there is still some for the zoom buttons.
+    expect(FakeMap.last.fits.at(-1)!.padding).toEqual({ ...wide, left: wide.left - 440 })
   })
 
   it('stays where somebody moved it, until something is opened', async () => {

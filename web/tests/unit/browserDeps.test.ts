@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  browserApi, browserDayStore, browserDeps, DEVICE_FIX_TIMEOUT_MS, getDevicePosition, leftTrips, onForgottenElsewhere, openTrips, plannerPrefs, tidyUp, tripPasses,
+  browserApi, browserDayStore, browserDeps, DEVICE_FIX_TIMEOUT_MS, getDevicePosition, leftTrips, onChangedElsewhere, onForgottenElsewhere, openTrips, plannerPrefs, tidyUp, tripPasses,
   watchDevicePosition, watchLocationPermission,
 } from '~/lib/browserDeps'
 import type { StoredDay } from '~/lib/dayStore'
 import { memoryTrail } from '~/lib/trail'
-import { ART, NEW_YORK_ZONE, SOHO } from '../fixtures'
+import { ART, MARKET, NEW_YORK_ZONE, SOHO } from '../fixtures'
 
 function stubGeolocation(impl: Geolocation['getCurrentPosition'] | null) {
   vi.stubGlobal('navigator', impl ? { geolocation: { getCurrentPosition: impl } } : {})
@@ -433,6 +433,36 @@ describe('browserDayStore', () => {
     expect(browserDayStore.save(day)).toBe(false)
     vi.unstubAllGlobals()
     expect(localStorage.getItem('odyssey.day')).toBeNull()
+  })
+
+  it('without room for it, the older day goes, and the other tabs do not take that for "cleared"', () => {
+    browserDayStore.save(day)
+    const heard = vi.fn()
+    const stop = onChangedElsewhere(heard)
+    const storage = localStorage
+    const pass = (newValue: string | null) => window.dispatchEvent(new StorageEvent('storage', { key: 'odyssey.day', newValue }))
+    // Full: only what is no longer than before still fits.
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.getItem(key),
+      removeItem: (key: string) => { storage.removeItem(key); pass(null) },
+      setItem: (key: string, value: string) => {
+        if (value.length > (storage.getItem(key) ?? '').length) throw new DOMException('full', 'QuotaExceededError')
+        storage.setItem(key, value)
+        pass(value)
+      },
+    })
+    expect(browserDayStore.save({ ...day, picks: [ART, MARKET] })).toBe(false)
+    // Nor when that tab is loaded again: nothing is there, and that is no news either.
+    expect(browserDayStore.load()).toBeNull()
+    expect(heard.mock.calls).toEqual([['not kept']])
+    vi.unstubAllGlobals()
+    expect(localStorage.getItem('odyssey.day')).not.toContain(ART.name)
+    // With room again it is kept as ever, and a real "Clear my day" is heard.
+    expect(browserDayStore.save(day)).toBe(true)
+    expect(browserDayStore.load()?.picks).toHaveLength(1)
+    pass(null)
+    expect(heard).toHaveBeenLastCalledWith(null)
+    stop()
   })
 
   it('works, without keeping anything, where storage is blocked', () => {

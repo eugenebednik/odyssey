@@ -28,6 +28,15 @@ describe('how long a day is kept', () => {
     expect(keptUntil(makeStored({}, '2026-12-26'))).toBe('2026-12-27')
   })
 
+  it('a change on a later date does not make it a day for that date', () => {
+    const next = '2026-12-24T15:00:00.000Z'
+    expect(keptUntil(makeStored({ changedAt: next }))).toBe('2026-12-24')
+    // Places that no day was made of yet are for the day they were picked on, and so is a day with one more.
+    expect(keptUntil(makeStored({ changedAt: next, day: null }))).toBe('2026-12-25')
+    expect(keptUntil(makeStored({ changedAt: next, picks: [ART, KITCHEN] }))).toBe('2026-12-25')
+    expect(keptUntil(makeStored({ changedAt: next, when: { kind: 'at', local: '2026-12-26T10:00' } }))).toBe('2026-12-27')
+  })
+
   it('never longer than 30 days after the last change', () => {
     expect(keptUntil(makeStored({ when: { kind: 'at', local: '2027-06-01T10:00' } }))).toBe('2027-01-22')
   })

@@ -39,11 +39,19 @@ export interface DayStore {
   clear(): void
 }
 
+/** Told to the other tabs when one of them had no room to keep its day: that is no "Clear my day". */
+export const NOT_KEPT = 'not kept'
+
+/** The day there is, is the one for what is picked. "Now" is then the day it was made on. */
+const isMadeFor = ({ day, picks }: StoredDay) => day !== null && day.basis.when.kind === 'now'
+  && day.basis.ids.length === picks.length && picks.every((venue) => day.basis.ids.includes(venue.id))
+
 /** The last date it is kept for: the day after the one it is about, by the clock at the place. */
 export function keptUntil(stored: StoredDay): string {
   const changed = new Date(stored.changedAt)
   const changedOn = datePart(toLocalTime(changed, isTimeZone(stored.zone) ? stored.zone : null))
-  const chosen = stored.when.kind === 'at' ? datePart(stored.when.local) : changedOn
+  // Cleared and put back, or changed by hand the day after, it is for no other date than before.
+  const chosen = stored.when.kind === 'at' ? datePart(stored.when.local) : isMadeFor(stored) ? stored.day!.response.date : changedOn
   const about = [chosen, stored.day?.response.date ?? chosen].sort().at(-1)!
   return [addDays(about, 1), addDays(changedOn, STORED_DAY_DAYS)].sort()[0]!
 }

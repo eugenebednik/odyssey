@@ -9,7 +9,12 @@ import type { MapScene } from '~/lib/mapScene'
 // One map for the page, over both kinds: the live Google map when a browser key is configured, the
 // drawn one otherwise, or if Google's does not load. Presses, pointing and the keyboard are heard
 // here, so they work the same on either.
-const props = defineProps<{ scene: MapScene; free: Padding }>()
+const props = defineProps<{
+  scene: MapScene
+  free: Padding
+  /** A finger pulls the sheet down: from the bottom, how far down there has to be map meanwhile. */
+  uncovered?: number | null
+}>()
 const emit = defineEmits<{ press: [id: string]; hot: [id: string | null] }>()
 
 const config = useRuntimeConfig()
@@ -71,7 +76,7 @@ const lift = computed(() => ({ '--ody-map-lift': `${props.free.bottom}px` }))
       @pointerover="onOver" @pointerleave="$emit('hot', null)" @focusin="onFocus" @focusout="$emit('hot', null)" @keydown="onKey"
     >
       <GoogleMap
-        v-if="live" ref="map" :scene="scene" :free="free" :api-key="config.public.googleMapsKey" :map-id="config.public.googleMapsMapId || undefined"
+        v-if="live" ref="map" :scene="scene" :free="free" :uncovered="uncovered" :api-key="config.public.googleMapsKey" :map-id="config.public.googleMapsMapId || undefined"
         @moved="moved = $event" @failed="failed = true"
       />
       <PlaceholderMap v-else ref="map" :scene="scene" :free="free" :note="note" @moved="moved = $event" />

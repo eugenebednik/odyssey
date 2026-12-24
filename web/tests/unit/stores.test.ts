@@ -322,6 +322,15 @@ describe('two tabs', () => {
     write.mockRestore()
   })
 
+  it('a day there was no room for in the other one stays on screen here', async () => {
+    const planner = await planDay()
+    await flushPromises()
+    expect(planner.keptUntil).toBe('Dec 24')
+    window.dispatchEvent(new StorageEvent('storage', { key: 'odyssey.day', newValue: 'not kept' }))
+    await flushPromises()
+    expect([planner.stopRows.length, planner.screen, planner.keptUntil]).toEqual([2, 'day', null])
+  })
+
   it('a day that is over is gone when the page is looked at again', async () => {
     const planner = await planDay()
     show('hidden')
