@@ -259,6 +259,33 @@ describe('accounts', function () {
             ->and(TripMember::whereNotNull('latitude')->count())->toBe(0);
     });
 
+    it('takes their name off a day they added, and leaves the day to the others', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+        $ana = signedIn('ana', 'Ana');
+        test()->postJson("/v1/trips/{$trip['code']}/join", ['displayName' => 'Ana'], $ana)->assertCreated();
+        Trip::where('code', $trip['code'])->first()->forceFill(['shared_plan' => ['stops' => []], 'shared_plan_title' => 'Saturday', 'shared_plan_set_by' => 'Ana', 'shared_plan_set_at' => now()])->save();
+
+        test()->deleteJson('/v1/me', [], $ana)->assertOk();
+
+        test()->getJson("/v1/trips/{$trip['code']}", pass($host, $hostPass))->assertOk()
+            ->assertJsonPath('trip.sharedPlan.title', 'Saturday')
+            ->assertJsonPath('trip.sharedPlan.setBy', 'someone who left');
+    });
+
+    it('leaves the name on a day that somebody else added', function (string $setBy, bool $another) {
+        [$host, $trip, $hostPass] = hostedTrip();
+        $ana = signedIn('ana', 'Ana');
+        test()->postJson("/v1/trips/{$trip['code']}/join", ['displayName' => 'Ana'], $ana)->assertCreated();
+        if ($another) {
+            test()->postJson("/v1/trips/{$trip['code']}/join", ['displayName' => 'Ana'], bearer())->assertCreated();
+        }
+        Trip::where('code', $trip['code'])->first()->forceFill(['shared_plan' => ['stops' => []], 'shared_plan_title' => 'Saturday', 'shared_plan_set_by' => $setBy, 'shared_plan_set_at' => now()])->save();
+
+        test()->deleteJson('/v1/me', [], $ana)->assertOk();
+
+        test()->getJson("/v1/trips/{$trip['code']}", pass($host, $hostPass))->assertOk()->assertJsonPath('trip.sharedPlan.setBy', $setBy);
+    })->with(['the host' => ['Roman', false], 'another Ana who is still there' => ['Ana', true]]);
+
     it('refuses a token whose account has since been deleted', function () {
         $host = signedIn();
         test()->deleteJson('/v1/me', [], $host)->assertOk();

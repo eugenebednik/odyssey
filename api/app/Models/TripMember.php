@@ -22,6 +22,9 @@ class TripMember extends Model
 {
     use HasUuids;
 
+    /** Stands in "Added by …" once the person who added it has deleted their account. */
+    public const string GONE = 'someone who left';
+
     protected $fillable = ['trip_id', 'user_id', 'display_name', 'is_host', 'sharing'];
 
     protected $casts = [
@@ -60,6 +63,20 @@ class TripMember extends Model
             'accuracy_m' => null,
             'position_at' => null,
         ])->save();
+    }
+
+    /**
+     * Takes this person's name off the day they gave the trip; the day itself stays for the others.
+     * A name is all the trip holds of them (see the migration), so if somebody still there has the
+     * same one, it stays: it is that person's name too. The apps need a word there, never null.
+     */
+    public function forgetWhoSetTheDay(): void
+    {
+        $shared = self::where('trip_id', $this->trip_id)->whereKeyNot($this->id)->where('display_name', $this->display_name)->exists();
+
+        if (! $shared) {
+            Trip::whereKey($this->trip_id)->where('shared_plan_set_by', $this->display_name)->update(['shared_plan_set_by' => self::GONE]);
+        }
     }
 
     public function hasPosition(): bool
