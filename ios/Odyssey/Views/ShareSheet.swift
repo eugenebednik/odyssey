@@ -22,8 +22,15 @@ struct ShareSheet: View {
         SheetFrame(planner: planner, title: "Share this day") {
             Text("A link shows the stops and times for 30 days. It never shows where you start.").odyLine()
             // The message strip would say it under the sheet, where nobody can press "Try again".
-            if let message = planner.message, message.retry != nil { WrongText(message.text).padding(.top, 12) }
-            Button { planner.makeLink() } label: { BarLabel(text: waits ? "Working out the new times" : planner.linking ? "Making the link" : "Send a link", symbol: "link") }
+            if let message = planner.message, message.retry != nil, message.trip == nil {
+                WrongText(message.text).padding(.top, 12)
+            } else if let problem = app.sendProblem {
+                WrongText(problem).padding(.top, 12)
+            }
+            Button {
+                app.dismissSendProblem()
+                planner.makeLink()
+            } label: { BarLabel(text: waits ? "Working out the new times" : planner.linking ? "Making the link" : "Send a link", symbol: "link") }
                 .buttonStyle(OdyButtonStyle(.glow))
                 .disabled(waits || planner.linking)
                 .background { ShareMenu(handOver: planner.handOver, done: sent) }
@@ -52,11 +59,16 @@ struct ShareSheet: View {
                 Divider1()
                 ListRow(
                     symbol: "doc.text", title: "Save as PDF", detail: planner.exporting ? "Making it. This takes a few seconds." : "To print, or to read without a signal."
-                ) { planner.savePdf() }
+                ) {
+                    app.dismissSendProblem()
+                    planner.savePdf()
+                }
                 .disabled(planner.exporting)
             }
             .disabled(waits)
         }
+        .onAppear { app.dismissSendProblem() }
+        .onDisappear { app.dismissSendProblem() }
     }
 
     private func sent(_ sent: Bool) {

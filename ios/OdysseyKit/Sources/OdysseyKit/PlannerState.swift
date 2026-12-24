@@ -130,10 +130,12 @@ public struct Message: Identifiable {
     public var stopID: String?
     /// About the person's own day: only the three steps show it, not a sent day or a group trip.
     public var own: Bool
+    /// The trip that "Undo" or "Try again" is about. The message goes when another one is opened.
+    public var trip: String?
 
     public init(
         text: String, undo: (@MainActor () -> Void)? = nil, retry: (@MainActor () -> Void)? = nil,
-        action: Action? = nil, seconds: Int? = nil, stopID: String? = nil, own: Bool = false
+        action: Action? = nil, seconds: Int? = nil, stopID: String? = nil, own: Bool = false, trip: String? = nil
     ) {
         self.text = text
         self.undo = undo
@@ -142,6 +144,7 @@ public struct Message: Identifiable {
         self.seconds = seconds
         self.stopID = stopID
         self.own = own
+        self.trip = trip
     }
 }
 

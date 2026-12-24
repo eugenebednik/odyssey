@@ -13,15 +13,13 @@ struct MenuView: View {
     private var trips: TripModel { app.trips }
 
     /// Not the one that is on screen under the menu: its line would lead nowhere.
-    private var others: [Trip] { trips.trips.filter { !(trips.viewing && $0.code == trips.trip?.code) } }
-    /// The one opened last, while nothing more than its name is known.
-    private var opened: KnownTrip? { trips.opened.flatMap { last in trips.viewing || trips.trips.contains { $0.code == last.code } ? nil : last } }
+    private var others: [Trip] { trips.trips.filter { !(trips.viewing && trips.screen == .trip && $0.code == trips.trip?.code) } }
     private var left: KnownTrip? { trips.left.flatMap { left in trips.trips.contains { $0.code == left.code } ? nil : left } }
 
     var body: some View {
         SheetFrame(planner: planner, title: "Menu") {
             VStack(alignment: .leading, spacing: 26) {
-                if !others.isEmpty || opened != nil || left != nil { groupTrips }
+                if !others.isEmpty || !trips.alsoIn.isEmpty || left != nil { groupTrips }
                 if planner.keptUntil != nil {
                     section("Your day") { KeptLine(planner: planner).padding(.vertical, 4) }
                 }
@@ -67,12 +65,12 @@ struct MenuView: View {
                 if trip.code != others.first?.code { Divider1() }
                 ListRow(symbol: "person.2", title: trip.name, detail: trips.line(of: trip)) { open(trip.code) }
             }
-            if let opened {
-                if !others.isEmpty { Divider1() }
-                ListRow(symbol: "person.2", title: opened.name, detail: trips.line(of: opened)) { open(opened.code) }
+            ForEach(trips.alsoIn, id: \.code) { trip in
+                if !others.isEmpty || trip.code != trips.alsoIn.first?.code { Divider1() }
+                ListRow(symbol: "person.2", title: trip.name, detail: trips.line(of: trip)) { open(trip.code) }
             }
             if let left {
-                if !others.isEmpty || opened != nil { Divider1() }
+                if !others.isEmpty || !trips.alsoIn.isEmpty { Divider1() }
                 ListRow(symbol: "person.2", title: left.name, detail: "You left this trip. You can join again.") { open(left.code) }
             }
         }

@@ -449,7 +449,179 @@ struct AppTripDayTests {
         let same = await ending("2026-12-24", mine: .local("2026-12-24T10:00"))
         same.timers.now = Fixtures.moment("2026-12-25T05:00:01Z")
         same.trips.tick()
+        await settle()
         #expect(same.trips.over && same.app.tripToGoOn == nil)
+    }
+
+    @Test func tryingAgainSendsTheSameDayToTheSameTrip() async throws {
+        let friends = PlanLink(
+            id: "K7M2PQ4TXH", title: "Alfama", shareUrl: "https://odyssey.example/p/K7M2PQ4TXH", sharedAt: nil, expiresAt: "2027-01-22T17:40:00Z", plan: day("2026-12-30")
+        )
+        /// The host has planned one, with a trip in Porto and a link of a friend at hand.
+        func ready() async -> Phone {
+            let phone = await ending("2026-12-28", mine: .now)
+            phone.api.openedLinks.usual = { _ in friends }
+            phone.api.second = Fixtures.trip("AAAA2222", name: "Porto")
+            phone.passes.kept["AAAA2222"] = "pass-2"
+            return phone
+        }
+        func leave(_ phone: Phone, for other: String) async {
+            if other == "Porto" { await phone.trips.open(code: "AAAA2222") } else { phone.app.open(URL(string: "odyssey://p/K7M2PQ4TXH")!) }
+            await settle()
+        }
+        func mine(_ phone: Phone) -> [TripPlan] { phone.api.shared.asked.map(\.plan) }
+
+        for other in ["", "Porto", "a friend's day"] {
+            let phone = await ready()
+            phone.api.shared.fail(APIError.offline)
+            #expect(await phone.app.sendDay() == false)
+            #expect(phone.app.message?.text == "You seem to be offline.")
+            let again = try #require(phone.app.message?.retry)
+            if !other.isEmpty {
+                await leave(phone, for: other)
+                // It is not about what is on screen now.
+                #expect(phone.planner.message == nil)
+            }
+            again()
+            await settle()
+            #expect(phone.api.sharedIn == (other == "Porto" ? [code] : [code, code]))
+            #expect(Set(mine(phone).map(\.date)) == [Fixtures.date] && Set(mine(phone).map(\.stops.count)) == [2])
+            #expect(phone.trips.error == nil)
+        }
+
+        // They left before it had failed.
+        for other in ["Porto", "a friend's day"] {
+            let phone = await ready(), late = phone.api.shared.wait()
+            let sending = Task { await phone.app.sendDay() }
+            await settle()
+            await leave(phone, for: other)
+            late.reject(APIError.offline)
+            _ = await sending.value
+            #expect(phone.planner.message == nil && phone.trips.error == nil && !phone.trips.canRetry && !phone.app.isSending)
+            #expect(phone.api.sharedIn == [code])
+        }
+
+        // The day was changed or cleared since: there is another one to send, or none.
+        for clear in [true, false] {
+            let phone = await ready()
+            phone.api.shared.fail(APIError.offline)
+            await phone.app.sendDay()
+            if clear { phone.planner.clearDay() } else { phone.planner.removeStop(Fixtures.art.id) }
+            await phone.timers.advance(.seconds(2))
+            #expect(phone.planner.message?.retry == nil)
+        }
+    }
+
+    @Test func replacingADayThatGoesOnCanBeUndone() async throws {
+        func texts(_ phone: Phone) -> String? { phone.app.message?.text }
+        // The group's day is for tomorrow, which is the last one.
+        func sent() async throws -> (Phone, undo: @MainActor () -> Void) {
+            let phone = await ending("2026-12-24", mine: .local("2026-12-25T10:00"))
+            #expect(await phone.app.sendDay())
+            let message = try #require(phone.app.message)
+            #expect(message.text == "The group sees Fri, Dec 25 now, instead of Thu, Dec 24. The last day is now Fri, Dec 25.")
+            #expect(message.seconds == 12)
+            return (phone, try #require(message.undo))
+        }
+        let (phone, undo) = try await sent()
+        await phone.timers.advance(.seconds(11.9))
+        #expect(phone.app.message != nil)
+        // First the day, then the end of the trip.
+        let slow = phone.api.shared.wait()
+        undo()
+        await settle()
+        #expect(phone.api.shared.last?.plan == day("2026-12-24") && phone.api.lastDays.count == 0)
+        phone.api.setPlan(day("2026-12-24"))
+        slow.resolve(phone.api.trip)
+        await settle()
+        #expect(phone.trips.plan == day("2026-12-24"))
+        #expect(phone.api.lastDays.asked.map(\.lastDay) == ["2026-12-24"] && phone.trips.trip?.lastDay == "2026-12-24")
+        // Both in one message.
+        #expect(texts(phone) == "The group sees Thu, Dec 24 again. The last day is now Thu, Dec 24." && phone.app.message?.undo == nil)
+        await phone.timers.advance(.seconds(6.1))
+        #expect(phone.app.message == nil)
+
+        // The day could not be put back: that is tried again, and the end goes along.
+        let (offline, back) = try await sent()
+        offline.api.shared.fail(APIError.offline)
+        back()
+        await settle()
+        #expect(texts(offline) == "You seem to be offline." && offline.api.lastDays.count == 0)
+        offline.app.message?.retry?()
+        await settle()
+        #expect(offline.trips.plan == day("2026-12-24") && offline.trips.trip?.lastDay == "2026-12-24")
+        #expect(texts(offline) == "The group sees Thu, Dec 24 again. The last day is now Thu, Dec 24.")
+        // The day could, and its end could not: only that is left to do.
+        let (half, undoHalf) = try await sent()
+        half.api.lastDays.fail(APIError.offline)
+        undoHalf()
+        await settle()
+        #expect(texts(half) == "You seem to be offline." && half.trips.plan == day("2026-12-24"))
+        let count = half.api.shared.count
+        half.app.message?.retry?()
+        await settle()
+        #expect(half.api.shared.count == count && half.trips.trip?.lastDay == "2026-12-24" && half.trips.error == nil)
+        #expect(texts(half) == "The group sees Thu, Dec 24 again. The last day is now Thu, Dec 24.")
+
+        // Somebody has moved the end by hand since: that stays.
+        let (moved, undoMoved) = try await sent()
+        await moved.trips.changeLastDay(to: "2026-12-29")
+        undoMoved()
+        await settle()
+        #expect(moved.trips.plan == day("2026-12-24") && moved.trips.trip?.lastDay == "2026-12-29" && moved.api.lastDays.count == 1)
+        #expect(texts(moved) == "The group sees Thu, Dec 24 again.")
+        // Another trip is opened: the message goes, and what it offered with it.
+        let (other, undoOther) = try await sent()
+        other.api.second = Fixtures.trip("AAAA2222", name: "Porto")
+        other.passes.kept["AAAA2222"] = "pass-2"
+        await other.trips.open(code: "AAAA2222")
+        #expect(other.planner.message == nil)
+        undoOther()
+        await settle()
+        #expect(other.api.sharedIn == [code])
+
+        // It goes on, and the last day was no matter.
+        let long = await ending("2026-12-28", mine: .local("2026-12-25T10:00"))
+        await long.app.sendDay()
+        #expect(texts(long) == "The group sees Fri, Dec 25 now, instead of Mon, Dec 28.")
+        long.app.message?.undo?()
+        await settle()
+        #expect(long.trips.plan == day("2026-12-28") && long.api.lastDays.count == 0)
+        #expect(texts(long) == "The group sees Mon, Dec 28 again.")
+
+        // The day of the group is over, though its date is not; or it is the same date.
+        let over = await host()
+        over.trips.leaveView()
+        over.planner.clearDay()
+        await over.planDay(.local("2026-12-24T10:00"))
+        await over.app.sendDay()
+        #expect(over.api.shared.last?.plan.date == "2026-12-24")
+        #expect(texts(over) == "The group sees this day now." && over.app.message?.undo == nil)
+        let same = await ending("2026-12-24", mine: .local("2026-12-24T10:00"))
+        await same.app.sendDay()
+        #expect(texts(same) == "The group sees this day now." && same.app.message?.undo == nil)
+    }
+
+    /// The message strip lies under the sheet.
+    @Test func whatDidNotWorkInTheShareSheetIsSaidInIt() async {
+        let phone = await ending(Fixtures.date, now: "2026-12-24T15:00:00Z", mine: .now)
+        phone.planner.openSheet(.share)
+        phone.api.shared.fail(APIError.offline)
+        #expect(await phone.app.sendDay() == false)
+        #expect(phone.app.sendProblem == "That didn't work. You seem to be offline.")
+        #expect(phone.planner.message == nil && phone.trips.error == nil)
+        // Pressed again it is old news. The sheet is closed before the answer: then the strip says it.
+        let late = phone.api.shared.wait()
+        let sending = Task { await phone.app.sendDay() }
+        await settle()
+        #expect(phone.app.sendProblem == nil)
+        phone.planner.closeSheet()
+        late.reject(APIError.offline)
+        #expect(await sending.value == false)
+        #expect(phone.app.message?.text == "You seem to be offline." && phone.app.message?.retry != nil && phone.app.sendProblem == nil)
+        phone.app.message?.retry?()
+        await settle()
+        #expect(!phone.trips.over && phone.trips.plan?.date == "2026-12-24")
     }
 
     /// A day in Lisbon planned in New York, while nobody knows yet what time it is in Lisbon.

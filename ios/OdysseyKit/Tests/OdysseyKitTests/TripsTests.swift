@@ -97,20 +97,22 @@ struct TripStoresTests {
         }
     }
 
-    @Test func theTripOpenedLastIsKeptNextToItsPass() throws {
+    @Test func theTripsThisPhoneIsInAreKeptNextToTheirPasses() throws {
         try withDefaults { defaults in
             let passes = UserDefaultsTripPasses(defaults: defaults)
             passes.setPass("pass-1", for: "K7M2PQ4T")
             let trip = KnownTrip(code: "K7M2PQ4T", name: "A day out, Dec 23", until: Fixtures.moment("2026-12-24T05:00:00Z"))
-            passes.rememberOpened(trip)
+            let other = KnownTrip(code: "AAAA2222", name: "Porto")
+            passes.rememberOpened([trip, other])
             let again = UserDefaultsTripPasses(defaults: defaults)
             #expect(again.all() == ["K7M2PQ4T": "pass-1"])
-            #expect(again.opened() == trip)
-            // Kept by a version that did not know when it is over.
+            #expect(again.opened() == [trip, other])
+            // Kept by a version that knew of a single one, and not when it is over.
             defaults.set(Data(#"{"code":"K7M2PQ4T","name":"A day out, Dec 23"}"#.utf8), forKey: "odyssey.opened-trip")
-            #expect(again.opened() == KnownTrip(code: "K7M2PQ4T", name: "A day out, Dec 23"))
+            #expect(again.opened() == [KnownTrip(code: "K7M2PQ4T", name: "A day out, Dec 23")])
             again.clear()
-            #expect(again.opened() == nil && again.all().isEmpty)
+            #expect(again.opened().isEmpty && again.all().isEmpty)
+            #expect(defaults.data(forKey: "odyssey.opened-trip") == nil)
         }
     }
 

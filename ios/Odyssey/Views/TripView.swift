@@ -23,15 +23,7 @@ struct TripPage: View {
     private var planner: PlannerModel { app.planner }
     private var trips: TripModel { app.trips }
 
-    private enum Page: Equatable { case opening, invite(String), dead, trip, failed, gone }
-
-    private var page: Page {
-        if trips.opening { return .opening }
-        if let code = trips.joining { return .invite(code) }
-        if trips.dead { return .dead }
-        if trips.trip != nil { return .trip }
-        return trips.error != nil ? .failed : .gone
-    }
+    private var page: TripScreen { trips.screen }
 
     var body: some View {
         Group {
@@ -229,6 +221,7 @@ struct TripView: View {
     let showStop: (Int) -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.openURL) private var openURL
 
     private var planner: PlannerModel { app.planner }
     private var trips: TripModel { app.trips }
@@ -268,16 +261,19 @@ struct TripView: View {
     // MARK: The card
 
     private var nextStop: some View {
-        card {
+        let looked = trips.dayDone ? trips.card : nil
+        return card {
             if trips.awaitsNextDay {
                 name("This day is over")
                 Text("The next one shows here once it is added.").odyLine()
             } else if trips.next == .firstDay {
                 name("No plan yet")
                 Text("Plan a day and send it to the group.").odyLine()
-            } else if trips.alone, trips.card?.isNext != false {
+            } else if trips.alone, trips.dayDone || trips.card?.isNext != false {
                 name("Your trip is ready")
                 Text("Send the link to the people coming with you. They only type a name.").odyLine()
+            } else if trips.dayDone {
+                name("The day is done")
             } else if let card = trips.card {
                 Text(card.isNext ? "Next stop for everyone" : "Stop \(card.number)").odyQuiet()
                 name(card.stop.name)
@@ -291,15 +287,28 @@ struct TripView: View {
                         Task { await trips.setMode(other) }
                     }
                 }
-            } else if trips.dayDone {
-                name("The day is done")
             } else {
                 name("No plan yet")
                 Text("It shows here by itself when someone adds one.").odyLine()
             }
+            if let looked { lookedAt(looked) }
         }
         .scrollRow(Self.card(trips.card?.index ?? -1))
         .focusTarget(.item(Self.card(trips.card?.index ?? -1)))
+    }
+
+    /// A stop of a day that is over, to look back at: what is to be done next stays the same.
+    @ViewBuilder
+    private func lookedAt(_ card: TripCard) -> some View {
+        Divider1().padding(.vertical, 8)
+        Text("Stop \(card.number)").odyQuiet()
+        Text(card.stop.name).odyFont(16.5, .medium).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+        if let range = range(card) { range.odyLine() }
+        if let url = card.directions {
+            Button { openURL(url) } label: { Label("Directions", systemImage: Symbols.directions).labelStyle(TightLabelStyle()) }
+                .buttonStyle(LinkButtonStyle())
+                .padding(.bottom, -8)
+        }
     }
 
     private func card(@ViewBuilder _ content: () -> some View) -> some View {
@@ -348,8 +357,8 @@ struct TripView: View {
                 if trips.pins.count >= 2 { Button("Show everyone", action: showEveryone).buttonStyle(LinkButtonStyle()).fixedSize() }
             }
             .frame(minHeight: Theme.hitTarget)
-            ForEach(trip.members) { member in
-                if member.id != trip.members.first?.id { Divider1() }
+            ForEach(trips.members) { member in
+                if member.id != trips.members.first?.id { Divider1() }
                 row(member).scrollRow(member.id)
             }
             // Alone, it is what the bar is for.

@@ -45,6 +45,7 @@ public final class AppModel {
     }
 
     private func tripChanged() {
+        if let code = planner.message?.trip, code != trips.trip?.code { planner.dismissMessage() }
         // What the group sees, for "Send the new day to the group". Only the host is asked to.
         let group: PlannerModel.GroupPlan = trips.hosted.map { .hosting($0.sharedPlan?.plan, until: $0.lastDay) } ?? .noTrip
         if planner.groupPlan != group { planner.groupPlan = group }
@@ -132,21 +133,28 @@ public final class AppModel {
 
     // MARK: A day for the group
 
+    public typealias GroupDay = (title: String, plan: TripPlan)
+
     /// A trip is being started, or a day sent to it. The button says so, and hears no second press.
     public private(set) var isSending = false
+    /// Why the day could not be sent, for the sheet it was sent from.
+    public private(set) var sendProblem: String?
 
     /// What a trip starts with: the day of the link that is open, or this person's own.
-    public var groupDay: (title: String, plan: TripPlan)? {
+    public var groupDay: GroupDay? {
         links.openID != nil ? links.groupDay : planner.groupDay
     }
 
     /// Its clock becomes that of the whole trip, so while it is still being asked for it is waited for,
-    /// but no longer than a search would. Nil = there is no such day any more.
-    private func dayWithItsClock() async -> (title: String, plan: TripPlan)? {
-        guard let asked = groupDay else { return nil }
+    /// but no longer than a search would. Nil = there is no such day any more. `own` = never that of a
+    /// link, though one is open by now.
+    private func dayWithItsClock(own: Bool = false) async -> GroupDay? {
+        var isLink: Bool { !own && links.openID != nil }
+        var now: GroupDay? { isLink ? links.groupDay : planner.groupDay }
+        guard let asked = now else { return nil }
         guard asked.plan.timeZone == nil else { return asked }
-        if links.openID != nil { await links.zoneReady() } else { await planner.groupZoneReady() }
-        guard let day = groupDay, day.plan.date == asked.plan.date, day.plan.stops == asked.plan.stops else { return nil }
+        if isLink { await links.zoneReady() } else { await planner.groupZoneReady() }
+        guard let day = now, day.plan.date == asked.plan.date, day.plan.stops == asked.plan.stops else { return nil }
         return day
     }
 
@@ -163,22 +171,75 @@ public final class AppModel {
         return true
     }
 
-    /// "Send the new day to the group". The trip has a screen of its own, so when it did not work, that
-    /// has to be said here. False = it did not.
+    /// "Send the new day to the group". False = it was not sent, and why is said here.
     @discardableResult
     public func sendDay() async -> Bool {
-        guard !isSending else { return false }
+        guard let code = trips.trip?.code else { return false }
+        return await send(nil, to: code)
+    }
+
+    /// The day the group saw before, sent to it again by "Undo".
+    private struct Back {
+        var date: String
+        /// The last day of the trip, when the later day had moved it.
+        var end: (before: String, now: String)?
+    }
+
+    /// `given` = by "Try again" and "Undo": that day and that trip, whatever is open by now.
+    @discardableResult
+    private func send(_ given: GroupDay?, to code: String, back: Back? = nil) async -> Bool {
+        guard !isSending, trips.trip?.code == code else { return false }
         isSending = true
         defer { isSending = false }
         planner.dismissMessage()
-        let code = trips.trip?.code
+        sendProblem = nil
+        let mine = planner.day?.response
+        var day = given
+        if day == nil { day = await dayWithItsClock(own: true) }
         // It is for this group, and for no other that was opened meanwhile.
-        guard let day = await dayWithItsClock(), trips.trip?.code == code else { return false }
-        await trips.sharePlan(title: day.title, plan: day.plan, said: TripModel.groupSeesIt)
-        guard let error = trips.error else { return true }
+        guard let day, trips.trip?.code == code else { return false }
+        let said = back.map { TripModel.Said(text: "The group sees \(CalendarDay.text($0.date)) again.") } ?? said(of: day, to: code)
+        guard await trips.sharePlan(title: day.title, plan: day.plan, said: said) else {
+            return sayWhy(code, mine) { await $0.send(day, to: code, back: back) }
+        }
+        if let end = back?.end { return await putBack(end, of: code, said, mine) }
+        return true
+    }
+
+    /// The group sees one day at a time, and nobody else has the one that goes: so it can be put back.
+    private func said(of day: GroupDay, to code: String) -> TripModel.Said {
+        guard let date = day.plan.date, let (before, theirs) = trips.replaced(by: day.plan) else { return .init(text: TripModel.groupSeesIt) }
+        let back = Back(date: theirs, end: trips.trip?.lastDay.flatMap { $0 < date ? ($0, date) : nil })
+        return .init(text: "The group sees \(CalendarDay.text(date)) now, instead of \(CalendarDay.text(theirs)).") { [weak self] in
+            Task { await self?.send((before.title, before.plan), to: code, back: back) }
+        }
+    }
+
+    /// A trip must not go on longer because of a day that was taken back. Unless somebody has moved its end
+    /// by hand since.
+    @discardableResult
+    private func putBack(_ end: (before: String, now: String), of code: String, _ said: TripModel.Said, _ mine: DayPlan?) async -> Bool {
+        guard let trip = trips.trip, trip.code == code, trip.lastDay == end.now else { return true }
+        if await trips.changeLastDay(to: end.before, said: said) { return true }
+        return sayWhy(code, mine) { await $0.putBack(end, of: code, said, mine) }
+    }
+
+    /// The trip has a screen of its own, so what did not work on the steps has to be said here: in the
+    /// sheet it was asked in, or with "Try again" on the message strip. Always false, but for a trip that is
+    /// gone or was left: there is nothing more to say about that one.
+    private func sayWhy(_ code: String, _ mine: DayPlan?, again: @escaping @MainActor (AppModel) async -> Void) -> Bool {
+        guard trips.trip?.code == code, let error = trips.error else { return true }
         trips.dismissError()
-        planner.tell(Message(text: error, retry: { [weak self] in Task { await self?.sendDay() } }))
+        if planner.sheet == .share {
+            sendProblem = "That didn't work. \(error)"
+        } else if links.openID == nil, planner.day?.response == mine, planner.dayWork == .none {
+            planner.tell(Message(text: error, retry: { [weak self] in Task { if let self { await again(self) } } }, trip: code))
+        }
         return false
+    }
+
+    public func dismissSendProblem() {
+        sendProblem = nil
     }
 
     // MARK: Links
@@ -193,6 +254,8 @@ public final class AppModel {
             links.close()
             Task { await trips.open(code: code) }
         case .plan(let id):
+            // "Try again" about their own day would read as if it were about the one that opens.
+            if planner.message?.trip != nil, planner.message?.retry != nil { planner.dismissMessage() }
             trips.leaveView()
             Task { await links.open(id: id) }
         }

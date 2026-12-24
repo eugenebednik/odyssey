@@ -381,6 +381,8 @@ final class FakeAPI: OdysseyAPI, TripAPI {
         if let lastDay = trip.lastDay, let date = sent.plan.date, date > lastDay { end(on: date, sent.plan.timeZone ?? "UTC") }
         return trip
     }
+    /// Which trips a day was sent to.
+    private(set) var sharedIn: [String] = []
     lazy var unshared = Endpoint<Void, Trip> { [unowned self] in
         setPlan(nil)
         return trip
@@ -497,7 +499,10 @@ final class FakeAPI: OdysseyAPI, TripAPI {
     func changeLastDay(code: String, pass: String, lastDay: String, timeZone: String) async throws -> TripAnswer {
         answer(try await lastDays.answer((lastDay, timeZone)))
     }
-    func sharePlan(code: String, pass: String, title: String, plan: TripPlan) async throws -> TripAnswer { answer(try await shared.answer((title, plan))) }
+    func sharePlan(code: String, pass: String, title: String, plan: TripPlan) async throws -> TripAnswer {
+        sharedIn.append(code)
+        return answer(try await shared.answer((title, plan)))
+    }
     func unsharePlan(code: String, pass: String) async throws -> TripAnswer { answer(try await unshared.answer(())) }
     func memberRoute(code: String, pass: String, origin: Coordinate, mode: TravelMode, localTime: String, stopIndex: Int?) async throws -> MemberRoute {
         try await routes.answer(RouteAsked(origin: origin, mode: mode, localTime: localTime, stopIndex: stopIndex))

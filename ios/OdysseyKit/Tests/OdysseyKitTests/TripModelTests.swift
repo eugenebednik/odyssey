@@ -39,15 +39,20 @@ final class FakeSurroundings: TripSurroundings {
 /// Used from the main actor only.
 final class MemoryPasses: TripPassStoring, @unchecked Sendable {
     var kept: [String: String] = [:]
-    var last: KnownTrip?
+    var known: [KnownTrip] = []
+    /// The one opened last.
+    var last: KnownTrip? {
+        get { known.first }
+        set { known = newValue.map { [$0] } ?? [] }
+    }
     func pass(for code: String) -> String? { kept[code] }
     func setPass(_ pass: String?, for code: String) { kept[code] = pass }
     func all() -> [String: String] { kept }
-    func opened() -> KnownTrip? { last }
-    func rememberOpened(_ trip: KnownTrip?) { last = trip }
+    func opened() -> [KnownTrip] { known }
+    func rememberOpened(_ trips: [KnownTrip]) { known = trips }
     func clear() {
         kept = [:]
-        last = nil
+        known = []
     }
 }
 
@@ -650,8 +655,8 @@ struct TwoTripsTests {
         #expect(model.trip?.code == porto.code && model.switchState == .on && isOnTheMapOfPorto(rig))
     }
 
-    /// The first was deleted meanwhile: nothing is left to take off, and nobody has to hear of it here.
-    @Test func aFirstTripThatIsGoneIsForgottenWithoutAWord() async {
+    /// The first was deleted meanwhile: nothing is left to take off, and that is as good as done.
+    @Test func aFirstTripThatIsGoneIsForgotten() async {
         for answer in [ended, gone, notMember] {
             let rig = await inBoth(), model = rig.model
             await share(rig)
@@ -660,8 +665,275 @@ struct TwoTripsTests {
             await rig.timers.advance(.seconds(20))
             #expect(rig.api.stops.count == 1)
             #expect(rig.passes.kept == [porto.code: "pass-2"])
-            #expect(model.trip?.code == porto.code && rig.around.told.isEmpty && !model.dead)
+            #expect(model.trip?.code == porto.code && rig.around.texts == ["You're off the map of SoHo, Dec 23."] && !model.dead)
         }
+    }
+
+    @Test func goingToAnotherTripIsSaid() async {
+        let said = ["You're off the map of SoHo, Dec 23."]
+        let rig = await inBoth(), model = rig.model
+        await share(rig)
+        await model.open(code: porto.code)
+        await rig.timers.advance(.seconds(20))
+        #expect(rig.around.texts == said)
+
+        // Once it is true, and not before.
+        let slow = await inBoth()
+        await share(slow)
+        for _ in 0..<2 { slow.api.stops.fail(APIError.offline) }
+        await slow.model.open(code: porto.code)
+        await settle()
+        #expect(slow.yours != nil && slow.around.texts.isEmpty)
+        await slow.tick()
+        #expect(slow.around.texts.isEmpty)
+        await slow.tick()
+        #expect(slow.yours == nil && slow.around.texts == said)
+        await slow.timers.advance(.seconds(20))
+        #expect(slow.around.texts == said)
+
+        // Back in the first before it was: its switch says how things are.
+        let back = await inBoth()
+        await share(back)
+        back.api.stops.fail(APIError.offline)
+        await back.model.open(code: porto.code)
+        await back.model.open(code: code)
+        await back.timers.advance(.seconds(20))
+        #expect(back.yours == nil && back.around.texts.isEmpty)
+
+        // Nobody saw them, though they had turned it on.
+        for on in [true, false] {
+            let quiet = await inBoth()
+            if on { quiet.model.startSharing() }
+            await quiet.model.open(code: porto.code)
+            await quiet.timers.advance(.seconds(20))
+            #expect(quiet.around.texts.isEmpty && quiet.api.stops.count == (on ? 1 : 0))
+        }
+
+        // Whoever has signed out is told nothing, and nor is whoever is next.
+        let out = await inBoth()
+        await share(out)
+        for _ in 0..<2 { out.api.stops.fail(APIError.offline) }
+        await out.model.open(code: porto.code)
+        await settle()
+        await out.model.signOut()
+        await out.timers.advance(.seconds(20))
+        #expect(out.yours == nil && out.around.texts.isEmpty)
+    }
+
+    /// The invite, or why it could not be opened: never the trip they are in, in its place.
+    @Test func anInviteShowsAlsoInAnotherTrip() async {
+        let rig = await inBoth(), model = rig.model
+        rig.passes.kept[porto.code] = nil
+        await settle()
+        let ways = rig.api.routes.count
+        let slow = rig.api.openness.wait()
+        let opening = Task { await model.open(code: porto.code) }
+        await settle()
+        #expect(model.screen == .opening)
+        slow.reject(APIError.offline)
+        await opening.value
+        #expect(model.trip?.code == code)
+        #expect(model.screen == .failed && model.error == "You seem to be offline.")
+        await model.retry()
+        #expect(model.screen == .invite(porto.code))
+        await rig.timers.advance(.seconds(20))
+        #expect(model.screen == .invite(porto.code) && model.trip?.code == code)
+        rig.around.here = here.offset(north: 900)
+        model.keepRoute()
+        await settle()
+        #expect(rig.api.routes.count == ways)
+
+        // Back: they are in the first as before.
+        model.leaveView()
+        #expect(model.strip == "You're in a group trip: SoHo, Dec 23")
+        await model.open(code: code)
+        #expect(model.screen == .trip)
+        // Or in the second.
+        await model.open(code: porto.code)
+        rig.api.joins.next(TripResponse(trip: porto, tripToken: "pass-guest"))
+        await model.join(code: porto.code, displayName: "Ana")
+        #expect(model.screen == .trip && model.trip?.code == porto.code)
+
+        // A dead one says so.
+        await model.open(code: code)
+        rig.passes.kept[porto.code] = nil
+        rig.api.openness.usual = { _ in false }
+        await model.open(code: porto.code)
+        #expect(model.screen == .dead && model.trip?.code == code)
+    }
+
+    /// "Try again" on the screen of the second would leave it, end it, or take its day off.
+    @Test(arguments: ["leave", "end", "the day off", "the last day", "a day"])
+    func nothingAskedForInTheFirstIsTriedAgainInTheSecond(_ what: String) async {
+        // It fails or works once the second is open, or fails while that one is being opened.
+        for (works, during) in [(false, false), (true, false), (false, true)] {
+            let rig = await inBoth(), model = rig.model, api = rig.api
+            func finish<Value>(_ later: Later<Value>, _ value: Value) {
+                if works { later.resolve(value) } else { later.reject(APIError.offline) }
+            }
+            let answer: () -> Void, asking: Task<Void, Never>
+            switch what {
+            case "leave", "end":
+                let later = what == "end" ? api.ends.wait() : api.leaves.wait()
+                answer = { finish(later, true) }
+                asking = Task { if what == "end" { await model.end() } else { await model.leave() } }
+            default:
+                let later = what == "the day off" ? api.unshared.wait() : what == "a day" ? api.shared.wait() : api.lastDays.wait()
+                answer = { finish(later, api.trip) }
+                asking = Task {
+                    switch what {
+                    case "the day off": await model.unsharePlan()
+                    case "a day": await model.sharePlan(title: "SoHo", plan: day)
+                    default: await model.changeLastDay(to: "2026-12-28")
+                    }
+                }
+            }
+            await settle()
+            let second = during ? api.tripsRead.wait() : nil
+            let opening = Task { await model.open(code: porto.code) }
+            await settle()
+            answer()
+            await asking.value
+            second?.resolve(porto)
+            await opening.value
+            await settle()
+            #expect(model.trip?.code == porto.code && model.screen == .trip && model.viewing)
+            #expect(model.error == nil && !model.canRetry)
+            #expect(rig.passes.kept[porto.code] == "pass-2")
+            #expect((rig.passes.kept[code] == nil) == (works && ["leave", "end"].contains(what)))
+        }
+    }
+
+    /// It went to the trip that was open once the list of trips was there.
+    @Test func theDayATripIsStartedAroundGoesToThatTrip() async {
+        let rig = TripRig(signedIn: true), model = rig.model
+        rig.passes.kept[porto.code] = "pass-2"
+        rig.api.second = porto
+        let list = rig.api.mine.wait()
+        let starting = Task { await model.createAround(name: "SoHo", title: "SoHo", plan: day) }
+        await settle()
+        #expect(rig.api.sharedIn == [code])
+        await model.open(code: porto.code)
+        list.resolve([])
+        _ = await starting.value
+        #expect(rig.api.sharedIn == [code] && model.trip?.code == porto.code)
+    }
+
+    // MARK: The way back to both
+
+    private func ending(_ trip: Trip, on lastDay: String) -> Trip {
+        var trip = trip
+        trip.lastDay = lastDay
+        trip.timeZone = Fixtures.newYorkZone
+        trip.endsAt = Fixtures.midnight(after: lastDay, Fixtures.newYorkZone)
+        return trip
+    }
+
+    /// In SoHo until the 28th, and in Porto until `lastDay`: opened one after the other, as a guest.
+    private func oneAfterTheOther(_ lastDay: String) async -> TripRig {
+        let rig = TripRig(trip: ending(TripRig.guestTrip(nil), on: "2026-12-28"))
+        rig.api.clock = { [timers = rig.timers] in timers.now }
+        rig.api.second = ending(Fixtures.trip(porto.code, name: "Porto", host: false), on: lastDay)
+        rig.passes.kept = [code: "pass-1", porto.code: "pass-2"]
+        await rig.model.open(code: code)
+        await rig.model.open(code: porto.code)
+        rig.model.leaveView()
+        return rig
+    }
+
+    private func reopened(_ before: TripRig) async -> TripRig {
+        let rig = TripRig(trip: before.api.trip, now: before.timers.now)
+        rig.api.clock = { [timers = rig.timers] in timers.now }
+        rig.api.second = before.api.second
+        rig.passes.kept = before.passes.kept
+        rig.passes.known = before.passes.known
+        rig.model.begin()
+        await rig.model.restore()
+        return rig
+    }
+
+    @Test func aTripThatIsOverDoesNotHideOneThatGoesOn() async {
+        let inSoHo = "You're in a group trip: SoHo, Dec 23"
+        let rig = await oneAfterTheOther("2026-12-20"), model = rig.model
+        #expect(model.over && model.trip?.code == porto.code)
+        #expect(model.strip == inSoHo && model.running?.code == code)
+        #expect(rig.passes.known.map(\.code) == [code])
+        #expect(model.alsoIn.map(\.name) == ["SoHo, Dec 23"] && model.trips.map(\.name) == ["Porto"])
+        #expect(model.alsoIn.map(model.line(of:)) == ["You're in this trip."])
+        // Nobody asks for the one that is over because of it.
+        let looks = rig.api.tripsRead.count
+        await rig.timers.advance(.seconds(20))
+        #expect(rig.api.tripsRead.count == looks)
+        // Closed and opened again, the one that goes on is open.
+        let again = await reopened(rig)
+        #expect(again.model.trip?.code == code && again.model.strip == inSoHo)
+
+        // It goes with its own end.
+        rig.timers.now = Fixtures.moment("2026-12-29T05:00:00Z")
+        model.tick()
+        #expect(model.strip == nil && model.alsoIn.isEmpty)
+        #expect(!rig.passes.known.contains { $0.code == code })
+    }
+
+    @Test func aSecondTripThatGoesOnKeepsTheWayBackToTheFirst() async {
+        let rig = await oneAfterTheOther("2026-12-26"), model = rig.model
+        #expect(rig.passes.known.map(\.code) == [porto.code, code])
+        #expect(rig.passes.known.map(\.until) == [Fixtures.moment("2026-12-27T05:00:00Z"), Fixtures.moment("2026-12-29T05:00:00Z")])
+        #expect(model.strip == "You're in a group trip: Porto")
+        #expect(model.alsoIn.map(\.code) == [code])
+        // Closed and opened again: the one opened last, and nobody is taken off any map for that.
+        let again = await reopened(rig)
+        #expect(again.model.trip?.code == porto.code && again.model.alsoIn.map(\.code) == [code])
+        await settle()
+        #expect(again.api.stops.count == 0)
+        // The other one opened, it is the first.
+        await again.model.open(code: code)
+        #expect(again.passes.known.map(\.code) == [code, porto.code] && again.model.alsoIn.map(\.code) == [porto.code])
+        // Its host has it in the list of the account.
+        again.api.isSignedIn = true
+        again.api.mine.usual = { [porto] _ in [porto] }
+        await again.model.restore()
+        #expect(again.model.alsoIn.isEmpty && again.model.trips.map(\.code) == [code, porto.code])
+
+        // The end of the one that is open brings the other to the strip; so does leaving it.
+        rig.timers.now = Fixtures.moment("2026-12-27T05:00:00Z")
+        await model.refresh()
+        model.tick()
+        #expect(model.over && model.running?.code == code)
+        for gone in [false, true] {
+            let left = await oneAfterTheOther("2026-12-26")
+            if gone {
+                left.api.tripsRead.usual = { _ in throw ended }
+                await left.model.refresh()
+            } else {
+                await left.model.leave()
+            }
+            #expect(left.model.trip == nil && left.model.running?.code == code)
+            #expect(left.passes.known.map(\.code) == [code])
+            await left.model.signOut()
+            #expect(left.passes.known.isEmpty && left.model.running == nil && left.model.alsoIn.isEmpty)
+        }
+
+        // The newest was deleted while Odyssey was closed: the other one is found.
+        let closed = TripRig(trip: rig.api.trip)
+        closed.passes.kept = rig.passes.kept
+        closed.passes.known = [KnownTrip(code: porto.code, name: "Porto"), KnownTrip(code: code, name: "SoHo, Dec 23")]
+        closed.api.tripsRead.fail(ended)
+        closed.model.begin()
+        await closed.model.restore()
+        #expect(closed.model.trip?.code == code && closed.passes.known.map(\.code) == [code])
+        #expect(closed.around.texts.isEmpty)
+
+        // Neither could be asked for since Odyssey was closed: on to a third, they are taken off both.
+        let third = TripRig()
+        third.passes.kept = [code: "pass-1", porto.code: "pass-2", "BBBB3333": "pass-3"]
+        third.passes.known = closed.passes.known + [KnownTrip(code: porto.code, name: "Porto")]
+        third.model.begin()
+        third.api.tripsRead.next(Fixtures.trip("BBBB3333", name: "Rome"))
+        await third.model.open(code: "BBBB3333")
+        await settle()
+        #expect(Set(third.api.stops.asked.map(\.pass)) == ["pass-1", "pass-2"])
+        #expect(third.passes.known.map(\.code) == ["BBBB3333", code, porto.code])
     }
 
     @Test func signingOutStopsEveryTrip() async {
@@ -775,6 +1047,45 @@ struct TripSwitchTests {
         slow.resolve(rig.api.trip)
         for tap in off { await tap.value }
         #expect(rig.api.stops.count == 1)
+    }
+
+    /// The answer to the switch-off is about the press before.
+    @Test(arguments: ["finding", "paused"])
+    func offAndOnAgainStaysOn(_ from: String) async {
+        let rig = from == "paused" ? await TripRig.onTheMap() : await TripRig.hosting(), model = rig.model
+        let slow: Later<Trip>
+        if from == "paused" {
+            rig.goQuiet()
+            await model.refresh()
+            slow = rig.api.positions.wait()
+        } else {
+            slow = rig.api.positions.wait()
+            model.startSharing()
+        }
+        await rig.move()
+        #expect(model.switchState == (from == "paused" ? .paused : .waiting))
+        let answer = rig.api.stops.wait()
+        let off = Task { await model.stopSharing() }
+        await settle()
+        model.startSharing()
+        // First the answer to the position, which has them on the map, then the one to the switch-off.
+        rig.api.put(fix)
+        slow.resolve(rig.api.trip)
+        await settle()
+        #expect(model.wanted && rig.api.stops.count == 1)
+        rig.api.put(nil)
+        answer.resolve(rig.api.trip)
+        await off.value
+        #expect(model.wanted && model.switchState == .waiting)
+        await model.refresh()
+        #expect(model.wanted && model.switchState == .waiting)
+        await rig.move()
+        await rig.timers.advance(.seconds(60))
+        #expect(model.switchState == .on && rig.yours != nil && rig.api.stops.count == 1)
+        // Off is off all the same.
+        await model.stopSharing()
+        await rig.timers.advance(.seconds(20))
+        #expect(model.switchState == .off && rig.yours == nil)
     }
 
     @Test func lostByTheOthersWhileItIsOnTheNextPositionGoesOutAtOnce() async {
@@ -1433,6 +1744,47 @@ struct TripEndTests {
         rig.leftTrips.kept = KnownTrip(code: code, name: "SoHo, Dec 23")
         await rig.model.restore()
         #expect(rig.model.left?.code == code)
+    }
+
+    @Test func aTripThatWasLeftIsForgottenAtItsEnd() async throws {
+        let end = Fixtures.moment("2026-12-29T05:00:00Z")
+        func left() async -> TripRig {
+            let rig = TripRig(trip: TripRig.guestTrip())
+            rig.api.end(on: "2026-12-28", Fixtures.newYorkZone)
+            rig.passes.kept[code] = "pass-1"
+            await rig.model.open(code: code)
+            await rig.model.leave()
+            #expect(rig.leftTrips.kept == KnownTrip(code: code, name: "SoHo, Dec 23", until: end))
+            rig.model.offScreen()
+            return rig
+        }
+        // At every return.
+        let rig = await left()
+        rig.timers.now = end.addingTimeInterval(-1)
+        await rig.model.backOnScreen()
+        #expect(rig.model.left?.code == code)
+        rig.timers.now = end
+        await rig.model.backOnScreen()
+        #expect(rig.model.left == nil && rig.leftTrips.kept == nil)
+        // "Join again" may still stand there, and says what became of it.
+        rig.api.joins.fail(gone)
+        try #require(rig.around.told.last?.action).run()
+        await settle()
+        #expect(rig.around.texts.last == "Your group trip is over.")
+
+        // As the Menu opens.
+        let menu = await left()
+        menu.timers.now = end
+        await menu.model.menuOpened()
+        #expect(menu.model.left == nil && menu.leftTrips.kept == nil)
+
+        // As Odyssey is started. Of one from an earlier version nobody knows.
+        for (until, stays) in [(end, false), (end.addingTimeInterval(1), true), (nil, true)] {
+            let start = TripRig(now: end)
+            start.leftTrips.kept = KnownTrip(code: code, name: "SoHo, Dec 23", until: until)
+            await start.model.restore()
+            #expect((start.model.left != nil) == stays && (start.leftTrips.kept != nil) == stays)
+        }
     }
 
     @Test func joinAgainWithoutAConnectionKeepsTheOffer() async {
