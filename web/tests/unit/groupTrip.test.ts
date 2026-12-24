@@ -1121,6 +1121,24 @@ describe('starting a trip', () => {
     expect(t.trip.plan.value).toEqual(DAY)
   })
 
+  it.each([
+    ['no connection', offline],
+    ['that trip has ended', ended],
+  ])('whatWentWrongInAnotherTripIsNotSaidInThisOne: %s', async (_, wrong) => {
+    const t = await hosting()
+    let answer = () => {}
+    t.api.sharePlan.mockImplementationOnce(() => new Promise<never>((_, no) => { answer = () => void wrong().catch(no) }))
+    const sent = t.trip.sharePlan('SoHo', DAY)
+    t.api.trip.mockResolvedValue({ trip: makeTrip({ code: 'AAAABBBB', name: 'The other one' }) })
+    t.passes.set('AAAABBBB', 'pass-other')
+    await t.trip.open('AAAABBBB')
+    answer()
+    expect(await sent).toBe(false)
+    expect(t.trip.trip.value?.name).toBe('The other one')
+    expect(t.trip.error.value).toBeNull()
+    expect(t.trip.dead.value).toBe(false)
+  })
+
   it('draws only those with something to draw', async () => {
     const t = await hosting({ trip: { members: [makeMember({ sharing: true, position: { ...HERE, accuracyM: 10, at: '2026-12-23T18:29:00Z' } }), BEN, { ...BEN, id: 'member-cleo', displayName: 'Cleo', sharing: true }] } })
     // Cleo has it on but has gone quiet: in the list, not on the map.

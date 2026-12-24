@@ -1108,7 +1108,8 @@ export function createGroupTrip(deps: TripDeps) {
   async function change(ask: (held: Seat) => Promise<TripAnswer>, again: () => Promise<void>, said: Said | null = null, held = seat.value): Promise<boolean> {
     if (!held) return false
     const since = breaks
-    const changed = await guard(() => ask(held), again, held.code)
+    // What went wrong in a trip that is not open any more is not said on the page of another one.
+    const changed = await guard(() => ask(held), again, held.code, () => seat.value === null || seat.value.code === held.code)
     if (changed === null) return false
     await took(changed, held, since, true, said)
     return true
