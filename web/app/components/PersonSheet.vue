@@ -40,7 +40,7 @@ async function doIt(what: () => Promise<boolean>) {
         v-if="iAmHost" :label="`Remove ${name} from the trip`" :detail="`${name} is out at once, and the link lets nobody new in.`" data-test="remove"
         @click="planner.openSheet('removePerson')"
       />
-      <OptionButton v-if="reports" :label="`Keep ${name} in the trip`" detail="The report goes." data-test="keep" @click="doIt(() => trips.dismissReports(person))" />
+      <OptionButton v-if="reports" :label="`Keep ${name} in the trip`" detail="Everything is fine. The report is deleted." data-test="keep" @click="doIt(() => trips.dismissReports(person))" />
       <OptionButton
         v-if="!iAmHost && !person.isHost" :label="`Report ${name}`" :detail="`${trips.host?.displayName ?? 'Whoever'} started the trip and reads it. ${name} isn't told.`" data-test="report"
         @click="planner.openSheet('report')"

@@ -230,6 +230,8 @@ defineExpose({ showStop })
 .ody-people .ody-list-row, .ody-trip-day .ody-list-row { gap: 0.75rem; min-height: 3.375rem; }
 .ody-people > li { display: flex; align-items: center; }
 .ody-people .ody-list-row { flex: 1; min-width: 0; }
+/* One's own row has no such button: "Show" stands under the others all the same. */
+.ody-people:has(.ody-more) > li:not(:has(.ody-more)) { padding-right: 2.125rem; }
 .ody-more { flex: none; display: grid; place-items: center; width: 44px; height: 44px; margin-right: -0.625rem; border-radius: 12px; color: var(--ody-text-3); }
 .ody-more:hover { background: rgba(233, 233, 237, 0.07); }
 .ody-people small.ody-warn { color: var(--ody-warn); }

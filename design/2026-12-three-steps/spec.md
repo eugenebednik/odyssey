@@ -784,7 +784,7 @@ Sign in with Apple is not in the Android app (decided the same day). It shows `S
 **The organizer** reads what was reported, never by whom:
 
 - Anywhere: `Somebody reported Sam.` with `Look`, which opens the trip and the sheet of that person. Of a day: `Somebody reported the day.` with `Look`.
-- The row says `Reported: offensive name or words` in the warning colour. The sheet begins with the same sentence, then `Remove Sam from the trip` and `Keep Sam in the trip` (forgets the reports), and after those the usual list.
+- The row says `Reported: offensive name or words` in the warning colour. The sheet begins with the same sentence, then `Remove Sam from the trip` and `Keep Sam in the trip`: `Everything is fine. The report is deleted.`, and after those the usual list.
 - A day that was reported says so over its stops, with `Take this day off the trip` and `Keep it`.
 
 **After a removal** the strip says `Sam is out of the trip.` In place of `Invite more people` the organizer reads `The link lets nobody new in.` with `Let people join again`. For everybody else `Invite more people` is gone until then. Whoever was removed reads `You're not in this trip any more.`
