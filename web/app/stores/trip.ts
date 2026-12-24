@@ -1,14 +1,21 @@
 import { defineStore } from 'pinia'
-import { getCurrentScope, onScopeDispose, shallowRef, watch } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { browserApi, browserDayStore, leftTrips, onForgottenElsewhere, openTrips, tripPasses, watchDevicePosition } from '~/lib/browserDeps'
+import { sharedDayFrom } from '~/lib/dayPlan'
 import { createGroupTrip } from '~/lib/groupTrip'
 import { usePlannerStore } from '~/stores/planner'
 import type { TripPlan } from '~/types/api'
 import { deviceZone } from '~/utils/time'
 
 /** What a trip is started with: what to call it at first, and the day everybody sees. */
-export interface TripStart { name: string, title: string, plan: TripPlan }
+export interface TripStart {
+  name: string
+  title: string
+  plan: TripPlan
+  /** Waits, briefly, for the clock at the place: the end of the trip is read by it. `plan` has it then. */
+  clock: () => Promise<unknown>
+}
 
 /**
  * Wires the group-trip state machine (lib/groupTrip.ts, testable without a browser) to the
@@ -58,6 +65,22 @@ export const useTripStore = defineStore('trip', () => {
    */
   const startWith = shallowRef<TripStart | null>(null)
 
+  /** "Your day" is on its way to the group, or waits for the clock it goes by. */
+  const sendingDay = ref(false)
+  /** False = it did not work, which `error` says, or another trip has been opened meanwhile. */
+  async function sendDay(): Promise<boolean> {
+    const { day, dayTexts } = planner
+    const code = trip.trip.value?.code
+    if (!day || !dayTexts || sendingDay.value || trip.busy.value) return false
+    sendingDay.value = true
+    try {
+      const zone = await planner.dayZone()
+      return trip.trip.value?.code === code && await trip.sharePlan(dayTexts.title, sharedDayFrom(day.response, zone))
+    } finally {
+      sendingDay.value = false
+    }
+  }
+
   // What `start()` sets going belongs to the store, not to the page that happened to call it.
   const scope = getCurrentScope()!
   let started = false
@@ -77,14 +100,18 @@ export const useTripStore = defineStore('trip', () => {
     // are somewhere; and again once they are somewhere else.
     watch(() => planner.here, trip.keepRoute)
     // Seeing a trip is reason enough to know the way to it, but not to ask for the location: only
-    // where that is allowed already.
-    watch([trip.trip, trip.viewing, () => planner.permission], ([open, viewing, permission]) => {
-      if (open && viewing && permission === 'granted') planner.follow()
-    }, { immediate: true })
+    // where that is allowed already. Afterwards nobody looks where they are, unless the planner's place is
+    // just that. Sharing has a watch of its own.
+    const needsWay = computed(() => trip.trip.value !== null && trip.viewing.value && !trip.over.value && planner.permission === 'granted')
+    const followForWay = () => {
+      if (needsWay.value) planner.follow()
+      else if (planner.place === null || planner.placeSource !== 'device') planner.unfollow()
+    }
+    watch(needsWay, followForWay, { immediate: true })
     // What the group sees, for "Send the new day to the group". Only the host is asked to, and only
     // while the trip goes on.
     watch([trip.trip, trip.running], ([open, running]) => {
-      planner.groupPlan = open?.youAreHost && running ? { plan: open.sharedPlan?.plan ?? null } : null
+      planner.groupPlan = open?.youAreHost && running ? { plan: open.sharedPlan?.plan ?? null, lastDay: open.lastDay } : null
     }, { immediate: true })
 
     // What went wrong is said on the trip's page, or in the sheet it was asked in. Anywhere else (a day
@@ -104,7 +131,10 @@ export const useTripStore = defineStore('trip', () => {
       trip.offScreen()
     }
     const visible = () => {
-      if (gone) void trip.backOnScreen()
+      if (gone) {
+        void trip.backOnScreen()
+        followForWay()
+      }
       gone = false
     }
     const onVisibility = () => (document.visibilityState === 'hidden' ? hidden() : visible())
@@ -120,5 +150,5 @@ export const useTripStore = defineStore('trip', () => {
     })
   }
 
-  return { ...trip, startWith, start }
+  return { ...trip, startWith, start, sendingDay, sendDay }
 })

@@ -45,6 +45,8 @@ const today = computed(() => {
 })
 const rangeOf = (stop: TripStop) => (stop.arrive && stop.depart ? formatClockRange(stop.arrive, stop.depart, planner.timeFormat) : null)
 
+const hasTimes = computed(() => trips.stopRows.some((row) => row.time !== null))
+
 const card = computed(() => {
   const of = trips.card
   if (!of) return null
@@ -97,6 +99,9 @@ defineExpose({ showStop })
       <template v-if="trips.over">
         <h2 class="ody-next-name" tabindex="-1">The trip is over.</h2>
         <p class="ody-sub">Nobody is on the map any more.</p>
+        <p v-if="trip.youAreHost" class="ody-sub">
+          Going on? <button type="button" class="ody-inline" data-test="go-on" @click="planner.openSheet('lastDay')">Change the last day.</button>
+        </p>
       </template>
       <template v-else-if="alone && (!card || card.isNext)">
         <h2 class="ody-next-name" tabindex="-1">Your trip is ready</h2>
@@ -121,9 +126,10 @@ defineExpose({ showStop })
       <template v-else-if="trips.dayDone"><h2 class="ody-next-name" tabindex="-1">The day is done</h2></template>
       <template v-else>
         <h2 class="ody-next-name" tabindex="-1">No plan yet</h2>
-        <p class="ody-sub">It shows here by itself when someone adds one.</p>
+        <p class="ody-sub">{{ trip.youAreHost ? 'Plan a day and send it to the group.' : 'It shows here by itself when someone adds one.' }}</p>
       </template>
     </section>
+    <p v-if="hasTimes && trips.clockThere" class="ody-mut ody-there" data-test="there">These are the times there. It's {{ trips.clockThere }} there now.</p>
 
     <SharingSwitch v-if="!trips.over" />
 
@@ -196,6 +202,7 @@ defineExpose({ showStop })
 .ody-trip-problem > p { flex: 1 1 12rem; }
 .ody-trip-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 0.75rem; min-height: 2.125rem; }
 .ody-trip-head > .ody-link { margin: -0.3125rem 0; }
+.ody-there { margin: 0 0 0.5625rem; padding: 0 0.875rem; }
 .ody-until { margin: 0.375rem 0; }
 .ody-people > .is-hot, .ody-trip-day > .is-hot { background: rgba(145, 132, 217, 0.1); box-shadow: -8px 0 rgba(145, 132, 217, 0.1), 8px 0 rgba(145, 132, 217, 0.1); }
 .ody-people .ody-list-row, .ody-trip-day .ody-list-row { gap: 0.75rem; min-height: 3.375rem; }

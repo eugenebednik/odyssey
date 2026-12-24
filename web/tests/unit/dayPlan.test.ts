@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { dayHasPassed, isLongBefore, isSameDay, lastDays, legBetween, minutesInto, nextStopIndex, sharedDayFrom, stopRequest, timeline, withNotes } from '~/lib/dayPlan'
+import { dayHasPassed, isFarFrom, isSameDay, lastDays, legBetween, minutesInto, nextStopIndex, sharedDayFrom, stopRequest, timeline, withNotes } from '~/lib/dayPlan'
 import type { PlanRequest } from '~/types/api'
 import { answerPlan, ART, DATE, DESIGN, KITCHEN, MARKET, NEW_YORK_ZONE, PARK, SOHO } from '../fixtures'
 
@@ -97,10 +97,14 @@ describe('the last day of a trip', () => {
     expect(dayHasPassed({ stops: late }, '2026-12-27T02:00')).toBe(false)
   })
 
-  it('a day more than a week before it is no day of the trip', () => {
-    const trip = { date: '2026-12-31', mode: 'walk' as const, stops: [] }
-    expect([isLongBefore('2026-12-23', trip), isLongBefore('2026-12-24', trip), isLongBefore('2027-02-01', trip)]).toEqual([true, false, false])
-    expect([isLongBefore('2026-12-23', null), isLongBefore('2026-12-23', { ...trip, date: undefined })]).toEqual([false, false])
+  it('a day more than a week before or after it is no day of the trip', () => {
+    const plan = { date: '2026-12-31', mode: 'walk' as const, stops: [] }
+    const far = (date: string, trip: Partial<Parameters<typeof isFarFrom>[1]>) => isFarFrom(date, { plan, lastDay: null, ...trip })
+    expect([far('2026-12-23', {}), far('2026-12-24', {}), far('2027-02-01', {})]).toEqual([true, false, false])
+    expect([far('2026-12-23', { plan: null }), far('2026-12-23', { plan: { ...plan, date: undefined } })]).toEqual([false, false])
+    // The last day counts for the other side, and not the day on the trip.
+    const until = { lastDay: '2027-01-02' }
+    expect([far('2027-01-09', until), far('2027-01-10', until), far('2027-01-10', { ...until, plan: null })]).toEqual([false, true, true])
   })
 })
 

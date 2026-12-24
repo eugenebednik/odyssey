@@ -13,11 +13,12 @@ import { ApiError, describeError } from '~/lib/apiClient'
 import { browserApi } from '~/lib/browserDeps'
 import { minutesInto, nextStopIndex, timeline } from '~/lib/dayPlan'
 import { EMPTY_SCENE, type MapScene } from '~/lib/mapScene'
+import { waitForZone } from '~/lib/planner'
 import { usePlannerStore } from '~/stores/planner'
 import { useTripStore } from '~/stores/trip'
 import type { PlanLink } from '~/types/api'
 import { directionsUrl, plural, TRAVEL_LABEL } from '~/utils/format'
-import { formatClockRange, formatDate, toLocalTime } from '~/utils/time'
+import { formatClockRange, formatDate, isTimeZone, toLocalTime } from '~/utils/time'
 
 // A day somebody sent as a link. It is "Your day" to look at: the stops and their times, without
 // anything to change, and without where it started, which a link never says.
@@ -55,16 +56,16 @@ const mode = computed(() => plan.value?.mode ?? 'walk')
 
 // — the clock at the place. The link does not say which one that is, so it is asked for, once it matters. —
 const zone = ref<string | null>(null)
-let zoneAsked = false
-async function askZone() {
+let zoneAsked: Promise<void> | null = null
+async function askZone(): Promise<void> {
   const first = stops.value[0]
-  if (!first || zoneAsked) return
-  zoneAsked = true
-  try {
-    zone.value = (await api.context(first, toLocalTime(new Date()))).timeZone
-  } catch {
-    // Then the clock of this phone has to do. Whoever is there has the right one.
-  }
+  if (!first || zone.value !== null) return
+  // Without an answer the clock of this phone has to do: whoever is there has the right one. The next one
+  // who needs it asks again.
+  zoneAsked ??= api.context(first, toLocalTime(new Date())).then(({ timeZone }) => {
+    if (isTimeZone(timeZone)) zone.value = timeZone
+  }, () => {}).finally(() => (zoneAsked = null))
+  await zoneAsked
 }
 /** It moves on with the planner's clock, which may be another one but ticks at the same moments. */
 const now = computed(() => {
@@ -137,7 +138,7 @@ function startTrip() {
 watch([link, zone], () => {
   if (!link.value) return
   const { title, plan: { date, stops: all } } = link.value
-  trips.startWith = { name: title.slice(0, 60), title, plan: { date: date ?? null, mode: mode.value, timeZone: zone.value, stops: all } }
+  trips.startWith = { name: title.slice(0, 60), title, plan: { date: date ?? null, mode: mode.value, timeZone: zone.value, stops: all }, clock: () => waitForZone(askZone()) }
 })
 
 onMounted(() => {

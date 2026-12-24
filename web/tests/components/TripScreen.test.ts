@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import PlannerScreen from '~/components/PlannerScreen.vue'
 import TripScreen from '~/components/TripScreen.vue'
-import { DATE, makeMember, SOHO } from '../fixtures'
+import { DATE, LISBON_ZONE, makeMember, SOHO } from '../fixtures'
 import { failure, focused, glowing, NEVER, openPage, words, type Page, type PageOptions } from './page'
 import { asGuest, asHost, at, awayAndBack, CODE, HOST, openTrip, PATH, planOf, read, routeTo, SAM, STOPS } from './tripPage'
 
@@ -157,6 +157,27 @@ describe('the trip', () => {
     expect(over.find('main').exists()).toBe(false)
   })
 
+  it('aTripWithoutADayAsksTheHostForOne', async () => {
+    // Also before anybody has joined: there is nothing to invite them to yet.
+    for (const members of [[makeMember(), { ...SAM, isYou: false }], [makeMember()]]) {
+      const page = await openTrip(asHost({ sharedPlan: null, members }))
+      expect(read(page.find('card'))).toBe('No plan yet Plan a day and send it to the group.')
+      expect(glowing(page)).toEqual(['Plan a day'])
+      await page.press('main')
+      expect([window.location.pathname, page.planner.when]).toEqual(['/', { kind: 'now' }])
+    }
+  })
+
+  it('theTimesThereAreExplained', async () => {
+    const lisbon = planOf()
+    const page = await openTrip(asGuest({ sharedPlan: { ...lisbon, plan: { ...lisbon.plan, timeZone: LISBON_ZONE } } }))
+    expect(words(page.find('there'))).toBe("These are the times there. It's 5:40 PM there now.")
+    expect((await openTrip(asGuest())).find('there').exists()).toBe(false)
+    // No times on it, so nothing to explain.
+    const bare = planOf(STOPS.map(({ name, lat, lng }) => ({ name, lat, lng })))
+    expect((await openTrip(asGuest({ sharedPlan: { ...bare, plan: { ...bare.plan, timeZone: LISBON_ZONE } } }))).find('there').exists()).toBe(false)
+  })
+
   it('takes the way and the button away with the day, and says who did not', async () => {
     const page = await openTrip(asGuest())
     page.answers[PATH] = { trip: asGuest({ sharedPlan: null }) }
@@ -248,7 +269,18 @@ describe('a trip of several days', () => {
       expect(host.find('invite-more').exists()).toBe(true)
       await host.press('main')
       expect(window.location.pathname).toBe('/')
+      // theNextDayIsPlannedForTheNextDay
+      expect(host.planner.when).toEqual({ kind: 'at', local: '2026-12-24T10:00' })
+      expect(host.planner.whenCell.text).toBe('Tomorrow, 10\u00a0AM')
     }
+  })
+
+  it('aTripThatIsOverCanGoOn', async () => {
+    const page = await openTrip(asHost(OVER))
+    expect(read(page.find('card'))).toBe('The trip is over. Nobody is on the map any more. Going on? Change the last day.')
+    expect(glowing(page)).toEqual(['Plan a day of my own'])
+    await page.press('go-on')
+    await focused('When does the trip end?')
   })
 
   it('sharingStopsTheMomentTheTripIsOver', async () => {
@@ -269,7 +301,7 @@ describe('a trip of several days', () => {
   it('is over for a host who was alone in it, too, and a later day makes it go on', async () => {
     const alone = { members: [makeMember()] }
     const page = await openTrip(asHost({ ...OVER, ...alone, lastDay: '2026-12-22' }))
-    expect(read(page.find('card'))).toBe('The trip is over. Nobody is on the map any more.')
+    expect(read(page.find('card'))).toBe('The trip is over. Nobody is on the map any more. Going on? Change the last day.')
     expect(glowing(page)).toEqual(['Plan a day of my own'])
     await page.press('change-last-day')
     expect(lastDay(page).value).toBe(DATE)
@@ -409,6 +441,17 @@ describe('leaving, ending, taking the day off', () => {
     expect(localStorage.getItem(`odyssey.trip.${CODE}`)).toBeNull()
     expect(page.planner.message).toMatchObject({ text: 'You left the trip. The same link lets you back in.', action: { label: 'Join again' } })
     expect(page.planner.sheet).toBeNull()
+  })
+
+  it('leavingATripThatIsOverPromisesNothing', async () => {
+    const page = await openTrip(asGuest({ over: true }))
+    await page.press('leave')
+    await focused('Leave this trip?')
+    expect(read(page.find('sheet'))).toBe('Leave this trip? Your name is deleted from the trip. Stay Leave the trip')
+    await page.press('question-yes')
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/'))
+    expect([page.planner.message?.text, page.planner.message?.action]).toEqual(['You left the trip.', undefined])
+    expect(localStorage.getItem('odyssey.left-trip')).toBeNull()
   })
 
   it('stays, and says why, when leaving did not work', async () => {

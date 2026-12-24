@@ -11,14 +11,15 @@ const trips = useTripStore()
 
 const QUESTIONS = {
   leaveTrip: {
-    title: 'Leave this trip?', text: 'Your name and place on the map are deleted. You can join again with the same link.',
+    // Nobody gets into a trip that is over: then there is no way back.
+    title: 'Leave this trip?', text: () => (trips.over ? 'Your name is deleted from the trip.' : 'Your name and place on the map are deleted. You can join again with the same link.'),
     no: 'Stay', yes: 'Leave the trip', run: trips.leave,
   },
   endTrip: {
-    title: 'End the trip for everyone?', text: "The link stops working, and everyone's place on the map is deleted. This can't be undone.",
+    title: 'End the trip for everyone?', text: () => "The link stops working, and everyone's place on the map is deleted. This can't be undone.",
     no: 'Keep the trip', yes: 'End it for everyone', run: trips.end,
   },
-  removePlan: { title: 'Take the day off for everyone?', text: null, no: 'Keep it', yes: 'Take it off', run: trips.unsharePlan },
+  removePlan: { title: 'Take the day off for everyone?', text: () => null, no: 'Keep it', yes: 'Take it off', run: trips.unsharePlan },
 }
 const asked = QUESTIONS[planner.sheet as keyof typeof QUESTIONS]
 const wrong = computed(() => (trips.error ? `That didn't work. ${trips.error}` : null))
@@ -37,7 +38,7 @@ async function yes() {
 
 <template>
   <ChoiceSheet :title="asked.title">
-    <p v-if="asked.text" class="ody-sub">{{ asked.text }}</p>
+    <p v-if="asked.text()" class="ody-sub">{{ asked.text() }}</p>
     <p v-if="wrong" class="ody-wrong" role="alert" data-test="question-wrong">{{ wrong }}</p>
     <template #foot>
       <button type="button" class="btn" data-test="question-no" @click="planner.closeSheet()">{{ asked.no }}</button>

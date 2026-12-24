@@ -207,6 +207,45 @@ describe('the pin and the screen', () => {
   })
 })
 
+it('theLocationIsNotWatchedForNothing', async () => {
+  localStorage.setItem(`odyssey.trip.${CODE}`, 'pass-1')
+  const planner = usePlannerStore()
+  const trips = useTripStore()
+  planner.start()
+  planner.setPlace(SOHO)
+  void trips.start()
+  await trips.open(CODE)
+  await flushPromises()
+  // For the way to the group, also after a moment in another tab.
+  expect(position).toHaveLength(1)
+  show('hidden')
+  expect(position).toHaveLength(0)
+  show('visible')
+  await flushPromises()
+  expect(position).toHaveLength(1)
+  // Its page is closed: nobody needs to know any more.
+  trips.leaveView()
+  await flushPromises()
+  expect(position).toHaveLength(0)
+  await trips.open(CODE)
+  await flushPromises()
+  expect(position).toHaveLength(1)
+  // It is over.
+  trip = { ...trip, over: true }
+  await trips.refresh()
+  await flushPromises()
+  expect(position).toHaveLength(0)
+  // The planner begins where the person is: then it is needed for that, trip or no trip.
+  planner.useDevice()
+  await flushPromises()
+  expect(position).toHaveLength(1)
+  trips.leaveView()
+  show('hidden')
+  show('visible')
+  await flushPromises()
+  expect(position).toHaveLength(1)
+})
+
 describe('sharing and the screen', () => {
   async function inTrip() {
     localStorage.setItem(`odyssey.trip.${CODE}`, 'pass-1')
@@ -259,7 +298,7 @@ describe('sharing and the screen', () => {
   it('the host is asked to send a day the group does not have yet, a guest is not', async () => {
     const trips = await inTrip()
     const planner = usePlannerStore()
-    expect(planner.groupPlan).toEqual({ plan: null })
+    expect(planner.groupPlan).toEqual({ plan: null, lastDay: null })
     trip = { ...trip, youAreHost: false }
     await trips.refresh()
     await flushPromises()

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import PlannerScreen from '~/components/PlannerScreen.vue'
-import { ANA, makeTrip } from '../fixtures'
+import { ANA, LISBON_ZONE, makeContext, makeTrip } from '../fixtures'
 import { failure, focused, glowing, openPage, withList, words, type Page, type PageOptions } from './page'
 import { asGuest, asHost, CODE, openTrip, PATH } from './tripPage'
 
@@ -181,6 +181,18 @@ describe('group trips in the menu', () => {
     expect(page.view.findAll('[data-test=menu-trip]').map(words)).toEqual(['Lisbon weekend1 person, until Dec 28', 'PortoOver'])
   })
 
+  it('theMenuShowsTheTripAsItIs', async () => {
+    const page = await open({ stored: SIGNED_IN, answers: { '/v1/trips': { trips: [MINE] } } })
+    const asked = () => page.asked.filter((a) => a.what === 'GET /v1/trips').length
+    expect(words(page.find('menu-trip'))).toBe('Lisbon weekend1 person, until Jan 22')
+    const before = asked()
+    await page.press('close')
+    // Changed since, on another device.
+    page.answers['/v1/trips'] = { trips: [{ ...MINE, name: 'Lisbon, a week', over: true }] }
+    await page.press('menu')
+    expect([asked(), words(page.find('menu-trip'))]).toEqual([before + 1, 'Lisbon, a weekOver'])
+  })
+
   it('do not name the one that is on screen under it', async () => {
     const page = await openTrip(asGuest())
     await page.press('menu')
@@ -213,6 +225,40 @@ describe('"Go together as a group"', () => {
     // Where the day starts is nobody's business; when it does is a time and says no place.
     expect(Object.keys(put.plan).sort()).toEqual(['date', 'mode', 'startTime', 'stops', 'timeZone'])
     expect(JSON.stringify(put)).not.toContain('origin')
+  })
+
+  it('startingATripWaitsForTheClockThere', async () => {
+    const posts = (page: Page) => page.asked.filter((a) => a.what === 'POST /v1/trips').map((a) => a.body)
+    const pressed = async () => {
+      localStorage.clear()
+      const page = await withDay({ stored: SIGNED_IN, answers: { ...start, '/v1/context': makeContext({ timeZone: null }) } })
+      await page.press('share')
+      await page.press('go-together')
+      let know!: (answer: unknown) => void
+      page.answers['/v1/context'] = new Promise((resolve) => (know = resolve))
+      for (let press = 0; press < 2; press++) await page.view.get('#ody-trip-form').trigger('submit')
+      await page.settle()
+      expect([words(page.find('trip-start')), page.find('trip-start').attributes('aria-disabled'), posts(page)]).toEqual(['Starting the trip…', 'true', []])
+      return { page, know }
+    }
+    const { page, know } = await pressed()
+    know(makeContext({ timeZone: LISBON_ZONE }))
+    await page.settle()
+    expect(posts(page)).toEqual([{ name: 'A day out, Dec 23', lastDay: '2026-12-23', timeZone: LISBON_ZONE }])
+    expect(page.asked.find((a) => a.what === `PUT ${PATH}/plan`)?.body).toMatchObject({ plan: { timeZone: LISBON_ZONE } })
+
+    // There it is the day after already, and the day planned here is over: the trip cannot end before it begins.
+    const far = await pressed()
+    far.know(makeContext({ timeZone: 'Asia/Tokyo' }))
+    await far.page.settle()
+    expect(posts(far.page)).toMatchObject([{ lastDay: '2026-12-24', timeZone: 'Asia/Tokyo' }])
+
+    // Closed meanwhile: they have thought better of it.
+    const closed = await pressed()
+    await closed.page.press('close')
+    closed.know(makeContext({ timeZone: LISBON_ZONE }))
+    await closed.page.settle()
+    expect(posts(closed.page)).toEqual([])
   })
 
   it('takes the suggested name when the field was emptied', async () => {

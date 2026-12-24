@@ -121,6 +121,7 @@ export const SCREENS: Screen[] = [
   { name: 'trip, another stop', open: async (p) => { await p.view.findAll('[data-test=trip-stop] button')[2]!.trigger('click') }, glow: 'Directions to stop 3', ...tripPage(asGuest()) },
   { name: 'trip, the host is alone', open: nothing, glow: 'Send the invite', ...tripPage(asHost({ members: [makeMember()] })) },
   { name: 'trip, no plan', open: nothing, glow: null, ...tripPage(asGuest({ sharedPlan: null })) },
+  { name: 'trip, no plan, the host', open: nothing, glow: 'Plan a day', ...tripPage(asHost({ sharedPlan: null })) },
   { name: 'trip, the menu', open: (p) => p.press('menu'), glow: null, ...tripPage(asGuest()) },
   { name: 'leave the trip', open: (p) => p.press('leave'), glow: null, ...tripPage(asGuest()) },
   { name: 'end the trip', open: (p) => p.press('end'), glow: null, ...tripPage(asHost()) },

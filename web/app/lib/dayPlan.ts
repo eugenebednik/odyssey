@@ -76,8 +76,9 @@ export function lastDays(day: TimedDay | null, now: LocalTime): { first: string;
   return { first, until: first > until ? first : until }
 }
 
-/** More than a week before the day the group sees: planned as if there were no trip yet. */
-export const isLongBefore = (mine: string, theirs: TripPlan | null) => !!theirs?.date && addDays(mine, 7) < theirs.date
+/** More than a week before the day the group sees, or after the last day of the trip: planned as if there were no trip. */
+export const isFarFrom = (mine: string, { plan, lastDay }: { plan: TripPlan | null; lastDay: string | null }) =>
+  (!!plan?.date && addDays(mine, 7) < plan.date) || (lastDay !== null && addDays(lastDay, 7) < mine)
 
 /**
  * What a trip or a link keeps of a day: the stops and their times. Never where it starts, which can

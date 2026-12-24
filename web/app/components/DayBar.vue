@@ -3,7 +3,6 @@ import { computed } from 'vue'
 import BottomBar from '~/components/BottomBar.vue'
 import { usePlannerStore } from '~/stores/planner'
 import { useTripStore } from '~/stores/trip'
-import { sharedDayFrom } from '~/lib/dayPlan'
 
 // Step 3: the one next thing, as the planner sees it (`mainAction`).
 const planner = usePlannerStore()
@@ -12,12 +11,16 @@ const trips = useTripStore()
 const ICONS = { directions: 'go', directionsBack: 'go', share: 'share', sendToGroup: 'group', stop: undefined, retry: undefined, update: undefined, newDay: undefined } as const
 const icon = computed(() => (planner.mainAction ? ICONS[planner.mainAction.kind] : undefined))
 
+const text = computed(() => {
+  const next = planner.mainAction!
+  if (next.kind === 'retry' && planner.retryIn > 0) return `Try again in ${planner.retryIn} s`
+  return next.kind === 'sendToGroup' && trips.sendingDay ? 'Sending the new day' : next.text
+})
+
 /** The trip store says how it went. */
-async function tellGroup() {
-  const { day, dayTexts } = planner
-  if (!day || trips.busy) return
+function tellGroup() {
   planner.dismissMessage()
-  await trips.sharePlan(dayTexts!.title, sharedDayFrom(day.response, day.basis.zone ?? planner.zone))
+  void trips.sendDay()
 }
 
 function press() {
@@ -27,7 +30,7 @@ function press() {
     case 'update': return void planner.makeDay()
     case 'newDay': return planner.clearDay()
     case 'share': return planner.openSheet('share')
-    case 'sendToGroup': return void tellGroup()
+    case 'sendToGroup': return tellGroup()
     case 'directions': case 'directionsBack': return planner.setOff()
   }
 }
@@ -35,9 +38,9 @@ function press() {
 
 <template>
   <BottomBar
-    v-if="planner.mainAction" :action="planner.mainAction.kind" :text="planner.retryIn > 0 && planner.mainAction.kind === 'retry' ? `Try again in ${planner.retryIn} s` : planner.mainAction.text"
+    v-if="planner.mainAction" :action="planner.mainAction.kind" :text="text"
     :detail="planner.mainAction.kind === 'directions' ? planner.mainAction.name : undefined" :href="'url' in planner.mainAction ? planner.mainAction.url : undefined"
-    :icon="icon" :glow="planner.mainAction.kind !== 'stop'" :disabled="(planner.mainAction.kind === 'retry' && planner.retryIn > 0) || (planner.mainAction.kind === 'sendToGroup' && trips.busy)"
+    :icon="icon" :glow="planner.mainAction.kind !== 'stop'" :disabled="(planner.mainAction.kind === 'retry' && planner.retryIn > 0) || (planner.mainAction.kind === 'sendToGroup' && (trips.busy || trips.sendingDay))"
     @press="press"
   />
 </template>

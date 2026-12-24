@@ -1,5 +1,6 @@
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import type { When } from '~/lib/planner'
 import { parseEntry } from '~/lib/trail'
 import { usePlannerStore } from '~/stores/planner'
 
@@ -61,9 +62,9 @@ export function useWayOut() {
     else void router.push('/')
   }
 
-  /** To plan something new. When an old day made room for it, the steps it was planned in have nothing to show. */
-  function toNewDay(): void {
-    if (planner.makeRoom()) void router.push('/')
+  /** To plan something new, for `next` if that is known. When an old day made room for it, the steps it was planned in have nothing to show. */
+  function toNewDay(next: When | null = null): void {
+    if (planner.makeRoom(next)) void router.push('/')
     else toPlanner()
   }
 

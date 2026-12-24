@@ -65,8 +65,8 @@ watch(state, (now, before) => {
   if (now === 'gone') void way.out()
 }, { flush: 'post' })
 
-/** The host of a trip that goes on after the day on it: planning the next one is what comes next. */
-const plansNext = computed(() => trips.awaitsNextDay && trips.trip?.youAreHost === true)
+/** The host of a trip that goes on after the day on it, or that has none: planning one is what comes next. */
+const plansNext = computed(() => trips.trip?.youAreHost === true && !trips.over && (trips.awaitsNextDay || trips.plan === null))
 const alone = computed(() => trips.members.length === 1 && trips.trip?.youAreHost === true && !trips.over && !plansNext.value)
 const ownDay = computed(() => planner.day !== null || planner.picks.length > 0)
 function myDay() {
@@ -123,9 +123,9 @@ const again = () => void (trips.canRetry ? trips.retry() : trips.open(code))
       @everyone="look({ kind: 'everyone' })" @stop="openStop" @invite="send" @leave="way.toPlanner"
     />
     <template v-if="trips.over || alone || plansNext || trips.card" #bar>
-      <BottomBar v-if="trips.over" text="Plan a day of my own" glow @press="way.toNewDay" />
+      <BottomBar v-if="trips.over" text="Plan a day of my own" glow @press="way.toNewDay()" />
       <BottomBar v-else-if="alone" text="Send the invite" icon="share" glow @press="send" />
-      <BottomBar v-else-if="plansNext" text="Plan the next day" glow @press="way.toNewDay" />
+      <BottomBar v-else-if="plansNext" :text="trips.plan ? 'Plan the next day' : 'Plan a day'" glow @press="way.toNewDay(trips.plan ? trips.nextWhen : null)" />
       <BottomBar
         v-else-if="trips.card" :text="trips.card.isNext ? 'Directions to the group' : `Directions to stop ${trips.card.number}`" :detail="trips.card.stop.name"
         :href="trips.card.directions" icon="go" glow

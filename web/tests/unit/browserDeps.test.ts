@@ -347,9 +347,12 @@ describe('tidyUp', () => {
     expect(openTrips.read()).toBeNull()
     expect(leftTrips.read()?.name).toBe('Lisbon')
 
-    openTrips.write({ code: 'K7M2PQ4T', name: 'SoHo', passed: true })
+    openTrips.write({ code: 'K7M2PQ4T', name: 'SoHo', endsAt: '2026-12-24T05:00:00Z' })
     tidyUp(NOW)
-    expect(openTrips.read()).toEqual({ code: 'K7M2PQ4T', name: 'SoHo', passed: true })
+    expect(openTrips.read()).toEqual({ code: 'K7M2PQ4T', name: 'SoHo', endsAt: '2026-12-24T05:00:00Z' })
+    // As an earlier Odyssey wrote it: its name is known, and its end is asked for.
+    localStorage.setItem('odyssey.open-trip', JSON.stringify({ code: 'K7M2PQ4T', name: 'SoHo', passed: true, endsAt: 5 }))
+    expect(openTrips.read()).toEqual({ code: 'K7M2PQ4T', name: 'SoHo' })
   })
 
   it('a day that is over goes too, and one that is not stays', () => {

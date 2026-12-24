@@ -10,7 +10,7 @@ import ChoiceSheet from '~/components/ChoiceSheet.vue'
 import { useLeaveSheet } from '~/composables/usePages'
 import { isTouch } from '~/lib/browserDeps'
 import { copyText } from '~/lib/clipboard'
-import { isLongBefore } from '~/lib/dayPlan'
+import { isFarFrom } from '~/lib/dayPlan'
 import { usePlannerStore } from '~/stores/planner'
 import { useTripStore } from '~/stores/trip'
 
@@ -101,11 +101,22 @@ async function savePdf() {
 }
 
 // — a trip —
+/** The day belongs to the time of the trip that is open. */
+const near = computed(() => !!trips.trip && !(planner.day && isFarFrom(planner.day.response.date, { plan: trips.plan, lastDay: trips.trip.lastDay })))
 /** Whoever has started a trip goes together already: a second one would leave the others in the first. */
-const hosted = computed(() => {
-  if (!trips.trip?.youAreHost || !trips.running || (planner.day && isLongBefore(planner.day.response.date, trips.plan))) return null
-  return `/t/${encodeURIComponent(trips.running.code)}`
-})
+const hosted = computed(() => (near.value && trips.trip!.youAreHost && trips.running ? `/t/${encodeURIComponent(trips.running.code)}` : null))
+/** Their trip is over, and with this day it goes on. */
+const goesOn = computed(() => near.value && trips.canGoOn && !!planner.day && planner.day.response.date > trips.trip!.lastDay!)
+async function sendOn() {
+  if (waits.value || trips.busy || trips.sendingDay) return
+  wrong.value = null
+  const sent = await trips.sendDay()
+  // Closed meanwhile: then the strip says how it went.
+  if (planner.sheet !== 'share') return
+  if (sent) return planner.closeSheet()
+  if (trips.error) wrong.value = `That didn't work. ${trips.error}`
+  trips.dismissError()
+}
 function goTogether() {
   if (!waits.value) planner.openSheet(trips.isSignedIn ? 'tripName' : 'signIn')
 }
@@ -122,10 +133,17 @@ function goTogether() {
           <AppIcon name="group" /><span>Open your group trip<small>{{ trips.running!.name }}</small></span><AppIcon name="forward" small />
         </a>
       </li>
-      <li v-else>
+      <li v-if="goesOn">
+        <button type="button" class="ody-list-row" :aria-disabled="waits || trips.busy || trips.sendingDay" data-test="send-on" @click="sendOn">
+          <AppIcon name="group" />
+          <span>Send it to {{ trips.trip!.name }}<small>{{ trips.sendingDay ? 'Sending the new day.' : 'The trip goes on with the same people.' }}</small></span>
+          <AppIcon name="forward" small />
+        </button>
+      </li>
+      <li v-if="!hosted">
         <button type="button" class="ody-list-row" :aria-disabled="waits" data-test="go-together" @click="goTogether">
           <AppIcon name="group" />
-          <span>Go together as a group<small>Everyone sees this day and, if they want, each other on the map.{{ trips.isSignedIn ? '' : " You sign in, they don't." }}</small></span>
+          <span>Go together as a group<small v-if="goesOn">Starts a new trip with a new link.</small><small v-else>Everyone sees this day and, if they want, each other on the map.{{ trips.isSignedIn ? '' : " You sign in, they don't." }}</small></span>
           <AppIcon name="forward" small />
         </button>
       </li>

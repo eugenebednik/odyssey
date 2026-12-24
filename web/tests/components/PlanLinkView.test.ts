@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import PlanLinkView from '~/components/PlanLinkView.vue'
 import PlannerScreen from '~/components/PlannerScreen.vue'
 import type { PlanLink } from '~/types/api'
-import { ART, LISBON_ZONE, makeContext, makePlanLink } from '../fixtures'
+import { ART, LISBON_ZONE, makeContext, makePlanLink, makeTrip } from '../fixtures'
 import { failure, focused, glowing, NEVER, openPage, withList, words, type Page, type PageOptions } from './page'
 
 const ID = 'TEFMWCXEPR'
@@ -102,6 +102,38 @@ describe('on from a day somebody sent', () => {
     expect(page.trips.startWith).toMatchObject({ name: 'SoHo, Dec 23', title: 'SoHo, Dec 23', plan: { date: '2026-12-23', mode: 'walk', timeZone: 'America/New_York', stops: makePlanLink().plan.stops } })
     page.view.unmount()
     expect(page.trips.startWith).toBeNull()
+  })
+
+  it('startingATripWaitsForTheClockThere', async () => {
+    const trip = makeTrip()
+    const trips = (body: unknown) => (body ? { trip, tripToken: 'pass' } : { trips: [] })
+    const page = await open(makePlanLink(), { wide: true, stored: { 'odyssey.auth': 'signed-in' }, answers: { '/v1/trips': trips, '/v1/trips/K7M2PQ4T/plan': { trip } } })
+    const sent = (what: string) => page.asked.filter((a) => a.what === what).map((a) => a.body)
+    let know!: (answer: unknown) => void
+    page.answers['/v1/context'] = new Promise((resolve) => (know = resolve))
+    await page.press('start-group')
+    await page.view.get('#ody-trip-form').trigger('submit')
+    await page.settle()
+    expect([words(page.find('trip-start')), sent('POST /v1/trips')]).toEqual(['Starting the trip…', []])
+    know(makeContext({ timeZone: LISBON_ZONE }))
+    await page.settle()
+    expect(sent('POST /v1/trips')).toMatchObject([{ timeZone: LISBON_ZONE }])
+    expect(sent('PUT /v1/trips/K7M2PQ4T/plan')).toMatchObject([{ plan: { timeZone: LISBON_ZONE } }])
+  })
+
+  it('anEmptyAnswerAboutTheClockIsAskedAgain', async () => {
+    const page = await open(makePlanLink(), { answers: { '/v1/context': makeContext({ timeZone: null }) } })
+    expect(zoneAsked(page)).toHaveLength(1)
+    // When the trip is wanted, and once more when it is started.
+    page.answers['/v1/context'] = new Error('offline')
+    await page.press('start-group')
+    expect(zoneAsked(page)).toHaveLength(2)
+    page.answers['/v1/context'] = makeContext({ timeZone: LISBON_ZONE })
+    await page.trips.startWith!.clock()
+    expect([page.trips.startWith!.plan.timeZone, zoneAsked(page).length]).toEqual([LISBON_ZONE, 3])
+    // Now it is known.
+    await page.trips.startWith!.clock()
+    expect(zoneAsked(page)).toHaveLength(3)
   })
 
   it('whoever has a day of their own goes back to it', async () => {

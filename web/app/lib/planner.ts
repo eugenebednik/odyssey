@@ -12,7 +12,7 @@ import {
   monthDay, timePart, toLocalTime, type LocalTime, type TimeFormat,
 } from '~/utils/time'
 import { ApiError, type ApiClient } from './apiClient'
-import { isLongBefore, isSameDay, legBetween, minutesInto, nextStopIndex, sharedDayFrom, stopRequest, timeline, withNotes } from './dayPlan'
+import { isFarFrom, isSameDay, legBetween, minutesInto, nextStopIndex, sharedDayFrom, stopRequest, timeline, withNotes } from './dayPlan'
 import { isOver, keptUntil as keptUntilDate, NOT_KEPT, STORED_DAY_VERSION, type DayStore, type StoredDay } from './dayStore'
 import { decodePolyline } from './polyline'
 import { distanceMeters } from './radar'
@@ -291,6 +291,14 @@ const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.
 const idsOf = (venues: readonly Venue[]) => venues.map((v) => v.id)
 const without = <T>(record: Record<string, T>, keep: (id: string) => boolean) => Object.fromEntries(Object.entries(record).filter(([id]) => keep(id)))
 
+/** The answer about the clock at a place, for as long as anybody should be kept waiting for it. */
+export async function waitForZone(asked: Promise<unknown>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const patience = new Promise<void>((resolve) => (timer = setTimeout(resolve, ZONE_WAIT_MS)))
+  await Promise.race([asked, patience])
+  clearTimeout(timer)
+}
+
 export function createPlanner(deps: PlannerDeps) {
   const { trail } = deps
   /** Which page load this is: an entry of another one has nothing to show. */
@@ -346,8 +354,8 @@ export function createPlanner(deps: PlannerDeps) {
   const draft = shallowRef<Draft | null>(null)
   const dayWork = ref<'none' | 'making' | 'measuring'>('none')
   const dayError = shallowRef<ApiFailure | null>(null)
-  /** The trip this person hosts, and the day its group sees. Told by the trip store. */
-  const groupPlan = shallowRef<{ plan: TripPlan | null } | null>(null)
+  /** The trip this person hosts: the day its group sees, and its last one. Told by the trip store. */
+  const groupPlan = shallowRef<{ plan: TripPlan | null; lastDay: string | null } | null>(null)
 
   const message = shallowRef<Message | null>(null)
   /** For the one polite live region. */
@@ -779,7 +787,7 @@ export function createPlanner(deps: PlannerDeps) {
     // Reached by Back: it is still the old day, and nothing is worked out without being asked.
     if (dayChanged.value) return { kind: 'update', text: `Update my day · ${plural(picks.value.length, 'place')}` }
     if (dayOver.value) return { kind: 'newDay', text: 'Plan a new day' }
-    if (groupPlan.value && !isLongBefore(of.response.date, groupPlan.value.plan) && dayWork.value === 'none' && !isSameDay(of.response, groupPlan.value.plan)) {
+    if (groupPlan.value && !isFarFrom(of.response.date, groupPlan.value) && dayWork.value === 'none' && !isSameDay(of.response, groupPlan.value.plan)) {
       return { kind: 'sendToGroup', text: 'Send the new day to the group' }
     }
     if (deps.touch?.()) {
@@ -1311,7 +1319,8 @@ export function createPlanner(deps: PlannerDeps) {
     }
     const request = deps.api.context({ lat: at.lat, lng: at.lng }, localNow.value).then(
       (answer) => {
-        contexts = [...contexts.slice(-4), { at: { lat: at.lat, lng: at.lng }, answer, since: now }]
+        // One that does not know the clock there is asked for again the next time.
+        if (answer.timeZone) contexts = [...contexts.slice(-4), { at: { lat: at.lat, lng: at.lng }, answer, since: now }]
         if (seq === contextSeq) useContext(answer)
       },
       // A line that is not there interrupts nobody.
@@ -1325,10 +1334,10 @@ export function createPlanner(deps: PlannerDeps) {
 
   function useContext(answer: ContextResponse) {
     context.value = answer
-    const next = isTimeZone(answer.timeZone) ? answer.timeZone : null
-    if (next === zone.value) return
+    // The one kept from an earlier visit is not given up for "I don't know".
+    if (!isTimeZone(answer.timeZone) || answer.timeZone === zone.value) return
     const before = localNow.value
-    zone.value = next
+    zone.value = answer.timeZone
     // Nobody has had time to read the list by the wrong clock.
     if (localNow.value !== before) orderAt.value = chosen.value
   }
@@ -1340,12 +1349,15 @@ export function createPlanner(deps: PlannerDeps) {
    * clock either.
    */
   async function zoneReady() {
-    if (clockKnown.value) return
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const patience = new Promise<void>((resolve) => (timer = setTimeout(resolve, ZONE_WAIT_MS)))
     // Nothing under way: the last attempt failed, so this is also the moment to ask again.
-    await Promise.race([contextRequest ?? loadContext(), patience])
-    clearTimeout(timer)
+    if (!clockKnown.value) await waitForZone(contextRequest ?? loadContext())
+  }
+
+  /** The clock the day goes by, for the people it is sent to. Null = nobody could say, in the time there is. */
+  async function dayZone(): Promise<string | null> {
+    const known = () => day.value?.basis.zone ?? zone.value
+    if (known() === null) await waitForZone(contextRequest ?? loadContext())
+    return known()
   }
 
   /** A chosen time that is over: what is asked for next is asked for now, and that is said. */
@@ -2155,11 +2167,18 @@ export function createPlanner(deps: PlannerDeps) {
     }
   }
 
-  /** From a group trip, to plan something new: an own day with nothing left to do makes room. True = it has. */
-  function makeRoom(): boolean {
-    if (!day.value || !(dayOver.value || nextStop.value === null)) return false
-    clearDay(() => (screen.value = 'say'))
-    return true
+  /**
+   * From a group trip, to plan something new: an own day with nothing left to do makes room. True = it has.
+   * `next` is when the new one is for. A day that is still to come keeps its own time.
+   */
+  function makeRoom(next: When | null = null): boolean {
+    const over = day.value !== null && (dayOver.value || nextStop.value === null)
+    if (over) clearDay(() => (screen.value = 'say'))
+    if (next && !day.value) {
+      when.value = next
+      orderAt.value = chosen.value
+    }
+    return over
   }
 
   /** "Clear my day". Undo brings it back as long as the message is there. */
@@ -2354,7 +2373,7 @@ export function createPlanner(deps: PlannerDeps) {
     // events
     start, enter, leave, tick, offScreen, backOnScreen, changedElsewhere, show, goTo, openSheet, closeSheet, escape, typeWords, say, search, stop, widen, retry, useDevice, stopFinding, typePlace, typeAnother,
     setPlace, namePlace, startNewDay, keepDay, setWhen, setReach, setDayMode, togglePick, openRow, openStop, openDay, makeDay, changeStay, moveStop, goFirst,
-    removeStop, undo, startFromNow, setOff, makeLink, savePdf, clearDay, makeRoom, forgetDay, tell, dismissMessage, setUnits, setTimeFormat, setTemperatureUnit, follow,
+    removeStop, undo, startFromNow, setOff, makeLink, savePdf, clearDay, makeRoom, dayZone, forgetDay, tell, dismissMessage, setUnits, setTimeFormat, setTemperatureUnit, follow,
     unfollow,
   }
 }

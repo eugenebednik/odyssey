@@ -33,7 +33,9 @@ const PROVIDER = { apple: 'Apple', google: 'Google' }
 // What a failed sign-in or a trip said earlier is old by now.
 onMounted(() => {
   trips.dismissError()
-  void trips.start()
+  // The trips as they are now, also when they were asked for before.
+  const known = trips.account !== null
+  void trips.start().then(() => (known ? trips.loadMyTrips() : undefined))
 })
 onBeforeUnmount(() => trips.dismissError())
 // The buttons are gone, and with them the focus. Whoever was signed in already never saw them.

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import PlannerScreen from '~/components/PlannerScreen.vue'
-import type { TripPlan } from '~/types/api'
-import { ART, DATE, makeTrip, MARITIME, SOHO } from '../fixtures'
+import type { Trip, TripPlan } from '~/types/api'
+import { ART, DATE, LISBON_ZONE, makeContext, makeTrip, MARITIME, NEW_YORK_ZONE, SOHO } from '../fixtures'
 import { failure, focused, glowing, NEVER, openPage, withList, words, type Page, type PageOptions } from './page'
 
 const LINKS = '/v1/plans/shared'
@@ -65,13 +65,69 @@ describe('what can become of a day', () => {
     await page.press('main')
     expect(page.find('go-together').exists()).toBe(true)
   })
+
+  it('aDayLongAfterTheTripIsPlannedAlone', async () => {
+    // It ended on the 15th, and nobody has told this page yet that it is over.
+    const page = await hosting({ ...OLD_DAY, plan: { ...OLD_DAY.plan, date: '2026-12-15' } }, { lastDay: '2026-12-15' })
+    expect(glowing(page)).toEqual(['Share this day'])
+    await page.press('main')
+    expect([page.find('go-together').exists(), page.find('open-trip').exists(), page.find('send-on').exists()]).toEqual([true, false, false])
+  })
+
+  it('aTripThatIsOverCanGoOn', async () => {
+    const over = { lastDay: '2026-12-22', timeZone: NEW_YORK_ZONE, endsAt: '2026-12-23T05:00:00Z', over: true }
+    const page = await hosting(OLD_DAY, over)
+    // The glowing button stays what it is; the choice comes first in the sheet.
+    expect(glowing(page)).toEqual(['Share this day'])
+    await page.press('main')
+    expect(glowing(page)).toEqual(['Send a link'])
+    expect(page.view.findAll('.ody-list-row').map((row) => row.get('span').text())).toEqual([
+      'Send it to SoHo, Dec 23The trip goes on with the same people.', 'Go together as a groupStarts a new trip with a new link.', 'Save as PDFTo print, or to read without a signal.',
+    ])
+    const answer = page.answers[TRIP_DAY]
+    page.answers[TRIP_DAY] = new Error('offline')
+    await page.press('send-on')
+    expect(words(page.find('sheet'))).toContain("That didn't work. You seem to be offline.")
+    page.answers[TRIP_DAY] = answer
+    await page.press('send-on')
+    expect(page.find('sheet').exists()).toBe(false)
+    expect(words(page.find('message'))).toBe('The group sees this day now.')
+    expect(page.asked.filter((a) => a.what.endsWith(TRIP_DAY))).toHaveLength(2)
+    expect(page.trips.running?.code).toBe('K7M2PQ4T')
+
+    // Closed while it is being sent: another sheet that is open by then stays open.
+    localStorage.clear()
+    const slow = await hosting(OLD_DAY, over)
+    await slow.press('main')
+    let go!: () => void
+    const wait = new Promise<void>((resolve) => (go = resolve))
+    const put = slow.answers[TRIP_DAY] as (body: unknown) => unknown
+    slow.answers[TRIP_DAY] = (body: unknown) => wait.then(() => put(body))
+    await slow.press('send-on')
+    expect(words(slow.find('send-on'))).toContain('Sending the new day.')
+    await slow.press('close')
+    await slow.press('menu')
+    go()
+    await slow.settle()
+    expect([slow.planner.sheet, slow.trips.running?.code]).toEqual(['menu', 'K7M2PQ4T'])
+
+    // Its last week is over as well, or the trip is somebody else's: only the usual choice.
+    for (const other of [{ ...over, lastDay: '2026-12-16', endsAt: '2026-12-16T05:00:00Z' }, { ...over, youAreHost: false }]) {
+      localStorage.clear()
+      const usual = await hosting(OLD_DAY, other)
+      await usual.press('main')
+      expect(usual.find('send-on').exists()).toBe(false)
+      expect(words(usual.find('go-together'))).toContain('Everyone sees this day')
+    }
+  })
 })
 
 /** A day, and a trip of one's own that has not seen it. */
-async function hosting(shared: unknown = null) {
+async function hosting(shared: unknown = null, of: Partial<Trip> = {}, answers: PageOptions['answers'] = {}) {
   localStorage.setItem('odyssey.auth', 'signed-in')
-  let trip = makeTrip({ sharedPlan: shared as null })
+  let trip = makeTrip({ ...of, sharedPlan: shared as null })
   const page = await withList(await openPage(PlannerScreen, { wide: true, answers: {
+    ...answers,
     // Asked for with GET, started with POST.
     '/v1/trips': (body: unknown) => (body ? { trip, tripToken: 'pass' } : { trips: [] }),
     // Asked for every five seconds, which is during the test when the computer is busy.
@@ -97,6 +153,20 @@ describe('a day the group does not have yet', () => {
     expect(body).toMatchObject({ title: 'A day out, Dec 23', plan: { stops: [{ name: MARITIME.name }, { name: ART.name }] } })
     expect(JSON.stringify(body)).not.toContain(String(SOHO.lat))
     expect(glowing(page)).toEqual(['Share this day'])
+  })
+
+  it('waits for the clock there, and says that it is on its way', async () => {
+    const page = await hosting(null, {}, { '/v1/context': makeContext({ timeZone: null }) })
+    let know!: (answer: unknown) => void
+    page.answers['/v1/context'] = new Promise((resolve) => (know = resolve))
+    await page.press('main')
+    expect([words(page.find('main')), page.find('main').attributes('disabled')]).toEqual(['Sending the new day', ''])
+    await page.press('main')
+    expect(page.asked.some((a) => a.what.endsWith(TRIP_DAY))).toBe(false)
+    know(makeContext({ timeZone: LISBON_ZONE }))
+    await page.settle()
+    expect(page.asked.filter((a) => a.what.endsWith(TRIP_DAY)).map((a) => a.body)).toMatchObject([{ plan: { timeZone: LISBON_ZONE } }])
+    expect(words(page.find('message'))).toBe('The group sees this day now.')
   })
 
   it('that did not get there says so, and "Try again" sends it', async () => {

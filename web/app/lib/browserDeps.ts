@@ -317,8 +317,8 @@ function oneTrip(key: string) {
         if (raw === null) return null
         const parsed: unknown = JSON.parse(raw)
         if (typeof parsed !== 'object' || parsed === null) return null
-        const { code, name, passed } = parsed as Record<string, unknown>
-        return typeof code === 'string' && typeof name === 'string' ? { code, name, ...(passed === true ? { passed } : {}) } : null
+        const { code, name, endsAt } = parsed as Record<string, unknown>
+        return typeof code === 'string' && typeof name === 'string' ? { code, name, ...(typeof endsAt === 'string' ? { endsAt } : {}) } : null
       } catch {
         return null
       }

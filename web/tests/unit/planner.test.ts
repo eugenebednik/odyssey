@@ -112,6 +112,8 @@ function later<T>() {
 
 interface Options {
   permission?: PermissionState
+  /** The server does not know the clock at any place. */
+  noZone?: boolean
   deviceZone?: string
   touch?: boolean
   locale?: string
@@ -148,7 +150,7 @@ function setup(options: Options = {}) {
       return { results }
     }),
     reverseLocation: vi.fn(async (at: Coordinates) => ({ location: { ...SOHO, ...at } })),
-    context: vi.fn(async (at: Coordinates) => makeContext({ timeZone: at.lng > -20 ? LISBON_ZONE : NEW_YORK_ZONE })),
+    context: vi.fn(async (at: Coordinates) => makeContext({ timeZone: options.noZone ? null : at.lng > -20 ? LISBON_ZONE : NEW_YORK_ZONE })),
     searchVenues: vi.fn(async (request: VenueSearchRequest, _signal?: AbortSignal) => makeResponse(lists[request.query.toLowerCase()] ?? MUSEUMS)),
     travelTimes: vi.fn(async (request: TravelTimesRequest) => ({
       mode: request.mode, source: 'estimate', results: request.destinations.map((d, i) => ({ id: d.id, minutes: 5 + i, distanceMeters: 1000 + i, estimated: false })),
@@ -921,6 +923,54 @@ describe('time', () => {
     await settle()
     expect(t.api.context).toHaveBeenCalledTimes(2)
     expect(t.api.searchVenues.mock.calls[0]![0].localTime).toBe(`${DATE}T17:40`)
+  })
+
+  it('anEmptyAnswerAboutTheClockIsAskedAgain', async () => {
+    const t = setup()
+    t.api.context.mockResolvedValueOnce(makeContext({ timeZone: null })).mockResolvedValueOnce(makeContext({ timeZone: null }))
+    t.planner.setPlace(LISBON)
+    await settle()
+    // The weather was in it, and that is shown.
+    expect([t.planner.zone.value, t.planner.weatherLine.value !== null]).toEqual([null, true])
+    t.planner.say('museums')
+    await settle()
+    expect(t.api.context).toHaveBeenCalledTimes(2)
+    pick(t.planner, ART, DESIGN)
+    t.planner.openDay()
+    await settle()
+    expect(t.api.context).toHaveBeenCalledTimes(3)
+    expect([t.planner.zone.value, lastPlan(t.api).localTime]).toEqual([LISBON_ZONE, `${DATE}T17:40`])
+
+    // One that is known is not given up for an answer without one.
+    const again = setup({ store: t.store, noZone: true })
+    await settle()
+    expect([again.api.context.mock.calls.length, again.planner.zone.value]).toEqual([1, LISBON_ZONE])
+  })
+
+  it('whoever sends a day gets the clock there, if it comes in time', async () => {
+    const t = setup()
+    t.api.context.mockResolvedValue(makeContext({ timeZone: null }))
+    t.planner.setPlace(LISBON)
+    t.planner.say('museums')
+    await settle()
+    pick(t.planner, ART, DESIGN)
+    t.planner.openDay()
+    await settle()
+    const zone = later<ReturnType<typeof makeContext>>()
+    t.api.context.mockReturnValue(zone.promise)
+    let answer: string | null | undefined
+    void t.planner.dayZone().then((known) => (answer = known))
+    await vi.advanceTimersByTimeAsync(ZONE_WAIT_MS - 1)
+    expect(answer).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(answer).toBeNull()
+    void t.planner.dayZone().then((known) => (answer = known))
+    zone.resolve(makeContext({ timeZone: LISBON_ZONE }))
+    await settle()
+    expect(answer).toBe(LISBON_ZONE)
+    const calls = t.api.context.mock.calls.length
+    expect(await t.planner.dayZone()).toBe(LISBON_ZONE)
+    expect(t.api.context).toHaveBeenCalledTimes(calls)
   })
 
   it('no zone in the answer, or one this browser does not know: the device\'s clock stands in', async () => {
@@ -1719,10 +1769,10 @@ describe('the day', () => {
 
   it('is sent to the group when it is not what the group sees', async () => {
     const { planner } = await withDay({ touch: true })
-    planner.groupPlan.value = { plan: null }
+    planner.groupPlan.value = { plan: null, lastDay: null }
     expect(planner.mainAction.value).toEqual({ kind: 'sendToGroup', text: 'Send the new day to the group' })
     const stops = planner.day.value!.response.stops.map((s) => ({ name: s.name, kind: s.kind, lat: s.location.lat, lng: s.location.lng, arrive: s.arrive, depart: s.depart }))
-    planner.groupPlan.value = { plan: { date: DATE, mode: 'walk', timeZone: NEW_YORK_ZONE, stops } }
+    planner.groupPlan.value = { plan: { date: DATE, mode: 'walk', timeZone: NEW_YORK_ZONE, stops }, lastDay: null }
     expect(planner.mainAction.value?.kind).toBe('directions')
     planner.changeStay(ART.id, 15)
     await vi.advanceTimersByTimeAsync(EDIT_WAIT_MS)
@@ -1731,12 +1781,38 @@ describe('the day', () => {
 
   it('aDayLongBeforeTheTripIsNotForTheGroup', async () => {
     const { planner } = await withDay({ touch: true })
-    const trip = (date: string) => (planner.groupPlan.value = { plan: { date, mode: 'walk', timeZone: NEW_YORK_ZONE, stops: [{ name: 'Belém Tower', lat: 38.6916, lng: -9.216 }] } })
+    const trip = (date: string) => (planner.groupPlan.value = { plan: { date, mode: 'walk', timeZone: NEW_YORK_ZONE, stops: [{ name: 'Belém Tower', lat: 38.6916, lng: -9.216 }] }, lastDay: '2027-01-02' })
     // A summer trip that was started in spring, and a Saturday in between.
     trip('2026-12-31')
     expect(planner.mainAction.value?.kind).toBe('directions')
     trip('2026-12-30')
     expect(planner.mainAction.value?.kind).toBe('sendToGroup')
+  })
+
+  it('aDayLongAfterTheTripIsPlannedAlone', async () => {
+    const { planner } = await withDay({ touch: true })
+    const until = (lastDay: string | null) => {
+      planner.groupPlan.value = { plan: null, lastDay }
+      return planner.mainAction.value?.kind
+    }
+    expect([until('2026-12-15'), until('2026-12-16'), until('2026-12-28'), until(null)]).toEqual(['directions', 'sendToGroup', 'sendToGroup', 'sendToGroup'])
+  })
+
+  it('theNextDayIsPlannedForTheNextDay', async () => {
+    const next = atTime('2026-12-24T10:00')
+    const t = await withDay()
+    // A day that is still to come is not touched.
+    expect(t.planner.makeRoom(next)).toBe(false)
+    expect([t.planner.day.value !== null, t.planner.when.value]).toEqual([true, { kind: 'now' }])
+    t.pass(20 * 60)
+    expect(t.planner.makeRoom(next)).toBe(true)
+    expect([t.planner.day.value, t.planner.when.value]).toEqual([null, next])
+    // Without one there is nothing to make room for, and the time counts all the same.
+    const empty = await withList()
+    empty.planner.makeRoom(next)
+    expect(empty.planner.when.value).toEqual(next)
+    empty.planner.makeRoom()
+    expect(empty.planner.when.value).toEqual(next)
   })
 
   it('aDayThatIsOverMakesRoomForTheNext', async () => {
