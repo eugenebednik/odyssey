@@ -76,7 +76,7 @@ struct PanelFrame<Top: View, Content: View, Bar: View>: View {
         }
         .background { FreeAreaWatch(covers: covers, window: window.size, isHeld: held != nil, free: $free) }
         .onChange(of: scene, initial: true) { camera.show(scene) }
-        .onChange(of: free) { camera.freeAreaChanged() }
+        .onChange(of: free) { camera.freeAreaChanged(hasRoom: free?.hasRoom(in: window.size) ?? true) }
         .onAppear { size = resting }
         .onChange(of: typeSize.fillsScreen) { size = resting }
         .focusBinding($focus)
@@ -391,9 +391,6 @@ private struct FreeAreaWatch: View {
         var isHeld: Bool
     }
 
-    /// With less than this left there is no map to speak of. It stays as it was, for when it is back.
-    private static let least: Double = 90
-
     let covers: PanelCovers
     let window: CGSize
     let isHeld: Bool
@@ -409,7 +406,8 @@ private struct FreeAreaWatch: View {
             }
             let map = CGRect(origin: .zero, size: window)
             let next = MapPadding.freeArea(of: map, covers: [seen.top, seen.panel].map { $0.intersection(map) }, margin: 0)
-            if free != nil, window.height - next.top - next.bottom < Self.least { return }
+            // With no map to speak of it stays as it was, for when it is back.
+            if free != nil, !next.hasRoom(in: window) { return }
             if next != free { free = next }
         }
     }

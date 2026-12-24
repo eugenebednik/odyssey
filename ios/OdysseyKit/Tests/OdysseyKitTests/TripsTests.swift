@@ -37,6 +37,38 @@ struct TripDecodingTests {
         #expect(open.lastDay == nil && open.timeZone == nil && open.over == false)
     }
 
+    @Test func whoIsBlockedWhatWasReportedAndWhetherTheInviteIsOpen() throws {
+        func read(_ invite: String, _ person: String, _ day: String) throws -> Trip {
+            try APIClient.decode(Trip.self, from: Data("""
+            {"code":"K7M2PQ4T","name":"SoHo","shareUrl":"u","expiresAt":"2027-01-22T17:40:00Z","youAreHost":true\(invite),
+             "sharedPlan":{"title":"SoHo","setBy":"Ben","setAt":"2026-12-23T16:20:00Z","plan":{"stops":[]}\(day)},
+             "members":[{"id":"m2","displayName":"Ben","isHost":false,"isYou":false,"sharing":false,"position":null\(person)}]}
+            """.utf8))
+        }
+        let now = try read(#","inviteOpen":false"#, #","blocked":true,"reports":["offensive","spam"]"#, #","reports":["unkind"]"#)
+        #expect(now.inviteOpen == false)
+        #expect(now.members[0].status == "Blocked")
+        #expect(now.sharedPlan?.reports == ["unkind"])
+        // One that this version does not know yet breaks nothing.
+        #expect(ReportReason.reported(now.members[0].reports) == "offensive name or words, something else")
+        // Taken off the map once the trip is over, they are still blocked.
+        #expect(now.ended.members[0].blocked == true)
+
+        // An older server says nothing about any of it.
+        let old = try read("", "", "")
+        #expect(old.inviteOpen == nil && old.members[0].blocked == nil && old.sharedPlan?.reports == nil)
+        #expect(old.members[0].status == "Not on the map")
+        #expect(ReportReason.reported(old.members[0].reports) == nil)
+    }
+
+    @Test func theReasonsOfAReportInTheWordsOfTheButtons() {
+        #expect(ReportReason.reasonsFor(day: false).map(\.label) == ["Unkind or threatening", "Offensive name or words", "Nobody knows this person", "Something else"])
+        #expect(ReportReason.reasonsFor(day: true).map(\.rawValue) == ["unkind", "offensive", "other"])
+        // Two that nobody knows yet are one thing to read.
+        #expect(ReportReason.reported(["spam", "other", "stranger", "scam"]) == "something else, nobody knows this person")
+        #expect(ReportReason.reported([]) == nil)
+    }
+
     // Sent by an app from before a plan had a date, a way of getting there or times.
     @Test func anOlderPlanStillReads() throws {
         let plan = try APIClient.decode(TripPlan.self, from: Data(#"{"stops":[{"name":"Market Hall","lat":40.7,"lng":-74}]}"#.utf8))

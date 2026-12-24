@@ -38,6 +38,10 @@ public struct TripMember: Codable, Sendable, Equatable, Identifiable {
     public let isYou: Bool
     public let sharing: Bool
     public let position: TripPosition?
+    /// This person has blocked them: neither of the two sees the other on the map.
+    public var blocked: Bool?
+    /// For the host only: what they were reported for. By whom, nobody is told.
+    public var reports: [String]?
 
     /// "Ana, started the trip", "Ana (you)"
     public var title: String {
@@ -45,10 +49,10 @@ public struct TripMember: Codable, Sendable, Equatable, Identifiable {
     }
 
     /// Beside the name.
-    public var status: String { position != nil ? "On the map" : "Not on the map" }
+    public var status: String { blocked == true ? "Blocked" : position != nil ? "On the map" : "Not on the map" }
 
     var offTheMap: TripMember {
-        TripMember(id: id, displayName: displayName, isHost: isHost, isYou: isYou, sharing: false, position: nil)
+        TripMember(id: id, displayName: displayName, isHost: isHost, isYou: isYou, sharing: false, position: nil, blocked: blocked, reports: reports)
     }
 }
 
@@ -146,6 +150,8 @@ public struct SharedPlan: Codable, Sendable, Equatable {
     public let setBy: String
     public let setAt: String
     public let plan: TripPlan
+    /// For the host only: what the day was reported for.
+    public var reports: [String]?
 }
 
 public struct Trip: Codable, Sendable, Equatable, Identifiable {
@@ -166,8 +172,11 @@ public struct Trip: Codable, Sendable, Equatable, Identifiable {
     /// The server's time as it answered: a phone's own clock may be wrong.
     public internal(set) var now: Date?
     public let youAreHost: Bool
+    /// False after somebody was removed: the link lets nobody new in until the host opens it again. Older
+    /// responses say nothing, and then it is open.
+    public internal(set) var inviteOpen: Bool?
     /// Absent on older responses, so decoding must not depend on it.
-    public let sharedPlan: SharedPlan?
+    public internal(set) var sharedPlan: SharedPlan?
     public internal(set) var members: [TripMember]
 
     public var id: String { code }
@@ -207,4 +216,13 @@ public struct SignInResult: Codable, Sendable, Equatable {
     public let token: String
     public let expiresAt: String
     public let account: Account
+    public var confirmsWithApple: Bool?
+}
+
+/// Who is signed in.
+public struct SignedIn: Codable, Sendable, Equatable {
+    public let account: Account
+    /// Deleting this account starts with Apple asking once more who this is, so that its sign-in ends
+    /// there as well.
+    public var confirmsWithApple: Bool?
 }

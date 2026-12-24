@@ -80,6 +80,35 @@ struct FreeAreaTests {
         #expect(fitted.leading == 48)
         #expect(fitted.trailing == 48)
     }
+
+    /// With very large text the sheet leaves next to nothing, and a day in one town was shown on half the
+    /// world.
+    @Test func fitsAsIfThereWereALittleRoomWhenThereIsNextToNone() {
+        let size = CGSize(width: 390, height: 844)
+        for free in [150.0, 96, 40, 0] {
+            let padding = MapPadding(top: 130, bottom: 844 - 130 - free)
+            let room = padding.forFitting(in: size)
+            #expect(abs(844 - room.top - room.bottom - 96) < 0.001, "\(free)")
+            #expect(room.top >= 0 && room.bottom >= 0)
+            #expect(padding.hasRoom(in: size) == (free >= 96))
+        }
+        // Above as well as below.
+        let top = MapPadding(top: 820).forFitting(in: size)
+        #expect(top.top == 748 && top.bottom == 0)
+        // With room enough nothing is any different.
+        let usual = MapPadding(top: 80, bottom: 404).forFitting(in: size)
+        #expect(usual.top == 140 && abs(usual.bottom - 432.8) < 0.001)
+    }
+
+    /// Google's map adds what a fit keeps clear to what the panels cover, and that cannot be less than
+    /// nothing.
+    @Test func whatThePanelsCoverIsNeverMoreThanAFitKeepsClear() {
+        let size = CGSize(width: 390, height: 844)
+        let covered = MapPadding(top: 130, bottom: 700, leading: 20, trailing: 0), room = covered.forFitting(in: size)
+        let shown = covered.within(room)
+        #expect(shown.top <= room.top && shown.bottom <= room.bottom)
+        #expect(shown.leading == 20 && shown.trailing == 0)
+    }
 }
 
 @Suite("Column or sheet")
@@ -183,6 +212,21 @@ struct MapCameraModelTests {
         camera.showAll()
         #expect(camera.moveID == 3)
         #expect(!camera.hasPannedAway)
+    }
+
+    @Test func onceThereIsRoomAgainEverythingIsShownWhateverHappenedToTheMapMeanwhile() {
+        let camera = MapCameraModel()
+        camera.show(scene("list 1"))
+        camera.freeAreaChanged(hasRoom: false)
+        camera.userDidMoveMap()
+        camera.freeAreaChanged()
+        #expect(camera.moveID == 3)
+        #expect(!camera.hasPannedAway)
+        // Between two sizes that both have room, the map stays where the person moved it.
+        camera.userDidMoveMap()
+        camera.freeAreaChanged()
+        #expect(camera.moveID == 3)
+        #expect(camera.hasPannedAway)
     }
 
     @Test func neverComesCloserThanAFewStreets() throws {

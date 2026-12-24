@@ -42,10 +42,13 @@ public final class AppModel {
         // are somewhere; and again once they are somewhere else.
         planner.onHere = { [weak self] in self?.trips.keepRoute() }
         trips.onChange = { [weak self] in self?.tripChanged() }
+        trips.lookInto = { [weak self] code, id in await self?.lookInto(code, id) }
     }
 
     private func tripChanged() {
         if let code = planner.message?.trip, code != trips.trip?.code { planner.dismissMessage() }
+        if planner.message?.holds?() == false { planner.dismissMessage() }
+        followPerson()
         // What the group sees, for "Send the new day to the group". Only the host is asked to.
         let group: PlannerModel.GroupPlan = trips.hosted.map { .hosting($0.sharedPlan?.plan, until: $0.lastDay) } ?? .noTrip
         if planner.groupPlan != group { planner.groupPlan = group }
@@ -158,7 +161,7 @@ public final class AppModel {
         return day
     }
 
-    /// "Start the trip". False = it could not be started, and `trips.error` says why.
+    /// "Agree and start the trip". False = it could not be started, and `trips.error` says why.
     public func startTrip(name: String, lastDay: String) async -> Bool {
         guard !isSending else { return false }
         isSending = true
@@ -241,6 +244,77 @@ public final class AppModel {
     public func dismissSendProblem() {
         sendProblem = nil
     }
+
+    // MARK: Somebody who should not be there
+
+    /// Whose sheet is open. It is still known while the sheet slides away because they are gone.
+    public private(set) var person: TripMember?
+    /// "Look" was pressed about the day: the screen of the trip shows it, and says so.
+    public private(set) var looksAtDay = false
+
+    public func openPerson(_ id: String) {
+        guard let member = trips.trip?.members.first(where: { $0.id == id }) else { return }
+        person = member
+        planner.openSheet(.person)
+    }
+
+    public func dayWasShown() {
+        looksAtDay = false
+    }
+
+    private func lookInto(_ code: String, _ memberID: String?) async {
+        planner.dismissMessage()
+        if !trips.viewing || trips.trip?.code != code || links.openID != nil {
+            links.close()
+            await trips.open(code: code)
+        }
+        guard trips.trip?.code == code else { return }
+        if let memberID { openPerson(memberID) } else { looksAtDay = trips.trip?.sharedPlan?.reports?.isEmpty == false }
+    }
+
+    /// As they are by now. When they are gone, or the trip is, there is nothing left to do about them.
+    private func followPerson() {
+        let now = person.flatMap { person in trips.trip?.members.first { $0.id == person.id } }
+        if let now { if now != person { person = now } }
+        switch planner.sheet {
+        case .person where now == nil, .report where now == nil, .removePerson where now == nil: planner.closeSheet()
+        case .reportDay where trips.trip == nil: planner.closeSheet()
+        default: break
+        }
+    }
+
+    // MARK: The account
+
+    /// Apple's own sheet is up, asking whether it is them.
+    public private(set) var isAskingApple = false
+
+    /// "Delete it". `askApple` shows Apple's sheet: closed, nothing is sent and nothing deleted. `open`
+    /// opens a page of Apple's.
+    public func deleteAccount(askApple: @MainActor () async -> AppleAnswer, open: @escaping @MainActor (URL) -> Void) async {
+        guard !trips.busy, !isAskingApple else { return }
+        trips.dismissError()
+        var apple: AppleConfirmation?
+        if trips.confirmsWithApple {
+            isAskingApple = true
+            let answer = await askApple()
+            isAskingApple = false
+            switch answer {
+            case .cancelled: return
+            case .confirmed(let confirmation): apple = confirmation
+            case .unreachable: break
+            }
+        }
+        guard let ended = await trips.deleteAccount(apple: apple) else { return }
+        if ended { return planner.tell(Message(text: "Your account is deleted.", seconds: 6)) }
+        // Said until it is dealt with: only they can do it, and nothing here reminds them of it again.
+        planner.tell(Message(
+            text: "Your account is deleted. Apple may still list Odyssey among your apps.",
+            action: Message.Action(label: "Take it off there") { open(Self.appleList) }
+        ))
+    }
+
+    /// How an app is taken off the list, in Apple's own words.
+    nonisolated static let appleList = URL(string: "https://support.apple.com/en-us/102571")!
 
     // MARK: Links
 

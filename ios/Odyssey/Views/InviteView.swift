@@ -29,11 +29,12 @@ struct InviteView: View {
                 .textInputAutocapitalization(.words)
                 #endif
             if let error = trips.error { WrongText(error).padding(.top, 8) }
-            Button(trips.busy ? "Joining" : "Join the trip", action: join)
+            Button(trips.busy ? "Joining" : "Agree and join", action: join)
                 .buttonStyle(OdyButtonStyle(.glow))
                 .disabled(trips.busy)
                 .padding(.top, 14)
-            Text("Nobody sees where you are unless you turn that on inside.").odyQuiet().padding(.top, 12)
+            AgreeLine(by: "joining").padding(.top, 2)
+            Text("Nobody sees where you are unless you turn that on inside.").odyQuiet().padding(.top, 8)
         }
         .onAppear { name = trips.inviteName }
         .onChange(of: name) {

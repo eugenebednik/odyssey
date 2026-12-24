@@ -139,13 +139,14 @@ public protocol TripAPI: Sendable {
     var isSignedIn: Bool { get async }
     var signInProviders: [String] { get async }
     func loadSignInProviders() async throws -> [String]
-    func signIn(provider: String, idToken: String, name: String?) async throws -> Account
+    func signIn(provider: String, idToken: String, name: String?) async throws -> SignedIn
     func signOut() async
-    func me() async throws -> Account
+    func me() async throws -> SignedIn
     /// Takes the person out of every trip these passes are for as well, in the same step. When it
     /// throws, the account is still there, but for one answer: `sign_in_required` to somebody who was
-    /// signed in means that there is no such account any more.
-    func deleteAccount(passes: [String]) async throws
+    /// signed in means that there is no such account any more. False = Odyssey may still be in the
+    /// person's list of apps at Apple.
+    func deleteAccount(passes: [String], apple: AppleConfirmation?) async throws -> Bool
     /// `timeZone` is the clock `lastDay` is on.
     func createTrip(name: String, lastDay: String, timeZone: String) async throws -> TripResponse
     func myTrips() async throws -> [Trip]
@@ -161,6 +162,15 @@ public protocol TripAPI: Sendable {
     func changeLastDay(code: String, pass: String, lastDay: String, timeZone: String) async throws -> TripAnswer
     func sharePlan(code: String, pass: String, title: String, plan: TripPlan) async throws -> TripAnswer
     func unsharePlan(code: String, pass: String) async throws -> TripAnswer
+    /// To the person who started the trip. `memberID` nil = the day on it.
+    func report(code: String, pass: String, memberID: String?, reason: ReportReason) async throws -> TripAnswer
+    /// The host has looked at it, and everything is fine.
+    func dismissReports(code: String, pass: String, memberID: String?) async throws -> TripAnswer
+    func setBlocked(code: String, pass: String, memberID: String, blocked: Bool) async throws -> TripAnswer
+    /// The host only. It closes the invite as well.
+    func removeMember(code: String, pass: String, memberID: String) async throws -> TripAnswer
+    /// The host only.
+    func openInvite(code: String, pass: String) async throws -> TripAnswer
     func memberRoute(code: String, pass: String, origin: Coordinate, mode: TravelMode, localTime: String, stopIndex: Int?) async throws -> MemberRoute
 }
 
@@ -230,7 +240,7 @@ public actor APIClient: OdysseyAPI, TripAPI {
     /// Exchanges an identity token from Apple or Google for an Odyssey session that carries the
     /// account. The API verifies the token's signature against the provider's published keys
     /// before believing any of it.
-    public func signIn(provider: String, idToken: String, name: String?) async throws -> Account {
+    public func signIn(provider: String, idToken: String, name: String?) async throws -> SignedIn {
         var body: [String: String] = ["provider": provider, "idToken": idToken]
         if let name, !name.isEmpty { body["name"] = String(name.prefix(40)) }
 
@@ -241,7 +251,7 @@ public actor APIClient: OdysseyAPI, TripAPI {
         let result = try Self.decode(SignInResult.self, from: data)
         accountToken = result.token
         accountStore.write(result.token)
-        return result.account
+        return SignedIn(account: result.account, confirmsWithApple: result.confirmsWithApple)
     }
 
     public func signOut() {
@@ -249,20 +259,25 @@ public actor APIClient: OdysseyAPI, TripAPI {
         accountStore.write(nil)
     }
 
-    public func me() async throws -> Account {
-        struct Wrapper: Decodable { let account: Account }
+    public func me() async throws -> SignedIn {
         let (data, _) = try await send("v1/me", payload: nil, method: "GET")
-        return try Self.decode(Wrapper.self, from: data).account
+        return try Self.decode(SignedIn.self, from: data)
     }
 
     /// Erasure: the account, its trips, and everyone's positions inside them. Asked once and with the
     /// sign-in only, unlike `send`: an anonymous session would be told `sign_in_required` as well, and
     /// that would look like an account that is gone.
-    public func deleteAccount(passes: [String]) async throws {
+    public func deleteAccount(passes: [String], apple: AppleConfirmation?) async throws -> Bool {
+        struct Body: Encodable { let tripTokens: [String]; let apple: AppleConfirmation? }
+        struct Deleted: Decodable { let signInEnded: Bool? }
         guard let accountToken else { throw APIError(code: "token_expired", status: 401) }
-        let payload = try JSONEncoder().encode(["tripTokens": Array(passes.prefix(Self.mostPasses))])
+        let payload = try JSONEncoder().encode(Body(tripTokens: Array(passes.prefix(Self.mostPasses)), apple: apple))
         let (data, response) = try await perform(makeRequest("v1/me", payload: payload, token: accountToken, method: "DELETE"))
-        if (200..<300).contains(response.statusCode) { return signOut() }
+        if (200..<300).contains(response.statusCode) {
+            signOut()
+            // The account is gone, whatever else the answer says.
+            return (try? Self.decode(Deleted.self, from: data))?.signInEnded != false
+        }
         let error = Self.error(from: data, response: response)
         // The sign-in has run out. The account is still there, and signing in again is the way to it.
         if response.statusCode == 401, error.code != "sign_in_required" { signOut() }
@@ -369,6 +384,33 @@ public actor APIClient: OdysseyAPI, TripAPI {
         return try Self.decode(TripAnswer.self, from: data)
     }
 
+    public func report(code: String, pass: String, memberID: String?, reason: ReportReason) async throws -> TripAnswer {
+        let payload = try JSONEncoder().encode(["reason": reason.rawValue])
+        let (data, _) = try await send(Self.path(ofReportsIn: code, memberID), payload: payload, headers: Self.pass(pass))
+        return try Self.decode(TripAnswer.self, from: data)
+    }
+
+    public func dismissReports(code: String, pass: String, memberID: String?) async throws -> TripAnswer {
+        let (data, _) = try await send(Self.path(ofReportsIn: code, memberID), payload: nil, method: "DELETE", headers: Self.pass(pass))
+        return try Self.decode(TripAnswer.self, from: data)
+    }
+
+    public func setBlocked(code: String, pass: String, memberID: String, blocked: Bool) async throws -> TripAnswer {
+        let (data, _) = try await send("\(Self.path(ofMember: memberID, in: code))/block", payload: nil, method: blocked ? "PUT" : "DELETE", headers: Self.pass(pass))
+        return try Self.decode(TripAnswer.self, from: data)
+    }
+
+    public func removeMember(code: String, pass: String, memberID: String) async throws -> TripAnswer {
+        let (data, _) = try await send(Self.path(ofMember: memberID, in: code), payload: nil, method: "DELETE", headers: Self.pass(pass))
+        return try Self.decode(TripAnswer.self, from: data)
+    }
+
+    public func openInvite(code: String, pass: String) async throws -> TripAnswer {
+        let payload = try JSONEncoder().encode(["inviteOpen": true])
+        let (data, _) = try await send(Self.path(ofTrip: code), payload: payload, method: "PATCH", headers: Self.pass(pass))
+        return try Self.decode(TripAnswer.self, from: data)
+    }
+
     private static func pass(_ token: String) -> [String: String] {
         ["X-Trip-Token": token]
     }
@@ -376,6 +418,16 @@ public actor APIClient: OdysseyAPI, TripAPI {
     /// The code comes out of a link somebody tapped, so it may hold anything.
     private static func path(ofTrip code: String) -> String {
         "v1/trips/\(safe(code))"
+    }
+
+    /// The id is the server's own: letters, digits and dashes.
+    private static func path(ofMember id: String, in code: String) -> String {
+        "\(path(ofTrip: code))/members/\(id.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") })"
+    }
+
+    /// Nil = those about the day on the trip.
+    private static func path(ofReportsIn code: String, _ memberID: String?) -> String {
+        "\(memberID.map { path(ofMember: $0, in: code) } ?? "\(path(ofTrip: code))/plan")/reports"
     }
 
     private static func safe(_ id: String) -> String {

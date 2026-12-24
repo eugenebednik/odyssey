@@ -71,9 +71,7 @@ struct GoogleMapView: UIViewRepresentable {
             let namesChanged = next.names != view.names
             view = next
             // First: what fits, and where Google's own mark stands, goes by it.
-            let padding = UIEdgeInsets(top: next.free.top, left: next.free.leading, bottom: next.free.bottom, right: next.free.trailing)
-            let paddingChanged = map.padding != padding
-            if paddingChanged { map.padding = padding }
+            let paddingChanged = pad(map)
 
             let changed = next.scene != applied
             if changed {
@@ -89,6 +87,17 @@ struct GoogleMapView: UIViewRepresentable {
         }
 
         // MARK: Camera
+
+        /// What the panels cover, but never more than fitting keeps clear: what a fit adds to it cannot be
+        /// less than nothing. True = it is another one now.
+        @discardableResult
+        private func pad(_ map: GMSMapView) -> Bool {
+            let free = map.bounds.height > 1 ? view.free.within(view.free.forFitting(in: map.bounds.size)) : view.free
+            let padding = UIEdgeInsets(top: free.top, left: free.leading, bottom: free.bottom, right: free.trailing)
+            guard map.padding != padding else { return false }
+            map.padding = padding
+            return true
+        }
 
         private func move(_ map: GMSMapView) {
             guard view.camera.moveID != handledMove, let target = view.camera.target else { return }
@@ -106,6 +115,7 @@ struct GoogleMapView: UIViewRepresentable {
             let first = handledMove == 0
             handledMove = view.camera.moveID
 
+            pad(map)
             let room = view.free.forFitting(in: map.bounds.size)
             let update = GMSCameraUpdate.fit(
                 GMSCoordinateBounds(
@@ -114,8 +124,8 @@ struct GoogleMapView: UIViewRepresentable {
                 ),
                 // On top of the padding the map has already.
                 with: UIEdgeInsets(
-                    top: room.top - view.free.top, left: room.leading - view.free.leading,
-                    bottom: room.bottom - view.free.bottom, right: room.trailing - view.free.trailing
+                    top: room.top - map.padding.top, left: room.leading - map.padding.left,
+                    bottom: room.bottom - map.padding.bottom, right: room.trailing - map.padding.right
                 )
             )
             guard view.moves, !first else { return map.moveCamera(update) }

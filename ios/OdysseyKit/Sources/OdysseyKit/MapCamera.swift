@@ -104,15 +104,31 @@ public struct MapPadding: Equatable, Sendable {
         )
     }
 
+    /// With less of its height than this there is no map to speak of.
+    public static let leastRoom = 96.0
+
+    public func hasRoom(in size: CGSize) -> Bool { size.height - top - bottom >= Self.leastRoom }
+
     /// What the camera keeps clear around the points it fits: the panels, and the pins themselves,
-    /// which stand 42 points above their place.
+    /// which stand 42 points above their place. Where that leaves next to nothing, as with very large text,
+    /// it fits as if there were a little: some of the points then lie behind the sheet, but a day in one
+    /// town does not show a whole continent.
     public func forFitting(in size: CGSize) -> MapPadding {
         let width = size.width - leading - trailing, height = size.height - top - bottom
         let side = min(70, max(28, width * 0.08))
-        return MapPadding(
-            top: top + min(72, 42 + height * 0.05), bottom: bottom + min(48, max(20, height * 0.08)),
+        var fitted = MapPadding(
+            top: top + max(20, min(72, 42 + height * 0.05)), bottom: bottom + min(48, max(20, height * 0.08)),
             leading: leading + side, trailing: trailing + side
         )
+        var missing: Double { max(0, Self.leastRoom - (size.height - fitted.top - fitted.bottom)) }
+        fitted.bottom = max(0, fitted.bottom - missing)
+        fitted.top = max(0, fitted.top - missing)
+        return fitted
+    }
+
+    /// Nowhere more than `other`.
+    public func within(_ other: MapPadding) -> MapPadding {
+        MapPadding(top: min(top, other.top), bottom: min(bottom, other.bottom), leading: min(leading, other.leading), trailing: min(trailing, other.trailing))
     }
 
     /// The same area as a rectangle in points of the map, for the names on the pins.
@@ -154,6 +170,7 @@ public final class MapCameraModel {
     public private(set) var target: GeoBounds?
     public private(set) var moveID = 0
     @ObservationIgnored private var scene: MapScene?
+    @ObservationIgnored private var hadRoom = true
 
     public init() {}
 
@@ -177,9 +194,12 @@ public final class MapCameraModel {
         if !hasPannedAway, next.focus != before?.focus || next.people.map(\.id) != before?.people.map(\.id) { showAll() }
     }
 
-    /// The free part of the map has another size: the sheet was pulled, the phone was turned.
-    public func freeAreaChanged() {
-        if !hasPannedAway { showAll() }
+    /// The free part of the map has another size: the sheet was pulled, the phone was turned. Once there is
+    /// room again after there was none, everything is shown whatever happened to the map meanwhile.
+    public func freeAreaChanged(hasRoom: Bool = true) {
+        let isBack = hasRoom && !hadRoom
+        hadRoom = hasRoom
+        if isBack || !hasPannedAway { showAll() }
     }
 
     /// "Show all"

@@ -95,6 +95,9 @@ public struct LegalContent: Codable, Sendable, Equatable {
         self.attributions = attributions
     }
 
+    /// The contact form. One that the API did not name is where it was when this version was made.
+    public var contactForm: URL? { URL(string: contactUrl.isEmpty ? Self.bundled.contactUrl : contactUrl) }
+
     /// Spelled out rather than synthesised: the nested policies are decoded by hand below,
     /// which needs these keys to be nameable.
     enum CodingKeys: String, CodingKey {

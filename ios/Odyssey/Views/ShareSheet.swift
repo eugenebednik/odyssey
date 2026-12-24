@@ -218,7 +218,8 @@ struct TripNameSheet: View {
             }
             if let error = app.trips.error { WrongText("I couldn't start the trip. \(error)").padding(.top, 10) }
         } foot: {
-            Button(app.isSending ? "Starting the trip" : "Start the trip", action: begin).buttonStyle(OdyButtonStyle(.glow)).disabled(app.isSending)
+            Button(app.isSending ? "Starting the trip" : "Agree and start the trip", action: begin).buttonStyle(OdyButtonStyle(.glow)).disabled(app.isSending)
+            AgreeLine(by: "starting it")
         }
         .onAppear {
             app.trips.dismissError()
