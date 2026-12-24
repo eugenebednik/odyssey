@@ -280,15 +280,19 @@ internal class FakeTripApi(
     val myTrips = Question<Unit, List<Trip>> { mine }
     val joinTrip = Question<List<Any?>, TripResponse> { TripResponse(current(), "pass-guest") }
     val tripIsOpen = Question<String, Boolean> { true }
-    val trip = Question<List<Any?>, Trip> { current() }
-    val putPosition = Question<List<Any?>, Trip> { (_, _, at, accuracy) ->
-        if (current().over) throw ApiError("trip_over", 409, "The trip is over. Nobody is on the map any more.")
-        place(at as Coordinate, accuracy as Int?)
-        current()
+    val trip = Question<List<Any?>, Trip> { (code) -> about(code) { current() } }
+    val putPosition = Question<List<Any?>, Trip> { (code, _, at, accuracy) ->
+        about(code) {
+            if (current().over) throw ApiError("trip_over", 409, "The trip is over. Nobody is on the map any more.")
+            place(at as Coordinate, accuracy as Int?)
+            current()
+        }
     }
-    val stopSharing = Question<List<Any?>, Trip> {
-        place(null)
-        current()
+    val stopSharing = Question<List<Any?>, Trip> { (code) ->
+        about(code) {
+            place(null)
+            current()
+        }
     }
     val leaveTrip = Question<List<Any?>, Unit> {}
     val endTrip = Question<List<Any?>, Unit> {}
@@ -318,6 +322,21 @@ internal class FakeTripApi(
         server = server.copy(over = over, now = now().toString())
         if (over) server = server.copy(members = server.members.map { it.copy(sharing = false, position = null) })
         return server
+    }
+
+    /** Other trips on this server, by their code. Any code that is not here is that of [server]. */
+    val more = mutableMapOf<String, Trip>()
+
+    private fun about(code: Any?, work: () -> Trip): Trip {
+        val there = more[code] ?: return work()
+        val here = server
+        server = there
+        return try {
+            work()
+        } finally {
+            more[there.code] = server
+            server = here
+        }
     }
 
     /** The next answer carries this one, because the trip lives longer or shorter than the last one says. */

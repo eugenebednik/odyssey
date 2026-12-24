@@ -598,6 +598,20 @@ class PlannerDayTest {
         assertIs<MainAction.SendToGroup>(t.planner.mainAction)
     }
 
+    /** One tap would have kept everybody in the trip, and its map, until then. */
+    @Test
+    fun aDayLongAfterTheTripIsPlannedAlone() = runTest {
+        val t = Phone(this).withDay()
+        val theirs = DayPlanning.sharedDay(t.planner.day!!.response, NEW_YORK).copy(date = "2026-12-14")
+        t.planner.groupPlan = GroupPlan(theirs, lastDay = "2026-12-15")
+        assertIs<MainAction.Directions>(t.planner.mainAction)
+        // A week after the last day it is still theirs, however old the day is that they see.
+        t.planner.groupPlan = GroupPlan(theirs, lastDay = "2026-12-16")
+        assertIs<MainAction.SendToGroup>(t.planner.mainAction)
+        t.planner.groupPlan = GroupPlan(null, lastDay = "2026-12-15")
+        assertIs<MainAction.Directions>(t.planner.mainAction)
+    }
+
     // endregion
 
     // region Sharing it

@@ -63,11 +63,8 @@ import com.eugenebednik.odyssey.theme.Small
 import com.eugenebednik.odyssey.theme.Sub
 import com.eugenebednik.odyssey.theme.reducedMotion
 
-/** The host of a trip that goes on after the day on it: planning the next one is what comes next. */
-internal val TripModel.plansNext: Boolean get() = awaitsNextDay && trip?.youAreHost == true
-
-/** Only the one who started it is in it: then the next thing is to send the invite. */
-internal val TripModel.isAlone: Boolean get() = members.size == 1 && trip?.youAreHost == true && !over && !plansNext
+/** Only the one who started it is in it, and there is a day to come along for: then the next thing is to send the invite. */
+internal val TripModel.isAlone: Boolean get() = members.size == 1 && trip?.youAreHost == true && !over && !asksForDay
 
 /**
  * A group trip, from the most to the least urgent: where the group is next, whether the others see
@@ -91,7 +88,12 @@ fun TripScreen(
     val invite = { phone.send(inviteText(trip.name, trip.shareUrl)) }
 
     PanelList(state) {
-        item("card") { NextStop(trips) }
+        item("card") {
+            Column {
+                NextStop(trips, onLastDay = { planner.openSheet(Sheet.LastDay) })
+                trips.timesThere?.let { Small(it, Modifier.padding(top = 6.dp)) }
+            }
+        }
         if (!trips.over) item("switch") { SharingSwitch(app, onShareLocation, Modifier.padding(top = 10.dp)) }
         // With a sheet over it, the sheet says what went wrong in it.
         val error = trips.error
@@ -136,13 +138,15 @@ internal val PlannerModel.hasOwnDay: Boolean get() = day != null || picks.isNotE
 
 /** What everybody asks first: where am I supposed to be? */
 @Composable
-private fun NextStop(trips: TripModel) {
+private fun NextStop(trips: TripModel, onLastDay: () -> Unit) {
     val card = trips.card
+    val isHost = trips.trip?.youAreHost == true
     OutlinedBox(color = Nocturne.accent(0.6f)) {
         when {
             trips.over -> {
                 Heading("The trip is over.", Modifier.stepHeading(), small = true)
                 Sub("Nobody is on the map any more.", Modifier.padding(top = 3.dp))
+                if (isHost) SentenceLink("Going on?", "Change the last day.", onLastDay)
             }
             // Somebody who tapped a stop wants to see that one, alone or not.
             trips.isAlone && card?.isNext != false -> {
@@ -166,7 +170,7 @@ private fun NextStop(trips: TripModel) {
             trips.dayDone -> Heading("The day is done", Modifier.stepHeading(), small = true)
             else -> {
                 Heading("No plan yet", Modifier.stepHeading(), small = true)
-                Sub("It shows here by itself when someone adds one.", Modifier.padding(top = 3.dp))
+                Sub(if (isHost) "Plan a day and send it to the group." else "It shows here by itself when someone adds one.", Modifier.padding(top = 3.dp))
             }
         }
     }
@@ -291,7 +295,7 @@ fun tripBar(app: AppModel<*>): (@Composable () -> Unit)? {
     val trips = app.trips
     val trip = trips.trip ?: return null
     if (trips.over) return { BarButton(OWN_DAY, onClick = app::planAnotherDay) }
-    if (trips.plansNext) return { BarButton("Plan the next day", onClick = app::planAnotherDay) }
+    if (trips.asksForDay) return { BarButton(if (trips.plan == null) "Plan a day" else "Plan the next day", onClick = app::planAnotherDay) }
     if (trips.isAlone) {
         return {
             val phone = LocalPhone.current

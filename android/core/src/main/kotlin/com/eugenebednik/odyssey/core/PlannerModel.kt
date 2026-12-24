@@ -714,7 +714,7 @@ class PlannerModel(
             // Reached by Back: it is still the old day, and nothing is worked out without being asked.
             if (dayChanged) return MainAction.Update("Update my day · ${Format.plural(picks.size, "place")}")
             if (dayOver) return MainAction.NewDay()
-            val group = groupPlan?.takeUnless { DayPlanning.isLongBefore(of.response.date, it.plan) }
+            val group = groupPlan?.takeIf { it.takes(of.response.date) }
             if (group != null && dayWork == DayWork.None && !DayPlanning.isSameDay(of.response, group.plan)) return MainAction.SendToGroup()
             return directions(of) ?: MainAction.Share()
         }
@@ -1289,7 +1289,8 @@ class PlannerModel(
                 val answer = api.context(at, localNow.localTimeString)
                 // Another place by now, or signed out: then nothing of this one may come back.
                 if (seq != contextSeq) return@launch
-                contexts = contexts.takeLast(4) + KnownContext(at, answer, since)
+                // Without the clock it is worth its weather, and asking again.
+                if (zoneOrNull(answer.timeZone) != null) contexts = contexts.takeLast(4) + KnownContext(at, answer, since)
                 useContext(answer)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1301,7 +1302,8 @@ class PlannerModel(
 
     private fun useContext(answer: ContextResponse) {
         context = answer
-        val next = answer.timeZone?.takeIf { zoneOrNull(it) != null }
+        // A clock that is not known never takes the place of one that is.
+        val next = answer.timeZone?.takeIf { zoneOrNull(it) != null } ?: return
         if (next == zone) return
         val before = localNow
         zone = next
@@ -1319,10 +1321,21 @@ class PlannerModel(
      * there can say that it is over.
      */
     private suspend fun zoneReady() {
-        if (clockIsRight) return
+        if (!clockIsRight) askZone()
+    }
+
+    private suspend fun askZone() {
         // Nothing under way: the last attempt failed, so this is also the moment to ask again.
         val request = contextRequest?.takeIf { it.isActive } ?: loadContext() ?: return
         withTimeoutOrNull(ZONE_WAIT_MS) { request.join() }
+    }
+
+    /** The clock at the place of the day, for those it is sent to: they may be anywhere. Null = not known. */
+    val dayZone: String? get() = day?.basis?.let { basis -> basis.zone ?: zone.takeIf { place?.coordinate == basis.place } }
+
+    /** Waits for it, briefly, and asks again when it could not be told before. */
+    suspend fun dayZoneReady() {
+        if (dayZone == null && day != null && day?.basis?.place == place?.coordinate) askZone()
     }
 
     /**
@@ -1604,6 +1617,12 @@ class PlannerModel(
         }
         if (screen == Screen.Day && day != null && (!again || dayChanged)) plan(fromDay = true)
         return true
+    }
+
+    /** What is planned next is for then, whatever was chosen before; null = for now. The cell shows it. */
+    fun startAt(local: WallClock?) {
+        `when` = local?.let(When::At) ?: When.Now
+        orderAt = chosen
     }
 
     @JvmName("chooseReach")

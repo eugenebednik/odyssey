@@ -79,42 +79,56 @@ and [device verification](https://support.google.com/googleplay/android-develope
 
 ## 7. App content (Policy → App content)
 
+Filled in on 2026-12-24 for the app *Odyssey: Day Planner* (en-US), saved and not sent for review.
+What stands there, so that a change of the app can be held against it:
+
 - **Privacy policy**: <https://odyssey.eugenebednik.com/privacy>.
-- **App access**: everything works without an account except starting a group trip. Say so; reviewers
-  can sign in with any Google account. Google is the only sign-in in the Android app.
-- **Ads**: none.
-- **Content rating**: the questionnaire; nothing objectionable. Location sharing between
-  consenting people is declared as such.
-- **Target audience**: 18 and over is simplest (no children's-policy obligations).
-- **Account deletion**: Play asks for an in-app path (**Menu → Your account → Delete my account**)
-  **and** a web address where people can do it without the app: <https://odyssey.eugenebednik.com/>,
-  the same path in its Menu, signed in with the same Google account. For whoever cannot sign in any
-  more there is the contact form, <https://eugenebednik.com/#contact>, which the privacy policy names.
+- **Sign in details** (open): everything works without an account except starting a group trip. Google is
+  the only sign-in in the Android app, and Play asks for an account its reviewers can use, so this needs
+  a Google account made for that and nothing else. Its password goes into the form, never into this
+  repository.
+- **Ads**, **advertising ID**, **financial features**, **health**, **government app**: none. The merged
+  manifest has no `AD_ID` permission.
+- **Content rating** (IARC): people interact, with invited people only; the app shares the current position
+  with other users; it shows online content. "References to illegal or recreational drugs": yes, in text,
+  not the focus. Odyssey lists the real places somebody asks for and filters nothing, so a coffeeshop in
+  Amsterdam can be among them. The result is Teen (ESRB) and PEGI 3. It says that nobody can be blocked
+  or reported in the app, which is true: a new function like that, or a chat, means a new questionnaire.
+- **Target audience** (open): 18 and over (no children's-policy obligations).
+- **Account deletion**: in the app (**Menu → Your account → Delete my account**) and at
+  <https://odyssey.eugenebednik.com/delete-account>. The page has to name Odyssey, show the steps, and say
+  what is deleted, what stays and for how long (`web/app/pages/delete-account.vue`). The form has the same
+  address for deleting data without the account.
 
 ## 8. Data safety
 
-Keep it identical to the App Store answers (`docs/app-store.md` § 5) and the privacy policy:
+Keep it in step with the App Store answers (`docs/app-store.md` § 5) and the privacy policy. "Shared" is
+Google's word for anything another company gets for purposes of its own. That is true of Google Maps:
+its terms make Google a controller of its own, not a company that works for us.
 
-- **Location — precise and approximate**: collected, App functionality, optional (a place can be
-  typed instead). Not shared. For a group trip member it is stored as one current position,
-  overwritten, never a history, and erased when the trip is over.
-- **Personal info — name, email address, user IDs**: collected on sign-in, Account management
-  and App functionality, optional.
-- **App activity — other user-generated content**: trip names, a trip's shared plan and days sent as a
-  link (30 days). App functionality.
+| Data | Collected | Shared | Optional | Why |
+|---|---|---|---|---|
+| Approximate and precise location | yes | yes | yes | App functionality |
+| Name, email address, user IDs | yes | no | yes | App functionality, account management |
+| In-app search history (the words of a search) | yes | yes | no | App functionality |
+| Other user-generated content (trip names, the day of a trip, days sent as a link) | yes | no | yes | App functionality |
+| Crash logs, diagnostics, app interactions, device IDs | yes | yes | no | Analytics |
+
+- The last row is the Maps SDK for Android alone: Odyssey has nothing of the kind. Google lists what the
+  SDK collects in its own Data safety guidance; read it again when the SDK is updated.
+- The words of a search are passed on to answer it and not kept. A position of a group trip is one current
+  position, overwritten, never a history, and erased at once when sharing is switched off, or a few hours
+  at most after Odyssey was closed or the trip was over.
 - **On the phone only, so not "collected"**: the places picked and the finished day, with where it
   starts, until the day after it.
-- **Encrypted in transit**: yes. **Deletion**: yes, in the app and on request.
-- **Third-party SDKs**: Google's own Data safety guidance for the Maps SDK for Android and for
-  Google Play services sign-in lists what they collect; copy those entries in. Re-check when the
-  SDKs are updated.
-- **No** advertising, analytics, tracking or selling of data.
+- **Encrypted in transit**: yes. **Deletion**: yes, see § 7.
+- **No** advertising, no analytics of our own, no tracking, no selling of data.
 
 ## 9. Store listing
 
-Short description (80 characters), full description (the App Store text works), a 512 × 512
-icon, a 1024 × 500 feature graphic, and at least two phone screenshots. Category: *Travel &
-Local*.
+Category *Travel & Local*; the public contact is the address in the listing and the website, without a
+phone number. Still to add: the 512 × 512 icon (`android/play/icon-512.png`), a 1024 × 500 feature graphic
+and at least two phone screenshots. The texts are in the listing: change them there when the app changes.
 
 ## 10. Production
 

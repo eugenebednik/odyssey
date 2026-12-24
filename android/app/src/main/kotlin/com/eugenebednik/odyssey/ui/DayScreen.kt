@@ -17,7 +17,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import com.eugenebednik.odyssey.core.AppModel
 import com.eugenebednik.odyssey.core.Day
-import com.eugenebednik.odyssey.core.DayPlanning
 import com.eugenebednik.odyssey.core.DayTexts
 import com.eugenebednik.odyssey.core.DayWork
 import com.eugenebednik.odyssey.core.Format
@@ -186,12 +185,13 @@ fun dayBar(app: AppModel<*>): (@Composable () -> Unit)? {
         val phone = LocalPhone.current
         val tellGroup = rememberAction { tellGroup(app) }
         val wait = if (action is MainAction.Retry) planner.retryIn else 0
+        val isSending = action is MainAction.SendToGroup && app.sendingDay
         fun go(url: String) {
             planner.setOff()
             phone.openMaps(url)
         }
         BarButton(
-            if (wait > 0) "Try again in $wait s" else action.text,
+            if (wait > 0) "Try again in $wait s" else if (isSending) SENDING_DAY else action.text,
             onClick = {
                 when (action) {
                     is MainAction.Stop -> planner.stop()
@@ -212,7 +212,7 @@ fun dayBar(app: AppModel<*>): (@Composable () -> Unit)? {
                 is MainAction.SendToGroup -> OdyIcons.group
                 else -> null
             },
-            enabled = wait == 0 && !(action is MainAction.SendToGroup && app.trips.busy),
+            enabled = wait == 0 && !isSending,
             kind = action::class,
         )
     }
@@ -221,10 +221,9 @@ fun dayBar(app: AppModel<*>): (@Composable () -> Unit)? {
 /** The trip has a screen of its own, so when it goes wrong it has to be said here. When it works, the trip says so. */
 private suspend fun tellGroup(app: AppModel<*>) {
     val planner = app.planner
-    val day = planner.day ?: return
-    val title = planner.dayTexts?.title ?: return
+    if (app.sendingDay) return
     planner.dismissMessage()
-    app.trips.sharePlan(title, DayPlanning.sharedDay(day.response, day.basis.zone ?: planner.zone))
+    if (!app.sendDay()) return
     val wrong = app.trips.error ?: return
     // Pressing the button again is trying again: it is still the one that glows.
     planner.tell(Message(wrong, seconds = 10))

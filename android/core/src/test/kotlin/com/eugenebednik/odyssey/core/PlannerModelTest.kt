@@ -751,6 +751,27 @@ class PlannerModelTest {
         assertEquals("${DATE}T17:40", t.api.search.asked[0].localTime)
     }
 
+    /** The weather can be known where the clock is not. */
+    @Test
+    fun anEmptyAnswerAboutTheClockIsAskedAgain() = runTest {
+        val t = Phone(this)
+        t.api.context.once { makeContext(null) }
+        t.planner.setPlace(LISBON)
+        t.settle()
+        assertEquals(null to "46°F and clear.", t.planner.zone to t.planner.weatherLine?.substringBefore(" Dark"))
+        t.planner.say("museums")
+        t.settle()
+        assertEquals(2 to LISBON_ZONE, t.api.context.asked.size to t.planner.zone)
+        assertEquals("${DATE}T17:40", t.api.search.asked[0].localTime)
+
+        // Nor does one take the place of a clock that is known: that of a day kept since an earlier launch.
+        val before = Phone(this).withDay()
+        val again = Phone(this, store = before.store) { context.answer = { makeContext(null) } }
+        again.settle()
+        assertEquals(1 to NEW_YORK, again.api.context.asked.size to again.planner.zone)
+        assertEquals(NEW_YORK, again.planner.dayZone)
+    }
+
     @Test
     fun `without a zone this phone knows its own clock stands in`() = runTest {
         for (zone in listOf(null, "Mars/Olympus_Mons")) {

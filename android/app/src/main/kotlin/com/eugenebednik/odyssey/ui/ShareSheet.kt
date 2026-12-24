@@ -36,10 +36,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.eugenebednik.odyssey.R
 import com.eugenebednik.odyssey.core.AppModel
-import com.eugenebednik.odyssey.core.DayPlanning
 import com.eugenebednik.odyssey.core.DayWork
+import com.eugenebednik.odyssey.core.Message
 import com.eugenebednik.odyssey.core.Sheet
-import com.eugenebednik.odyssey.core.TripPlan
 import com.eugenebednik.odyssey.theme.Divider
 import com.eugenebednik.odyssey.theme.ListRow
 import com.eugenebednik.odyssey.theme.Nocturne
@@ -83,8 +82,10 @@ fun ShareSheet(app: AppModel<*>) {
             if (waits) "Working out the new times" else if (planner.linking) "Making the link" else "Send a link", onClick = { ask(planner::makeLink) },
             Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 10.dp), glow = true, icon = OdyIcons.link, enabled = !waits && !planner.linking,
         )
-        // Whoever has started a trip goes together already. A day long before that trip has nothing to do with it.
-        val hosted = trips.hosted?.takeUnless { trip -> planner.day?.let { DayPlanning.isLongBefore(it.response.date, trip.sharedPlan?.plan) } == true }
+        // Whoever has started a trip goes together already. A day long before or after that trip has nothing to do with it.
+        val date = planner.day?.response?.date
+        val hosted = trips.hosted?.takeUnless { date != null && planner.groupPlan?.takes(date) == false }
+        val goesOn = date?.let(trips::goesOnWith)
         if (hosted != null) {
             val open = rememberAction { trips.open(hosted.code) }
             ListRow("Open your group trip", detail = hosted.name, icon = OdyIcons.group, onClick = {
@@ -92,9 +93,29 @@ fun ShareSheet(app: AppModel<*>) {
                 open()
             })
         } else {
+            if (goesOn != null) {
+                val send = rememberAction {
+                    wrong = null
+                    val here = planner.sheet
+                    if (!app.sendDay()) return@rememberAction
+                    val error = trips.error
+                    trips.dismissError()
+                    when {
+                        // Closed meanwhile: then the strip says how it went.
+                        planner.sheet != here -> error?.let { planner.tell(Message(it, seconds = 10)) }
+                        error == null -> planner.closeSheet()
+                        else -> wrong = "That didn't work. $error"
+                    }
+                }
+                ListRow(
+                    "Send it to ${goesOn.name}", onClick = send, icon = OdyIcons.group, enabled = !waits && !app.sendingDay,
+                    detail = if (app.sendingDay) "$SENDING_DAY." else "The trip goes on with the same people.",
+                )
+                Divider()
+            }
             ListRow(
-                "Go together as a group", onClick = { planner.openSheet(if (trips.isSignedIn) Sheet.TripName else Sheet.SignIn) }, icon = OdyIcons.group, enabled = !waits,
-                detail = "Everyone sees this day and, if they want, each other on the map." + if (trips.isSignedIn) "" else " You sign in, they don't.",
+                "Go together as a group", onClick = { planner.openSheet(if (trips.isSignedIn) Sheet.TripName else Sheet.SignIn) }, icon = OdyIcons.group, enabled = !waits && !app.sendingDay,
+                detail = if (goesOn != null) "Starts a new trip with a new link." else "Everyone sees this day and, if they want, each other on the map." + if (trips.isSignedIn) "" else " You sign in, they don't.",
             )
         }
         Divider()
@@ -163,20 +184,15 @@ private val GOOGLE_FILL = Color(0xFF131314)
 private val GOOGLE_LINE = Color(0xFF8E918F)
 private val GOOGLE_TEXT = Color(0xFFE3E3E3)
 
-/** What a trip is started around, when it is not this person's own day: one that somebody sent them. */
-class TripStart(val title: String, val plan: TripPlan)
-
 /**
  * The last question before a group trip: what it is called, and how long it goes on. Both are filled in,
  * so one tap is enough for an outing of one day. An emptied name means the one that was suggested.
  */
 @Composable
-fun TripNameSheet(app: AppModel<*>, sharedDay: TripStart?) {
+fun TripNameSheet(app: AppModel<*>) {
     val planner = app.planner
     val trips = app.trips
-    val start = remember {
-        sharedDay ?: planner.day?.let { day -> TripStart(planner.dayTexts?.title.orEmpty(), DayPlanning.sharedDay(day.response, day.basis.zone ?: planner.zone)) }
-    }
+    val start = remember { app.dayToSend }
     val suggested = start?.title.orEmpty().take(LONGEST_NAME).ifBlank { "Our day" }
     val name = rememberTextFieldState(suggested)
     val days = remember { trips.lastDays(start?.plan) }
@@ -188,15 +204,14 @@ fun TripNameSheet(app: AppModel<*>, sharedDay: TripStart?) {
         onDispose { trips.dismissError() }
     }
     val go = rememberAction {
-        if (start == null || trips.busy) return@rememberAction
-        if (trips.createAround(name.text.trim().toString().ifEmpty { suggested }, start.title, start.plan, lastDay)) {
+        if (app.startTrip(name.text.trim().toString().ifEmpty { suggested }, lastDay)) {
             app.links.close()
             planner.closeSheet()
         }
     }
     SheetBody(
         "What should we call the trip?", planner::closeSheet,
-        foot = { OdyButton(if (trips.busy) "Starting the trip" else "Start the trip", go, Modifier.fillMaxWidth(), glow = true, enabled = !trips.busy) },
+        foot = { OdyButton(if (app.sendingDay) "Starting the trip" else "Start the trip", go, Modifier.fillMaxWidth(), glow = true, enabled = !app.sendingDay) },
     ) {
         Sub("Your friends see this name.", Modifier.padding(bottom = 10.dp))
         OdyTextField(
@@ -207,6 +222,9 @@ fun TripNameSheet(app: AppModel<*>, sharedDay: TripStart?) {
         trips.error?.let { Wrong("I couldn't start the trip. $it", Modifier.padding(top = 8.dp)) }
     }
 }
+
+/** While the day is on its way to the group, or waits for the clock at its place. */
+internal const val SENDING_DAY = "Sending the new day"
 
 /** The longest name the API takes. */
 private const val LONGEST_NAME = 60

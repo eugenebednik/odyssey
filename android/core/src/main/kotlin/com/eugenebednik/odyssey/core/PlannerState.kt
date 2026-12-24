@@ -123,7 +123,10 @@ class Message(
 }
 
 /** The day the group sees, of the trip this person hosts. Null [plan] = the group has none. */
-data class GroupPlan(val plan: TripPlan?)
+data class GroupPlan(val plan: TripPlan?, val lastDay: String? = null) {
+    /** Whether a day on [date] is one for this trip. Long before or after it, it is planned as if there were none. */
+    fun takes(date: String): Boolean = !DayPlanning.isLongBefore(date, plan) && !DayPlanning.isLongAfter(date, lastDay)
+}
 
 /** A link to the day, and the last day it works ("Jan 22"). */
 data class DayLink(val url: String, val until: String)

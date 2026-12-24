@@ -6,6 +6,7 @@ import androidx.compose.ui.test.performTextInput
 import com.eugenebednik.odyssey.RecordedServer
 import com.eugenebednik.odyssey.RecordedServer.Companion.LINK
 import com.eugenebednik.odyssey.RecordedServer.Companion.TRIP
+import com.eugenebednik.odyssey.RecordedServer.Companion.withoutDay
 import com.eugenebednik.odyssey.core.PermissionState
 import com.eugenebednik.odyssey.core.Screen
 import com.eugenebednik.odyssey.core.Sheet
@@ -118,7 +119,7 @@ class TripScreensTest {
     @Test
     fun aHostWhoIsAloneSendsTheInvite() = with(Screens(compose, signedIn = true)) {
         show()
-        server.answer("PUT /v1/trips/$TRIP/plan", 200, RecordedServer.recorded("trip-made").replace(Regex(""",\s*"tripToken": "[^"]*""""), ""))
+        server.answer("PUT /v1/trips/$TRIP/plan", 200, RecordedServer.tripOfOne())
         planDay()
         planner.openSheet(Sheet.TripName)
         settle()
@@ -314,6 +315,8 @@ class TripScreensTest {
             shows("Last day: Mon, Dec 28", "Invite more people")
             press("Plan the next day")
             shows("What do you feel like doing?", "You're in a group trip: SoHo, Dec 23")
+            search("museums")
+            shows("When", "Tomorrow, 10 AM")
             // For the others there is nothing to do but wait.
             server.answer("GET /v1/trips/$TRIP", 200, until.asGuest())
             press("Open it")
@@ -327,6 +330,109 @@ class TripScreensTest {
             shows("The day is done")
             assertEquals(emptyList(), glowing())
         }
+    }
+
+    @Test
+    fun aTripWithoutADayAsksTheHostForOne() = with(Screens(compose)) {
+        show()
+        val empty = RecordedServer.tripUntil("2026-12-28", "2026-12-29T05:00:00Z").withoutDay()
+        tripIs(empty)
+        join()
+        shows("No plan yet", "Plan a day and send it to the group.")
+        assertEquals(listOf("Plan a day"), glowing())
+        press("Plan a day")
+        shows("What do you feel like doing?", "You're in a group trip: SoHo, Dec 23")
+        // A guest has nothing to do but wait.
+        server.answer("GET /v1/trips/$TRIP", 200, empty.asGuest())
+        press("Open it")
+        shows("No plan yet", "It shows here by itself when someone adds one.")
+        assertEquals(emptyList(), glowing())
+    }
+
+    @Test
+    fun aTripThatIsOverCanGoOn() {
+        val yesterday = RecordedServer.tripThatIsOver().replace("\"lastDay\": \"2026-12-23\"", "\"lastDay\": \"2026-12-22\"")
+            .replace("\"endsAt\": \"2026-12-24T05:00:00Z\"", "\"endsAt\": \"2026-12-23T05:00:00Z\"").replace("\"now\": \"2026-12-24T14:00:00Z\"", "\"now\": \"2026-12-23T17:40:00Z\"")
+        with(Screens(compose, signedIn = true)) {
+            show()
+            planDay()
+            tripIs(yesterday)
+            join()
+            shows("The trip is over.", "Going on?")
+            assertEquals(listOf("Plan a day of my own"), glowing())
+            press("Change the last day.")
+            shows("When does the trip end?")
+            press("Close")
+            app.back()
+            settle()
+
+            // The same from the day that would make it go on.
+            press("Share")
+            shows("Send it to SoHo, Dec 23", "The trip goes on with the same people.", "Go together as a group", "Starts a new trip with a new link.")
+            assertTrue(top("Send it to SoHo, Dec 23") < top("Go together as a group"))
+            assertEquals(listOf("Send a link"), glowing())
+            server.offline = true
+            press("Send it to SoHo, Dec 23")
+            assertEquals(Sheet.Share, planner.sheet)
+            shows("That didn't work. You seem to be offline.")
+            server.offline = false
+            // Closed while the day was on its way: it is said all the same.
+            server.waits = true
+            press("Send it to SoHo, Dec 23")
+            shows("Sending the new day.")
+            press("Close")
+            settle(20_000)
+            shows("It took too long.")
+            server.waits = false
+            press("Share")
+            tripIs(RecordedServer.recorded("trip"))
+            press("Send it to SoHo, Dec 23")
+            assertNull(planner.sheet)
+            shows("The group sees this day now. The last day is now Wed, Dec 23.", "You're in a group trip: SoHo, Dec 23")
+            // It goes on: nothing is said of a second trip any more.
+            press("Share")
+            shows("Open your group trip")
+            press("Close")
+
+            // A guest is asked for nothing.
+            tripIs(yesterday.asGuest())
+            press("Open it")
+            settle(6_000)
+            shows("The trip is over.")
+            assertFalse(has("Going on?"))
+            app.back()
+            settle()
+            press("Share")
+            assertFalse(has("Send it to SoHo, Dec 23"))
+            shows("Go together as a group")
+        }
+    }
+
+    @Test
+    fun theTimesThereAreExplained() = with(Screens(compose)) {
+        show()
+        tripIs(RecordedServer.recorded("trip").replace("America/New_York", "Europe/Lisbon"))
+        join()
+        shows("These are the times there. It's 5:40 PM there now.")
+        // The same clock as here: nothing to explain.
+        tripIs(RecordedServer.recorded("trip"))
+        settle(6_000)
+        assertFalse(has("These are the times there.", substring = true))
+    }
+
+    @Test
+    fun leavingATripThatIsOverPromisesNothing() = with(Screens(compose)) {
+        show()
+        tripIs(RecordedServer.tripThatIsOver().asGuest())
+        join()
+        press("Leave the trip")
+        shows("Leave this trip?", "Your name is deleted from the trip.")
+        assertFalse(has("join again", substring = true))
+        press("Leave the trip")
+        shows("You left the trip.")
+        assertFalse(has("Join again"))
+        press("Menu")
+        assertFalse(has("Your group trips"))
     }
 
     @Test
@@ -489,6 +595,24 @@ class TripScreensTest {
         press("Start the trip")
         assertTrue("\"timeZone\":\"America/New_York\"" in server.bodies.getValue("PUT /v1/trips/$TRIP/plan"))
         assertTrue("\"lastDay\":\"2026-12-23\",\"timeZone\":\"America/New_York\"" in server.bodies.getValue("POST /v1/trips"))
+    }
+
+    /** The clock there could not be told before: it is asked for again, and the button says that it works. */
+    @Test
+    fun startingATripWaitsForTheClockThere() = with(Screens(compose, signedIn = true)) {
+        show()
+        server.answer("POST /v1/context", 502, """{"error":{"code":"upstream_failed","message":"x"}}""")
+        tap("https://odyssey.eugenebednik.com/p/$LINK")
+        press("Start a group trip with this day")
+        server.waits = true
+        press("Start the trip")
+        shows("Starting the trip")
+        assertFalse("POST /v1/trips" in server.asked)
+        server.waits = false
+        // Not for ever.
+        settle(3_000)
+        assertTrue("POST /v1/trips" in server.asked)
+        assertTrue(app.trips.viewing)
     }
 
     @Test

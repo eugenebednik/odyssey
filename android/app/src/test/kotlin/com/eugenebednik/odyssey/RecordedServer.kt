@@ -81,6 +81,12 @@ class RecordedServer : HttpTransport {
         fun tripUntil(lastDay: String, endsAt: String): String =
             recorded("trip").replace("\"lastDay\": \"2026-12-23\"", "\"lastDay\": \"$lastDay\"").replace("\"endsAt\": \"2026-12-24T05:00:00Z\"", "\"endsAt\": \"$endsAt\"")
 
+        /** The recorded trip before anybody else has joined. */
+        fun tripOfOne(): String = recorded("trip").let { it.take(Regex(""",\s*\{\s*"id": "[^"]*",\s*"displayName": "Ben"""").find(it)!!.range.first) + "]}}" }
+
+        /** The recorded trip after its day was taken off. */
+        fun String.withoutDay(): String = replace(Regex(""""sharedPlan": \{.*?\n  \}""", RegexOption.DOT_MATCHES_ALL), "\"sharedPlan\": null")
+
         /** The recorded trip on the next morning: nobody is on the map any more. */
         fun tripThatIsOver(): String =
             recorded("trip").replace("\"over\": false", "\"over\": true").replace("\"now\": \"2026-12-23T17:40:00Z\"", "\"now\": \"2026-12-24T14:00:00Z\"")

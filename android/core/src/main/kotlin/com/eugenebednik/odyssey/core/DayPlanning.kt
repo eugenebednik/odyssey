@@ -1,5 +1,8 @@
 package com.eugenebednik.odyssey.core
 
+import java.time.Instant
+import java.time.ZoneId
+
 // What a planned day, a day sent as a link and a trip's day have in common: stops with "HH:mm"
 // times on the wall clock of the place.
 
@@ -66,8 +69,14 @@ object DayPlanning {
      */
     fun hasPassed(day: TimedDay, now: WallClock): Boolean {
         val date = day.date ?: return false
-        return minutesInto(date, now) >= maxOf(1440, timeline(day).lastOrNull()?.depart ?: 0)
+        return minutesInto(date, now) >= length(day)
     }
+
+    /** The moment from which [hasPassed] is true. */
+    fun endOf(day: TimedDay, zone: ZoneId): Instant? = day.date?.let { WallClock.at(it, length(day)).toInstant(zone) }
+
+    /** Minutes after its own midnight. */
+    private fun length(day: TimedDay): Int = maxOf(1440, timeline(day).lastOrNull()?.depart ?: 0)
 
     /**
      * The days a trip with this day on it can end on: from that day, or from today when it is over or there
@@ -80,6 +89,9 @@ object DayPlanning {
 
     /** More than a week before the day the group sees: planned as if there were no trip yet. */
     fun isLongBefore(mine: String, theirs: TripPlan?): Boolean = theirs?.date?.let { CalendarDay.adding(7, mine) < it } == true
+
+    /** More than a week after the last day of the trip: planned as if there were none any more. */
+    fun isLongAfter(mine: String, lastDay: String?): Boolean = lastDay?.let { CalendarDay.adding(7, it) < mine } == true
 
     /**
      * What a trip or a link keeps of a day: the stops and their times. Never where it starts,

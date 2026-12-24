@@ -7,10 +7,12 @@ import java.util.Locale
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -35,6 +37,7 @@ class AppModelTest {
             deviceZone = { ZoneId.of(NEW_YORK) },
         )
         val planner get() = app.planner
+        val links get() = app.links
         val trips get() = app.trips
         val watching: Int get() = location.watches.size
 
@@ -235,6 +238,191 @@ class AppModelTest {
         t.app.planAnotherDay()
         assertEquals(listOf(false, null, Screen.Say), listOf(t.trips.viewing, t.planner.day, t.planner.screen))
         assertEquals("Your day is cleared.", t.app.message?.text)
+    }
+
+    private fun groupDay(date: String, zone: String? = NEW_YORK) = SharedPlan(
+        "A day out", "Ana", "2026-12-23T16:20:00Z",
+        TripPlan(date, TravelMode.Walk, zone, stops = listOf(TripStop("Market Hall", "Food hall", 40.726276, -73.999308, "10:00", "11:00"))),
+    )
+
+    @Test
+    fun theNextDayIsPlannedForTheNextDay() = runTest {
+        // 12:40 on the 23rd, and the day of the group was over at 11.
+        val long = makeTrip().endingOn("2026-12-28", NEW_YORK)
+        val t = inTrip(trip = long.copy(sharedPlan = groupDay(DATE)))
+        assertTrue(t.trips.awaitsNextDay)
+        t.app.planAnotherDay()
+        assertEquals(atTime("2026-12-24T10:00") to Screen.Say, t.planner.`when` to t.planner.screen)
+        assertEquals(WhenCell("Tomorrow, 10${S}AM", planned = true), t.planner.whenCell)
+        // It is searched for and planned for then, and it can be changed.
+        t.planDay()
+        assertEquals("2026-12-24T10:00", t.api.planning.search.asked.single().localTime)
+        assertEquals("2026-12-24T10:00", t.api.planning.plan.asked.single().localTime)
+        assertIs<MainAction.SendToGroup>(t.planner.mainAction)
+        // A day of one's own that is still to come stays as it is.
+        t.open("https://odyssey.example/t/$CODE")
+        t.planner.setWhen(atTime("2026-12-25T11:00"))
+        t.settle()
+        t.app.planAnotherDay()
+        assertEquals(atTime("2026-12-25T11:00"), t.planner.`when`)
+
+        // Yesterday's: the next one is today, and 10 AM has passed.
+        val today = inTrip(trip = long.copy(sharedPlan = groupDay("2026-12-22")))
+        today.planner.setWhen(atTime("2026-12-26T10:00"))
+        today.app.planAnotherDay()
+        assertEquals(When.Now, today.planner.`when`)
+        // For a day of one's own, and for the first one of the group, nothing is chosen for them.
+        val first = inTrip(trip = long)
+        first.planner.setWhen(atTime("2026-12-26T10:00"))
+        first.app.planAnotherDay()
+        assertEquals(atTime("2026-12-26T10:00"), first.planner.`when`)
+    }
+
+    // endregion
+
+    // region The clock of a trip
+
+    /** Everything is filled in, so "Start the trip" can be pressed long before anybody knows what time it is there. */
+    @Test
+    fun startingATripWaitsForTheClockThere() = runTest {
+        fun signedIn() = Bench(this, api = FakeServer(trips = FakeTripApi(isSignedIn = true)))
+        fun Bench.start(): () -> Boolean? {
+            var started: Boolean? = null
+            backgroundScope.launch { started = app.startTrip("Lisbon", DATE) }
+            settle()
+            return { started }
+        }
+        fun Bench.zones() = api.trips.createTrip.asked.map { it[2] } + api.trips.sharePlan.asked.map { (it[3] as TripPlan).timeZone }
+
+        // Their own day, planned while nobody could say what time it is there.
+        for (answered in listOf(true, false)) {
+            val t = signedIn()
+            t.show()
+            val zone = t.api.planning.context.later()
+            t.planner.setPlace(LISBON)
+            t.planner.say("museums")
+            t.advance(PlannerModel.ZONE_WAIT_MS)
+            t.planner.togglePick(ART)
+            t.planner.togglePick(DESIGN)
+            t.planner.openDay()
+            t.advance(PlannerModel.ZONE_WAIT_MS)
+            assertNotNull(t.planner.day)
+            val started = t.start()
+            assertEquals(Triple(true, null, emptyList()), Triple(t.app.sendingDay, started(), t.zones()))
+            if (answered) zone.complete(makeContext(LISBON_ZONE)) else t.advance(PlannerModel.ZONE_WAIT_MS)
+            t.settle()
+            // Nobody says: then this phone's clock is the best there is.
+            val expected = if (answered) LISBON_ZONE else NEW_YORK
+            assertEquals(Triple(false, true, listOf<Any?>(expected, expected)), Triple(t.app.sendingDay, started(), t.zones()))
+        }
+
+        // A day that somebody sent. The first question about its clock has failed.
+        val link = signedIn()
+        link.api.planning.openLink.answer = { PlanLink(PLAN_ID, "Lisbon", "https://odyssey.example/p/$PLAN_ID", "2026-12-23T17:00:00Z", "2027-01-22T17:00:00Z", groupDay(DATE, null).plan) }
+        link.show()
+        link.api.planning.context.failsOnce(offline())
+        link.open("https://odyssey.example/p/$PLAN_ID")
+        assertNull(link.links.zone)
+        val zone = link.api.planning.context.later()
+        val started = link.start()
+        assertEquals(true to emptyList(), link.app.sendingDay to link.zones())
+        zone.complete(makeContext(LISBON_ZONE))
+        link.settle()
+        assertEquals(true to listOf<Any?>(LISBON_ZONE, LISBON_ZONE), started() to link.zones())
+    }
+
+    @Test
+    fun `sending the next day waits for the clock there too`() = runTest {
+        val t = inTrip(trip = makeTrip().endingOn("2026-12-28", LISBON_ZONE))
+        t.app.planAnotherDay()
+        val zone = t.api.planning.context.later()
+        t.planner.setPlace(SOHO)
+        t.planner.say("museums")
+        t.advance(PlannerModel.ZONE_WAIT_MS)
+        t.planner.togglePick(ART)
+        t.planner.togglePick(DESIGN)
+        t.planner.openDay()
+        t.advance(PlannerModel.ZONE_WAIT_MS)
+        assertIs<MainAction.SendToGroup>(t.planner.mainAction)
+        fun send() = backgroundScope.launch { t.app.sendDay() }.also { t.settle() }
+        send()
+        // Pressed twice is sent once.
+        send()
+        assertTrue(t.app.sendingDay && t.api.trips.sharePlan.asked.isEmpty())
+        zone.complete(makeContext(NEW_YORK))
+        t.settle()
+        assertEquals(listOf<String?>(NEW_YORK), t.api.trips.sharePlan.asked.map { (it[3] as TripPlan).timeZone })
+        assertFalse(t.app.sendingDay)
+    }
+
+    // endregion
+
+    // region What is shown is never old
+
+    /** The number of people and the last day are those from when the list was loaded: usually from when the trip was started. */
+    @Test
+    fun theMenuShowsTheTripAsItIs() = runTest {
+        val old = makeTrip().endingOn(DATE, NEW_YORK)
+        val passes = MemoryPasses().apply { all[CODE] = "pass-host" }
+        val t = Bench(this, api = FakeServer(trips = FakeTripApi(old, isSignedIn = true, mine = listOf(old))), passes = passes)
+        t.show()
+        t.open("https://odyssey.example/t/$CODE")
+        t.api.trips.server = old.copy(members = old.members + BEN_MEMBER)
+        t.trips.changeLastDay("2026-12-28")
+        t.trips.leaveView()
+        assertEquals("2026-12-28" to 2, t.trips.trips.single().let { it.lastDay to it.members.size })
+
+        // The others are asked for each time the Menu opens, and also when it was left open.
+        val porto = makeTrip().copy(code = "AAAA2222", name = "Porto")
+        val asked = t.api.trips.myTrips.asked.size
+        t.api.trips.mine = listOf(old, porto)
+        t.planner.openSheet(Sheet.Menu)
+        t.settle()
+        assertEquals(listOf(CODE to "2026-12-28", "AAAA2222" to null), t.trips.trips.map { it.code to it.lastDay })
+        t.app.leftScreen()
+        t.api.trips.mine = listOf(old, porto.copy(lastDay = "2026-12-30"))
+        t.show()
+        assertEquals(asked + 2 to "2026-12-30", t.api.trips.myTrips.asked.size to t.trips.trips.last().lastDay)
+        // Without a signal the list there was is better than none.
+        t.planner.closeSheet()
+        t.settle()
+        t.api.trips.myTrips.failsOnce(offline())
+        t.planner.openSheet(Sheet.Menu)
+        t.settle()
+        assertEquals(2, t.trips.trips.size)
+    }
+
+    @Test
+    fun theLocationIsNotWatchedForNothing() = runTest {
+        val clock = { NOW.plusMillis(testScheduler.currentTime) }
+        fun looking(prepare: Bench.() -> Unit) = Bench(
+            this, api = FakeServer(trips = FakeTripApi(makeTrip().copy(endsAt = NOW.plusMillis(testScheduler.currentTime + 60_000).toString()), now = clock)),
+            passes = MemoryPasses().apply { all[CODE] = "pass-1" },
+        ).also {
+            it.show()
+            it.prepare()
+            it.settle()
+            it.open("https://odyssey.example/t/$CODE")
+            assertEquals(1, it.watching)
+        }
+        // A typed place needs no location, and neither does a trip whose screen is closed, or that is over.
+        val closed = looking { planner.setPlace(SOHO) }
+        closed.trips.leaveView()
+        closed.settle()
+        assertEquals(0, closed.watching)
+        val over = looking { planner.setPlace(SOHO) }
+        over.advance(60_000)
+        assertEquals(true to 0, over.trips.over to over.watching)
+        val nowhere = looking { }
+        nowhere.trips.leaveView()
+        nowhere.settle()
+        assertEquals(0, nowhere.watching)
+        // A day that starts where they are does.
+        val here = looking { planner.useDevice() }
+        here.advance(60_000)
+        here.trips.leaveView()
+        here.settle()
+        assertEquals(true to 1, here.trips.over to here.watching)
     }
 
     // endregion

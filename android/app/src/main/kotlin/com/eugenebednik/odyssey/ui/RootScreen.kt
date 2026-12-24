@@ -28,7 +28,6 @@ import com.eugenebednik.odyssey.core.PressGuard
 import com.eugenebednik.odyssey.core.Screen
 import com.eugenebednik.odyssey.core.Search
 import com.eugenebednik.odyssey.core.Sheet
-import com.eugenebednik.odyssey.core.TravelMode
 import com.eugenebednik.odyssey.core.TripMember
 import com.eugenebednik.odyssey.theme.LinkButton
 import com.eugenebednik.odyssey.theme.Nocturne
@@ -56,19 +55,12 @@ fun RootScreen(
             // Until it is known whether there is a day to come back to, nothing: the question would flash up.
             if (app.planner.ready) {
                 Screens(app, onPrivacy = { onPage(LegalPage.Privacy) }, onShareLocation)
-                if (page == null) SheetLayer(app, sharedDay(app), onPage)
+                if (page == null) SheetLayer(app, onPage)
             }
             if (page != null) LegalPanelView(legal, page, onDone = { onPage(null) })
         }
     }
 }
-
-/** What "Start a group trip with this day" is about, while such a day is open. */
-private fun sharedDay(app: AppModel<*>): TripStart? =
-    app.links.link?.let {
-        // With the clock of the place: friends in other time zones are to see the same next stop.
-        TripStart(it.title, it.plan.copy(mode = it.plan.mode ?: TravelMode.Walk, timeZone = it.plan.timeZone ?: app.links.zone))
-    }
 
 @Composable
 private fun Screens(app: AppModel<*>, onPrivacy: () -> Unit, onShareLocation: () -> Unit) {

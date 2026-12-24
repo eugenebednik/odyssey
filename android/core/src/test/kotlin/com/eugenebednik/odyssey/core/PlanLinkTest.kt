@@ -11,8 +11,11 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 
 private const val ID = "K7M2PQ4TXH"
@@ -93,6 +96,7 @@ class PlanLinkTextTest {
 }
 
 /** Opening a day someone sent. */
+@OptIn(ExperimentalCoroutinesApi::class)
 class PlanLinkModelTest {
     /** A phone in Lisbon, so that a test notices whose clock is read. */
     private class Bench(private val test: TestScope, sent: PlanLink = SENT, var now: Instant = Instant.parse("2026-12-23T19:00:00Z")) {
@@ -177,6 +181,32 @@ class PlanLinkModelTest {
         // 19:00 in Lisbon: over.
         assertEquals(SENT to null, t.links.link to t.links.nextIndex)
         assertIs<PlanLinkModel.State.Ready>(t.links.state)
+    }
+
+    /** For a trip that is started around it. */
+    @Test
+    fun anEmptyAnswerAboutTheClockIsAskedAgain() = runTest {
+        for (failure in listOf<suspend (Any?) -> ContextResponse>({ makeContext(null) }, { throw offline() })) {
+            val t = Bench(this)
+            t.api.context.once(failure)
+            t.links.open(ID)
+            assertNull(t.links.zone)
+            t.links.zoneReady()
+            t.links.zoneReady()
+            assertEquals(NEW_YORK to 2, t.links.zone to t.api.context.asked.size)
+        }
+        // Still being asked for: it is waited for, and not asked for twice; but not for ever.
+        val slow = Bench(this)
+        val answer = slow.api.context.later()
+        val opening = slow.ask { slow.links.open(ID) }
+        testScheduler.runCurrent()
+        val before = testScheduler.currentTime
+        slow.links.zoneReady()
+        assertEquals(PlannerModel.ZONE_WAIT_MS, testScheduler.currentTime - before)
+        val waiting = slow.ask { slow.links.zoneReady() }
+        answer.complete(makeContext())
+        listOf(opening, waiting).joinAll()
+        assertEquals(NEW_YORK to 1, slow.links.zone to slow.api.context.asked.size)
     }
 
     @Test

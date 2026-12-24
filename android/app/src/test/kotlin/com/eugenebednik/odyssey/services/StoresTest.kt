@@ -120,6 +120,9 @@ class StoresTest {
         assertNull(trips.left())
         trips.remember(KnownTrip("ABC123", "Lisbon weekend"))
         assertEquals(KnownTrip("ABC123", "Lisbon weekend"), trips.left())
+        // The one opened last, with the moment it is over.
+        trips.rememberOpened(KnownTrip("ABC123", "Lisbon weekend", "2026-12-29T05:00:00Z"))
+        assertEquals("2026-12-29T05:00:00Z", trips.opened()?.endsAt)
         prefs.edit().putString("odyssey.left-trip", "{broken").apply()
         assertNull(trips.left())
         trips.remember(null)

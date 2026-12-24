@@ -1,5 +1,8 @@
 package com.eugenebednik.odyssey.core
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import java.time.Instant
 import java.time.ZoneId
@@ -9,6 +12,9 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+/** What a trip is started around, or gets for another day. */
+data class DayToSend(val title: String, val plan: TripPlan)
 
 /**
  * Everything the app's screens stand on, wired together: the planner, group trips, a day opened from
@@ -72,7 +78,8 @@ class AppModel<Api>(
         }
         followInTrip()
         scope.launch(start = CoroutineStart.UNDISPATCHED) { trips.backOnScreen() }
-        scope.launch(start = CoroutineStart.UNDISPATCHED) { trips.restore() }
+        // Left open, the Menu is looked at anew.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { if (planner.sheet == Sheet.Menu) trips.menuOpened() else trips.restore() }
     }
 
     /**
@@ -104,21 +111,29 @@ class AppModel<Api>(
         scope.launch { snapshotFlow { planner.here }.collect { trips.keepRoute() } }
         scope.launch {
             // What the group sees, for "Send the new day to the group". Only the host is asked to.
-            snapshotFlow { trips.hosted }.collect { trip -> planner.groupPlan = trip?.let { GroupPlan(it.sharedPlan?.plan) } }
+            snapshotFlow { trips.hosted }.collect { trip -> planner.groupPlan = trip?.let { GroupPlan(it.sharedPlan?.plan, it.lastDay) } }
         }
-        scope.launch { snapshotFlow { trips.trip to trips.viewing }.collect { followInTrip() } }
+        scope.launch { snapshotFlow { Triple(trips.trip?.code, trips.viewing, trips.over) }.collect { followInTrip() } }
         // Its screen says so by itself, and the switch that was there a moment ago is gone.
         scope.launch { snapshotFlow { trips.viewing && trips.over }.collect { if (it) planner.announce("The trip is over. Nobody is on the map any more.") } }
         // It shows whose account this is, and which trips they have.
-        scope.launch { snapshotFlow { planner.sheet == Sheet.Menu }.collect { if (it) trips.restore() } }
+        scope.launch { snapshotFlow { planner.sheet == Sheet.Menu }.collect { if (it) trips.menuOpened() } }
     }
 
     /** The one message strip. What is about the person's own day is not said over a sent day or a group trip. */
     val message: Message? get() = planner.message?.takeUnless { it.own && (links.openId != null || trips.viewing) }
 
-    /** Seeing a trip is reason enough to know the way to it, but not to ask for the location: only where that is allowed already. */
+    /**
+     * Seeing a trip is reason enough to know the way to it, but not to ask for the location: only where that is
+     * allowed already. Once it is over, or its screen is closed, only a day that starts where they are needs it.
+     */
     private fun followInTrip() {
-        if (onScreen && trips.trip != null && trips.viewing && planner.permission == PermissionState.Granted) planner.follow()
+        if (!onScreen) return
+        if (trips.trip != null && trips.viewing && !trips.over) {
+            if (planner.permission == PermissionState.Granted) planner.follow()
+        } else if (planner.place == null || planner.placeSource != PlaceSource.Device) {
+            planner.unfollow()
+        }
     }
 
     // endregion
@@ -127,8 +142,54 @@ class AppModel<Api>(
 
     /** For the group's next day, or for one of this person's own. Their old one goes when there is nothing left of it to do. */
     fun planAnotherDay() {
+        val isNextDay = trips.awaitsNextDay
+        val start = trips.nextDayStart
         trips.leaveView()
         if (planner.day != null && (planner.dayOver || planner.nextStop == null)) planner.clearDay()
+        if (isNextDay && planner.day == null) planner.startAt(start)
+    }
+
+    // endregion
+
+    // region From a day to a trip
+
+    /** The day on screen as a group gets it, with the clock at its place: one that somebody sent, or this person's own. */
+    val dayToSend: DayToSend?
+        get() = when {
+            links.openId != null -> links.link?.let { DayToSend(it.title, it.plan.copy(mode = it.plan.mode ?: TravelMode.Walk, timeZone = it.plan.timeZone ?: links.zone)) }
+            else -> planner.day?.let { DayToSend(planner.dayTexts?.title.orEmpty(), DayPlanning.sharedDay(it.response, planner.dayZone)) }
+        }
+
+    private var waitsForClock: Boolean by mutableStateOf(false)
+
+    /** A trip is being started, or a day is on its way to one. */
+    val sendingDay: Boolean get() = waitsForClock || trips.busy
+
+    /** Starts a trip around that day. True = it is there, and its screen is up. */
+    suspend fun startTrip(name: String, lastDay: String): Boolean {
+        val day = dayWithClock() ?: return false
+        return trips.createAround(name, day.title, day.plan, lastDay.coerceIn(trips.lastDays(day.plan)))
+    }
+
+    /** Puts that day on the trip there is. False = nothing was sent. What went wrong is in [TripModel.error]. */
+    suspend fun sendDay(): Boolean {
+        val day = dayWithClock() ?: return false
+        trips.sharePlan(day.title, day.plan)
+        return true
+    }
+
+    /** The end of the trip and the next stop are read by that clock on every phone, so it is worth a short wait. */
+    private suspend fun dayWithClock(): DayToSend? {
+        if (sendingDay || dayToSend == null) return null
+        val link = links.openId
+        waitsForClock = true
+        try {
+            if (link != null) links.zoneReady() else planner.dayZoneReady()
+        } finally {
+            waitsForClock = false
+        }
+        // Closed meanwhile: what is on screen now is another day.
+        return dayToSend.takeIf { links.openId == link }
     }
 
     // endregion

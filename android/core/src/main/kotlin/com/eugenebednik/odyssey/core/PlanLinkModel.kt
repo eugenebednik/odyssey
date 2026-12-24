@@ -6,6 +6,8 @@ import androidx.compose.runtime.setValue
 import java.time.Instant
 import java.time.ZoneId
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** A stop of a day that is not this person's own to change: one sent as a link, or a trip's. */
 data class SharedStopRow(
@@ -74,6 +76,9 @@ class PlanLinkModel(
         private set
     private var clock: Instant by mutableStateOf(now())
     private var generation = 0
+
+    /** The question about that zone, while it is under way. */
+    private var asking: Job? = null
 
     val link: PlanLink? get() = (state as? State.Ready)?.link
     private val localNow: WallClock get() = WallClock.of(clock, zoneOrNull(zone) ?: deviceZone())
@@ -153,15 +158,29 @@ class PlanLinkModel(
         // A link opened after this one, or a closed screen, wins over a late answer.
         if (mine != generation) return
         state = next
+        askZone()
+    }
+
+    private suspend fun askZone() {
         val first = link?.plan?.stops?.firstOrNull() ?: return
-        val known = try {
-            api.context(first.coordinate, localNow.localTimeString).timeZone
+        val mine = generation
+        val request = Job()
+        asking = request
+        try {
+            val known = api.context(first.coordinate, localNow.localTimeString).timeZone
+            if (mine == generation && zoneOrNull(known) != null) zone = known
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             // Quietly: without it the phone's own clock is the best there is.
-            null
+        } finally {
+            request.complete()
         }
-        if (mine == generation) zone = known
+    }
+
+    /** For a trip that is started around this day: waits for its clock, briefly, and asks again when it could not be told before. */
+    suspend fun zoneReady() {
+        if (zone != null) return
+        withTimeoutOrNull(PlannerModel.ZONE_WAIT_MS) { asking?.takeIf { it.isActive }?.join() ?: askZone() }
     }
 }

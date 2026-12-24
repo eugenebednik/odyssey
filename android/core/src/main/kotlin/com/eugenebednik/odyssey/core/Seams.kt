@@ -63,8 +63,8 @@ fun interface LocationWatch {
 data class KnownTrip(
     val code: String,
     val name: String,
-    /** False once it is over: then only the Menu leads to it. */
-    val running: Boolean = true,
+    /** When it is over, as far as this phone knows. From then on only the Menu leads to it. */
+    val endsAt: String? = null,
 )
 
 /**

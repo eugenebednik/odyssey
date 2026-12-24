@@ -1,5 +1,7 @@
 package com.eugenebednik.odyssey.core
 
+import java.time.Instant
+import java.time.ZoneId
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -125,6 +127,27 @@ class DayPlanningTest {
         val night = shared.copy(date = "2026-12-22", stops = shared.stops + shared.stops.last().copy(arrive = "23:30", depart = "01:10"))
         assertEquals("2026-12-22", DayPlanning.lastDays(night, at("${DATE}T01:00")).start)
         assertEquals(DATE, DayPlanning.lastDays(night, at("${DATE}T01:10")).start)
+    }
+
+    @Test
+    fun `the moment a day is over is the one from which it has passed`() {
+        val shared = DayPlanning.sharedDay(plan, NEW_YORK)
+        val zone = ZoneId.of(NEW_YORK)
+        val night = shared.copy(stops = shared.stops + shared.stops.last().copy(arrive = "23:30", depart = "01:10"))
+        for ((day, end) in listOf(shared to "2026-12-24T05:00:00Z", night to "2026-12-24T06:10:00Z")) {
+            assertEquals(Instant.parse(end), DayPlanning.endOf(day, zone))
+            assertTrue(DayPlanning.hasPassed(day, WallClock.of(Instant.parse(end), zone)))
+            assertFalse(DayPlanning.hasPassed(day, WallClock.of(Instant.parse(end).minusSeconds(60), zone)))
+        }
+        assertNull(DayPlanning.endOf(shared.copy(date = null), zone))
+    }
+
+    @Test
+    fun `a day long after the trip belongs to no trip`() {
+        assertTrue(DayPlanning.isLongAfter("2026-12-31", "2026-12-23"))
+        assertFalse(DayPlanning.isLongAfter("2026-12-30", "2026-12-23"))
+        assertFalse(DayPlanning.isLongAfter("2026-12-01", "2026-12-23"))
+        assertFalse(DayPlanning.isLongAfter("2026-12-31", null))
     }
 
     @Test

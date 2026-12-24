@@ -96,12 +96,11 @@ import java.time.ZoneOffset
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SheetLayer(app: AppModel<*>, sharedDay: TripStart?, onPage: (LegalPage) -> Unit) {
+fun SheetLayer(app: AppModel<*>, onPage: (LegalPage) -> Unit) {
     val planner = app.planner
-    val day by rememberUpdatedState(sharedDay)
     val openPage by rememberUpdatedState(onPage)
     // One content for both, so that what is typed in it is still there after the phone is turned.
-    val content = remember(app) { movableContentOf { sheet: Sheet -> SheetContent(app, sheet, day) { openPage(it) } } }
+    val content = remember(app) { movableContentOf { sheet: Sheet -> SheetContent(app, sheet) { openPage(it) } } }
     // A dialog and a sheet each keep what they hold for themselves. What is typed belongs to neither.
     val registry = LocalSaveableStateRegistry.current
     val sheet = planner.sheet ?: return
@@ -129,7 +128,7 @@ fun SheetLayer(app: AppModel<*>, sharedDay: TripStart?, onPage: (LegalPage) -> U
 }
 
 @Composable
-private fun SheetContent(app: AppModel<*>, sheet: Sheet, sharedDay: TripStart?, onPage: (LegalPage) -> Unit) {
+private fun SheetContent(app: AppModel<*>, sheet: Sheet, onPage: (LegalPage) -> Unit) {
     val planner = app.planner
     when (sheet) {
         Sheet.Where -> WhereSheet(planner)
@@ -140,12 +139,14 @@ private fun SheetContent(app: AppModel<*>, sheet: Sheet, sharedDay: TripStart?, 
         // A link goes straight to the phone's own menu, so there is no sheet for one that is ready.
         Sheet.Share, Sheet.Sent -> ShareSheet(app)
         Sheet.SignIn -> SignInSheet(app)
-        Sheet.TripName -> TripNameSheet(app, sharedDay)
+        Sheet.TripName -> TripNameSheet(app)
         Sheet.LastDay -> LastDaySheet(app)
         Sheet.Menu -> MenuScreen(app, onPage)
         Sheet.DeleteAccount -> DeleteAccountSheet(app)
         Sheet.LeaveTrip -> TripQuestion(
-            app, "Leave this trip?", "Your name and place on the map are deleted. You can join again with the same link.", "Stay", "Leave the trip", TripModel::leave,
+            // Nobody is on the map of a trip that is over, and nobody can join it any more.
+            app, "Leave this trip?", if (app.trips.over) "Your name is deleted from the trip." else "Your name and place on the map are deleted. You can join again with the same link.",
+            "Stay", "Leave the trip", TripModel::leave,
         )
         Sheet.EndTrip -> TripQuestion(
             app, "End the trip for everyone?", "The link stops working, and everyone's place on the map is deleted. This can't be undone.", "Keep the trip", "End it for everyone",
