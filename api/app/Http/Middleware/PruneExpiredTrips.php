@@ -12,7 +12,7 @@ use Symfony\Component\HttpFoundation\Response;
 use Throwable;
 
 /**
- * Erases the positions of trips that are over, and deletes expired trips and plan links past their
+ * Erases the positions nobody is shown any more, and deletes expired trips and plan links past their
  * 30 days, while the app is awake.
  *
  * The API scales to zero, so there is no process sitting around for a scheduler to live in —
@@ -29,9 +29,8 @@ use Throwable;
  * Shared plan links are the same promise: the privacy policy says one is deleted 30 days after
  * it is shared, so they go out on the same pass.
  *
- * It is not a guarantee on its own: an API nobody calls never prunes. `trips:prune` and
- * `plans:prune-shared` stay commands, and docs/deploy-fly.md describes the scheduled machine
- * for the deterministic belt.
+ * An API nobody calls never prunes, so .github/workflows/wake-for-cleanup.yml calls /healthz every
+ * hour: see docs/deploy-fly.md. `trips:prune` and `plans:prune-shared` stay commands.
  */
 class PruneExpiredTrips
 {

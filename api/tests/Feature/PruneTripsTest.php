@@ -1,33 +1,10 @@
 <?php
 
-use App\Domain\TripCode;
 use App\Models\Trip;
 use App\Models\TripMember;
-use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 
 uses(RefreshDatabase::class);
-
-function trip(string $expiresAt): Trip
-{
-    $host = User::create([
-        'provider' => 'apple',
-        'provider_subject' => 'sub-'.uniqid(),
-        'display_name' => 'Roman',
-    ]);
-
-    $trip = Trip::create([
-        'host_user_id' => $host->id,
-        'code' => TripCode::generate(),
-        'name' => 'Trip',
-        'expires_at' => $expiresAt,
-    ]);
-
-    TripMember::create(['trip_id' => $trip->id, 'display_name' => 'Eugene'])
-        ->putPosition(38.7118, -9.13, 10);
-
-    return $trip;
-}
 
 it('deletes expired trips and every position inside them', function () {
     $live = trip(now()->addDay());

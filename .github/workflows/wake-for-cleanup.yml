@@ -1,0 +1,24 @@
+# The API sleeps when nobody uses Odyssey, and then it erases nothing. Any request wakes it, and after the
+# answer it runs trips:prune and plans:prune-shared (api/app/Http/Middleware/PruneExpiredTrips.php). This is
+# that request, once an hour, so that positions are erased within the few hours the privacy text promises.
+#
+# Not on the full hour: that is when GitHub is busiest and starts scheduled runs late, or not at all. In a
+# public repository it pauses them after 60 days without a commit (it emails first). See docs/deploy-fly.md.
+name: Wake for clean-up
+
+on:
+  schedule:
+    - cron: '37 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  wake:
+    name: Wake the API
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # The app's own fly.dev address, as in deploy.yml: no Cloudflare in between.
+      - name: Ask for the health page
+        run: curl --silent --show-error --fail --retry 3 --max-time 60 https://odyssey-planner-api.fly.dev/healthz

@@ -1,5 +1,6 @@
 <?php
 
+use App\Contracts\RoutePlanner;
 use App\Models\Trip;
 use App\Models\TripMember;
 use App\Services\TokenService;
@@ -193,6 +194,23 @@ describe('the moment it is over', function () {
         test()->deleteJson("/v1/trips/{$trip['code']}/me/position", [], pass([], $pass))->assertOk()->assertJsonPath('trip.over', true);
     });
 
+    it('sends nobody on their way any more, and pays for no route', function () {
+        [$host, $trip, $pass] = tripUntil('2026-12-24');
+        $url = "/v1/trips/{$trip['code']}";
+        $ask = ['origin' => ['lat' => 40.71, 'lng' => -74.01], 'mode' => 'walk', 'localTime' => '2026-12-25T00:00'];
+        test()->mock(RoutePlanner::class)->shouldReceive('leg')->once()->andReturnNull();
+
+        test()->putJson("$url/plan", dayOn('2026-12-24', 'America/New_York', [['20:00', '21:00']]), pass($host, $pass))->assertOk();
+        test()->postJson("$url/me/route", $ask, at('2026-12-25 04:59:59', $pass))->assertOk();
+
+        $headers = at('2026-12-25 05:00:00', $pass);
+        test()->postJson("$url/me/route", $ask, $headers)->assertStatus(409)
+            ->assertExactJson(['error' => ['code' => 'trip_over', 'message' => 'The trip is over. Nobody is on the map any more.']]);
+        // Also when there is no day to go to: that it is over is the news.
+        test()->deleteJson("$url/plan", [], $headers)->assertOk();
+        test()->postJson("$url/me/route", $ask, $headers)->assertStatus(409)->assertJsonPath('error.code', 'trip_over');
+    });
+
     it('is erased by the clean-up when nobody asks for the trip', function () {
         [, $over, $overPass] = tripUntil('2026-12-24');
         [, $running, $runningPass] = tripUntil('2026-12-25');
@@ -314,9 +332,52 @@ describe('until then', function () {
             ->and($send('2026-12-25', 'America/New_York'))->toMatchArray(['lastDay' => '2026-12-28', 'endsAt' => '2026-12-29T05:00:00Z'])
             // The group has flown on: the same last day, by the clock where they are now.
             ->and($send('2026-12-27', 'Asia/Tokyo'))->toMatchArray(['lastDay' => '2026-12-28', 'timeZone' => 'Asia/Tokyo', 'endsAt' => '2026-12-28T15:00:00Z', 'expiresAt' => '2027-01-27T15:00:00Z'])
-            // As the apps from before send it.
-            ->and($send('2026-12-30', null))->toMatchArray(['lastDay' => '2026-12-28', 'timeZone' => 'Asia/Tokyo', 'endsAt' => '2026-12-28T15:00:00Z'])
+            // A clock without a day is not the clock of the trip.
             ->and($send(null, 'Europe/Lisbon'))->toMatchArray(['lastDay' => '2026-12-28', 'timeZone' => 'Asia/Tokyo', 'endsAt' => '2026-12-28T15:00:00Z']);
+    });
+
+    it('keeps its clock when a day comes without one', function () {
+        [$host, $trip, $pass] = tripUntil('2026-12-28', 'Europe/Lisbon');
+        $url = "/v1/trips/{$trip['code']}";
+        $send = fn (array $day) => test()->putJson("$url/plan", $day, pass($host, $pass))->assertOk()->json('trip');
+
+        expect($send(dayOn('2026-12-28', null, [['20:00', '01:00']])))
+            ->toMatchArray(['lastDay' => '2026-12-28', 'timeZone' => 'Europe/Lisbon', 'endsAt' => '2026-12-29T01:00:00Z'])
+            // The day is read by that clock too: in the answer, by me/route, and for a later last day.
+            ->and($send(dayOn('2026-12-30', null, [['10:00', '11:00'], ['12:00', '13:00']])))
+            ->toMatchArray(['lastDay' => '2026-12-30', 'timeZone' => 'Europe/Lisbon', 'endsAt' => '2026-12-31T00:00:00Z'])
+            // As the apps from before send it: the stops and nothing else.
+            ->and($last = $send(['title' => 'x', 'plan' => ['stops' => dayOn(null, null, [['10:00', '11:00'], ['12:00', '13:00']])['plan']['stops']]]))
+            ->toMatchArray(['lastDay' => '2026-12-30', 'timeZone' => 'Europe/Lisbon', 'endsAt' => '2026-12-31T00:00:00Z'])
+            ->and($last['sharedPlan']['plan']['timeZone'])->toBe('Europe/Lisbon');
+
+        // Half past ten in Lisbon, on a phone that is still on the time in Tokyo.
+        test()->postJson("$url/me/route", ['origin' => ['lat' => 38.7, 'lng' => -9.1], 'mode' => 'walk', 'localTime' => '2026-12-30T19:30'], at('2026-12-30 10:30', $pass))
+            ->assertOk()->assertJsonPath('stop.name', 'Stop 0');
+    });
+
+    it('holds nobody\'s position longer than it is shown', function () {
+        [, $trip, $pass] = tripUntil('2027-08-10');
+        $url = "/v1/trips/{$trip['code']}";
+        test()->putJson("$url/me/position", HERE, pass([], $pass))->assertOk();
+        $held = fn () => TripMember::sole()->only('latitude', 'longitude', 'accuracy_m', 'position_at');
+
+        // Odyssey is closed right after it. The last second somebody is shown that position:
+        $headers = at('2026-12-24 15:04:59', $pass);
+        test()->artisan('trips:prune')->assertSuccessful();
+        test()->getJson($url, $headers)->assertOk()->assertJsonPath('trip.members.0.position.lat', 40.72);
+
+        test()->travelTo(CarbonImmutable::parse('2026-12-24 15:05', 'UTC'));
+        $before = test()->getJson($url, $headers)->assertOk()->assertJsonPath('trip.members.0.position', null)->json();
+        test()->artisan('trips:prune')->assertSuccessful();
+
+        // Gone, months before the trip is over, and no answer says anything else than before.
+        expect(array_filter($held()))->toBe([])
+            ->and(test()->getJson($url, $headers)->assertOk()->json())->toBe($before)
+            ->and($before['trip']['members'][0]['sharing'])->toBeTrue();
+
+        // Back again: the switch was on all the time, and the next position counts.
+        test()->putJson("$url/me/position", HERE, $headers)->assertOk()->assertJsonPath('trip.members.0.position.lat', 40.72);
     });
 
     it('does not lose a longer trip to a change that was read before it', function () {

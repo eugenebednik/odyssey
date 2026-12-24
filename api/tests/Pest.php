@@ -1,5 +1,9 @@
 <?php
 
+use App\Domain\TripCode;
+use App\Models\Trip;
+use App\Models\TripMember;
+use App\Models\User;
 use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
 
@@ -43,6 +47,28 @@ function pass(array $headers, string $tripToken): array
 function joinAs(string $name, string $code, array $headers): string
 {
     return test()->postJson("/v1/trips/$code/join", ['displayName' => $name], $headers)->assertCreated()->json('tripToken');
+}
+
+/** A trip in the database that expires then, with one person on its map. */
+function trip(string $expiresAt): Trip
+{
+    $host = User::create([
+        'provider' => 'apple',
+        'provider_subject' => 'sub-'.uniqid(),
+        'display_name' => 'Roman',
+    ]);
+
+    $trip = Trip::create([
+        'host_user_id' => $host->id,
+        'code' => TripCode::generate(),
+        'name' => 'Trip',
+        'expires_at' => $expiresAt,
+    ]);
+
+    TripMember::create(['trip_id' => $trip->id, 'display_name' => 'Eugene'])
+        ->putPosition(38.7118, -9.13, 10);
+
+    return $trip;
 }
 
 /** A valid venue search body; override any part of it. */

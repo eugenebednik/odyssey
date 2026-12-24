@@ -38,6 +38,7 @@ class TripMemberController extends Controller
     {
         /** @var Trip $trip */
         $trip = $request->attributes->get('trip');
+        $this->trips->refuseWhenOver($trip);
 
         $index = $request->input('stopIndex');
 

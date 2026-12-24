@@ -176,13 +176,18 @@ class TripService
         return $this->member($trip, (string) ($claims['sub'] ?? ''));
     }
 
-    /** The one position we hold for this member, for as long as the trip is not over. */
-    public function putPosition(Trip $trip, TripMember $member, float $latitude, float $longitude, ?int $accuracyMetres): void
+    /** For whatever begins where somebody stands: once the trip is over, nobody's position is asked for. */
+    public function refuseWhenOver(Trip $trip): void
     {
         if ($trip->isOver()) {
             throw new ApiException(409, 'trip_over', self::OVER);
         }
+    }
 
+    /** The one position we hold for this member, for as long as the trip is not over. */
+    public function putPosition(Trip $trip, TripMember $member, float $latitude, float $longitude, ?int $accuracyMetres): void
+    {
+        $this->refuseWhenOver($trip);
         $member->putPosition($latitude, $longitude, $accuracyMetres);
     }
 
@@ -296,13 +301,16 @@ class TripService
      * at. A route or a starting point posted with it would say where somebody was, so they stop here.
      *
      * The clock of the trip becomes that of the day, and a day after the last one makes the trip longer,
-     * never shorter. A day without a date or a zone, as older apps send it, changes neither.
+     * never shorter. A day that comes without a zone is read by the clock the trip has, and one without a
+     * date changes neither: older apps send no more than the stops.
      *
      * @param  array<string, mixed>  $plan
      */
     public function sharePlan(Trip $trip, TripMember $member, string $title, array $plan): Trip
     {
         return $this->change($trip, function (Trip $trip) use ($member, $title, $plan): void {
+            $plan['timeZone'] ??= $trip->time_zone;
+
             if (isset($plan['date'], $plan['timeZone'])) {
                 $trip->time_zone = $plan['timeZone'];
 
@@ -315,7 +323,7 @@ class TripService
             $trip->forceFill([
                 'shared_plan_title' => $title,
                 'shared_plan' => SharedPlanService::clean($plan) + array_filter(
-                    ['timeZone' => $plan['timeZone'] ?? null, 'startTime' => $plan['startTime'] ?? null], fn (?string $value) => $value !== null,
+                    ['timeZone' => $plan['timeZone'], 'startTime' => $plan['startTime'] ?? null], fn (?string $value) => $value !== null,
                 ),
                 // The name, not the id: it is what "Roman added this" needs. When Roman leaves, the
                 // day stays and his name goes (TripMember::forgetWhoSetTheDay).

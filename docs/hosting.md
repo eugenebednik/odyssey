@@ -125,7 +125,7 @@ Docker image driven by environment variables, talks to Postgres, and uses no Fly
 | Web | Nitro server on a machine | same image on Fargate, or prerender and serve from **S3 + CloudFront** |
 | Secrets | `flyctl secrets` | **Secrets Manager** or SSM Parameter Store |
 | TLS / DNS | Fly certs | **ACM + Route 53** |
-| Scheduled prune | terminable middleware (see below) | **EventBridge → ECS task** running `trips:prune` |
+| Scheduled prune | terminable middleware, and a request from GitHub every hour (see below) | **EventBridge → ECS task** running `trips:prune` |
 
 ### Steps
 
@@ -155,7 +155,8 @@ Very little, which is the point:
 - `PruneExpiredTrips` exists because the API scales to zero and a scheduler had nowhere to live.
   On AWS, run `trips:prune` and `plans:prune-shared` from EventBridge and the middleware becomes
   a belt to the braces —
-  harmless either way, since it runs once a minute at most and behind a lock.
+  harmless either way, since it runs once a minute at most and behind a lock. The hourly request
+  (`.github/workflows/wake-for-cleanup.yml`) can go then.
 - `docs/deploy-fly.md` stops being true. Replace it rather than leaving it to mislead.
 
 ### Rough cost

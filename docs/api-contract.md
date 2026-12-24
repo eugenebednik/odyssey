@@ -42,7 +42,7 @@ implementations.
 | 410 | `trip_ended` | the trip is gone and you were in it — see `DELETE /v1/trips/{code}` |
 | 404 | `trip_not_found` | unknown **or expired** trip code (deliberately the same answer) |
 | 409 | `trip_full` | the trip is at its member limit |
-| 409 | `trip_over` | the trip is over, so no position is taken any more. Not a failure: see "When a trip is over" |
+| 409 | `trip_over` | the trip is over, so no position is taken and no way to the group is worked out any more. Not a failure: see "When a trip is over" |
 | 410 | `saving_ended` | days are no longer kept in an account, see "Saved plans" |
 | 409 | `no_shared_plan` | the trip has no plan to route anybody to yet |
 | 404 | `not_found` | unknown route, or location search with no match (`location_not_found`) |
@@ -133,7 +133,8 @@ Response `200`:
 }
 ```
 `weather`, `daylight` and `timeZone` are each nullable: leave out what is null. `timeZone` is an IANA
-name, and it is what "now" at the place is worked out from (see `localTime` at the top).
+name, and it is what "now" at the place is worked out from (see `localTime` at the top). An answer without
+it is not kept on the server: ask again when you need the clock the next time, and do not keep it either.
 
 ## `POST /v1/venues/search`
 The main call. The LLM turns the free-text prompt into place searches, Google Places supplies
@@ -498,12 +499,13 @@ It is not over because one of its days is. The server works the moment out and s
 - `endsAt` is the end of the last day (24:00) on the clock of `timeZone`. When the day shared for that date
   goes on past midnight, it is the end of its last stop (no later than the end of the day after).
 - `timeZone` is that of the day sent last, also after that day was taken off. Until a day with a zone was
-  sent, it is the one the trip was started with.
+  sent, it is the one the trip was started with. A day whose zone is not known never replaces it.
 - `endsAt` is worked out anew whenever the day or the last day changes, and `expiresAt` with it: 30 days
   after `endsAt`, earlier or later than before.
 - **At that instant** clients stop sending and take everyone off their map by themselves. The server takes
   no more positions (`409 trip_over`), shows none, and erases those it holds: at the next request for the
-  trip, or within a minute by itself while the API is awake. `sharing` is then `false` for everyone.
+  trip, or within a minute by itself while the API is awake. A sleeping API is woken every hour for it, so
+  that is a few hours later at most. `sharing` is then `false` for everyone.
 - The invite is dead for whoever is not in the trip yet: `join` and `open` answer `404 trip_not_found`.
   Somebody whose account is in the trip can still open it on another device.
 - When the last day moves, or a later day is added, the trip goes on (`over: false`). That puts nobody back
@@ -555,7 +557,8 @@ phone and retyped works.
 The trip as you should see it. Each member carries `position: null` unless they are sharing
 **and** have pinged recently; a pin older than `ODYSSEY_TRIP_POSITION_MAX_AGE` (default 5
 minutes) is dropped, because a pin left where someone used to be sends the group to the wrong
-place.
+place, and it is erased soon after, at any time of the trip. `sharing` stays `true` then: that person
+has not switched it off, and their next position counts.
 
 `sharedPlan` is the day plan the group has agreed on, or `null`:
 
@@ -611,12 +614,15 @@ goes to one place at a time.
   route or a starting point posted with them is dropped, as it is for a plan shared as a link.
 - `timeZone` *(optional)* is the IANA name of the zone **the plan is in** (`timeZone` from
   `POST /v1/context`), not the sender's. It is kept with the plan and comes back with it, and it is
-  what decides which stop is next: see `me/route`. An unknown name is a `422`; leave it out, or send
-  `null`, when the zone is not known.
+  what decides which stop is next: see `me/route`. An unknown name is a `422`. When the zone of the place is
+  not known, send the trip's, and the device's only while that is `null` too: the zone sent with a `date`
+  becomes the clock of the trip, and a guess must not replace what is known.
+- Without a `timeZone`, or with `null` (older apps), the day is read by the clock the trip has, and
+  `sharedPlan` brings it back with that zone. Only while the trip has none either does it stay without one.
 - `date` *(optional)* is the day the plan is for. Send it: without it the times are read as today's.
-- A plan with a `date` **and** a `timeZone` sets the clock of the trip, and a `date` after the trip's last day
+- A plan with a `date` and a `timeZone` sets the clock of the trip, and a `date` after the trip's last day
   moves the last day there. It never makes the trip shorter, and it gives none to a trip without one. More
-  than 365 days ahead is then a `422` on `plan.date`. Without a date or a zone (older apps) neither changes.
+  than 365 days ahead is then a `422` on `plan.date`. Without a `date` (older apps) neither changes.
 - `startTime` *(optional, `HH:mm`)* is when the day sets off, as in the answer of `POST /v1/plans`. It
   says no place. Send it: the times climb from there, and only it tells that the first stop of a day
   that sets off at 23:55 is on the next morning.
@@ -657,7 +663,8 @@ Response `200`:
 
 `encodedPolyline` is this member's route and nobody else's (precision 5, or `null` — draw a
 straight line then). `estimated: true` means no route came back and the numbers are a
-straight-line guess. `409 no_shared_plan` if the trip has no plan to go to yet.
+straight-line guess. `409 no_shared_plan` if the trip has no plan to go to yet. `409 trip_over` once the
+trip is over, with or without a plan: nobody's position is asked for any more, so do not ask.
 
 Each one is a route we pay for, so it has a limit of its own on top of that of the trip routes: 30/min
 per member and 120/min per address. That is enough to ask again every 100 metres in a car, and no

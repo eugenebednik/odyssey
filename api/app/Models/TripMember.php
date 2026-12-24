@@ -26,9 +26,9 @@ class TripMember extends Model
     /** Stands in "Added by …" once the person who added it has left the trip or deleted their account. */
     public const string GONE = 'someone who left';
 
-    private const array OFF_THE_MAP = [
-        'sharing' => false, 'latitude' => null, 'longitude' => null, 'accuracy_m' => null, 'position_at' => null,
-    ];
+    private const array NO_POSITION = ['latitude' => null, 'longitude' => null, 'accuracy_m' => null, 'position_at' => null];
+
+    private const array OFF_THE_MAP = ['sharing' => false] + self::NO_POSITION;
 
     protected $fillable = ['trip_id', 'user_id', 'display_name', 'is_host', 'sharing'];
 
@@ -88,6 +88,16 @@ class TripMember extends Model
         self::whereIn('trip_id', $trips->select('id'))
             ->where(fn (Builder $member) => $member->where('sharing', true)->orWhereNotNull('latitude'))
             ->update(self::OFF_THE_MAP);
+    }
+
+    /**
+     * Erases every position that is too old to be shown to anybody, in all trips. `sharing` stays: a
+     * phone that was away for a while goes on sharing when it is back.
+     */
+    public static function forgetOldPositions(): void
+    {
+        self::where('position_at', '<=', now()->subSeconds((int) config('odyssey.trips.position_max_age_seconds')))
+            ->update(self::NO_POSITION);
     }
 
     /**

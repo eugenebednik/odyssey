@@ -25,8 +25,9 @@ A travel companion that plans a day out in three steps, on a live Google Map.
   so the venues are real.
 - **Planning stores nothing on our side.** Sessions are anonymous, stateless tokens; the cache holds
   hashed, expiring query results only. The day you made stays in your own browser, or on your own
-  phone, until the day after it. The database holds accounts, group trips with each member's *latest*
-  position (never a history) for 30 days, and days sent as a link for 30 days. No cookies of ours.
+  phone, until the day after it. The database holds accounts, group trips until 30 days after their last
+  day, each member's *latest* position (never a history) until shortly after the others stop seeing it, and
+  days sent as a link for 30 days. No cookies of ours.
 
 ```
 ┌────────────┐ ┌────────────┐ ┌────────────┐  ┌──────────────────────────────┐
@@ -50,7 +51,7 @@ A travel companion that plans a day out in three steps, on a live Google Map.
 | `android/` | Kotlin + Compose Android app; its `:core` is OdysseyKit's twin. |
 | `docs/api-contract.md` | The API contract all of them implement. **Change it first.** |
 | `design/` | Design handoff (Nocturne), and the three-step redesign in `2026-12-three-steps/`. |
-| `.github/workflows/` | CI on PRs; tag → release → images → deploy on merge to `main`. |
+| `.github/workflows/` | CI on PRs; tag → release → images → deploy on merge to `main`; an hourly request that wakes the API to clean up. |
 
 ## Run it
 

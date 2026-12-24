@@ -111,9 +111,12 @@ it('says when everyone goes off the map of a trip, and when the trip is deleted'
     $section = fn (string $heading) => collect($legal['privacy']['sections'])->firstWhere('heading', $heading)['body'];
 
     expect($section('Group trips and sharing where you are'))
-        ->toContain('stops by itself the moment the trip is over, for everyone at once, and the positions are erased then')
+        ->toContain('stops by itself the moment the trip is over, for everyone at once: from then on nobody is shown')
+        ->toContain('erased shortly after, a few hours later at most')
         ->toContain('Whoever starts the trip sets the last day')->toContain('puts nobody back on the map')
         ->and($section('How long anything is kept'))->toContain('deleted 30 days after its last day')
+        // The API sleeps while nobody uses it, so "at that moment" would not be true of the erasing.
+        ->toContain('erased at once when you turn sharing off')->toContain('In both cases it is erased shortly after, a few hours later at most')
         ->toContain('A trip without a last day')->toContain('deleted 30 days after it was started')
         ->and(implode(' ', $legal['about']))->toContain('nobody is shown on the map any more, and 30 days later the trip deletes itself')
         ->and(collect($legal['cookies']['items'])->firstWhere('name', 'Trip pass')['retention'])->toContain('30 days after its last day')
@@ -125,6 +128,26 @@ it('says who runs the model and what becomes of a request there', function () {
     expect(collect(LegalContent::toArray()['privacy']['sections'])->firstWhere('heading', 'Who else sees it')['body'])
         ->toContain('run by Anthropic')->toContain('may not use your request to train its models')->toContain('deletes it within 30 days')
         ->not->toContain('we ask that provider');
+});
+
+it('says what Google gets, that it answers for that itself, and that its terms count for the maps', function () {
+    $legal = LegalContent::toArray();
+    $section = fn (string $heading) => collect($legal['privacy']['sections'])->firstWhere('heading', $heading)['body'];
+
+    // Google's terms for the maps make it a controller of its own, never a processor of ours, and
+    // ask for the last sentence in our terms. The phone apps carry a component of Google's.
+    expect($section('Who else sees it'))->toContain('Anthropic, the hosting provider and Cloudflare do this work for us')->not->toContain('controller')
+        ->and($section('What Google gets'))->toContain('the law calls it a controller')->toContain('policies.google.com/privacy')
+        ->toContain('your position when Odyssey works out your way to the next stop')->toContain('In the phone apps the map is a component made by Google')
+        ->and($section('What we never collect'))->toContain('"What Google gets" says which')
+        ->and(collect($legal['disclaimer'])->firstWhere('heading', 'Google Maps')['body'])
+        ->toContain('Google Maps/Google Earth Additional Terms of Service')->toContain('Google Privacy Policy');
+});
+
+it('does not promise that what was deleted is gone from the safety copies too', function () {
+    // The hosting provider keeps a daily copy of the database for 30 days: docs/hosting.md.
+    expect(collect(LegalContent::toArray()['privacy']['sections'])->firstWhere('heading', 'How long anything is kept')['body'])
+        ->toContain('Once a day a safety copy')->toContain('until they are 30 days old');
 });
 
 it('no longer offers to save a plan to an account', function () {
@@ -163,7 +186,7 @@ it('gets a new date with every change of the texts', function () {
     // `php scripts/sync-legal.php`, and then put the new fingerprint here.
     $texts = collect(LegalContent::toArray())->except('year', 'copyright')->all();
 
-    expect([LegalContent::UPDATED, substr(hash('sha256', json_encode($texts)), 0, 16)])->toBe(['2026-12-24', '1fdb8a1ffed6e366']);
+    expect([LegalContent::UPDATED, substr(hash('sha256', json_encode($texts)), 0, 16)])->toBe(['2026-12-24', 'e88948d4854a6da3']);
 });
 
 it('is the same in the copy each client ships with', function (string $path, Closure $read) {

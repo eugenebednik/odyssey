@@ -254,3 +254,22 @@ it('caches weather per ~1 km cell', function () {
 
     expect($provider->calls)->toBe(2);
 });
+
+it('does not keep an answer without the clock at the place', function () {
+    $provider = new class implements ContextProvider
+    {
+        public ?string $timeZone = null;
+
+        public function conditions(Coordinates $coordinates): array
+        {
+            return ['temperatureC' => 19.5, 'condition' => 'Cloudy', 'timeZone' => $this->timeZone];
+        }
+    };
+    app()->instance(ContextProvider::class, $provider);
+    app()->forgetInstance(ContextService::class);
+    $ask = fn () => $this->postJson('/v1/context', ['location' => ['lat' => 38.7118, 'lng' => -9.13], 'localTime' => '2026-09-20T14:20'], bearer())->assertOk();
+
+    $ask()->assertJsonPath('timeZone', null)->assertJsonPath('weather.temperatureC', 19.5);
+    $provider->timeZone = 'Europe/Lisbon';
+    $ask()->assertJsonPath('timeZone', 'Europe/Lisbon');
+});
