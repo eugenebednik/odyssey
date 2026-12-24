@@ -19,6 +19,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property ?string $last_day a date at the place, "2026-12-28"
  * @property ?string $time_zone
  * @property ?CarbonImmutable $ends_at null without a last day
+ * @property bool $invite_open whether somebody new can join
  * @property ?string $shared_plan_title
  * @property ?array<string, mixed> $shared_plan
  * @property ?string $shared_plan_set_by
@@ -33,9 +34,13 @@ class Trip extends Model
         'shared_plan_title', 'shared_plan', 'shared_plan_set_by', 'shared_plan_set_at',
     ];
 
+    /** Known without reading the row back: a trip that was just started is open. */
+    protected $attributes = ['invite_open' => true];
+
     protected $casts = [
         'expires_at' => 'immutable_datetime',
         'ends_at' => 'immutable_datetime',
+        'invite_open' => 'boolean',
         'shared_plan' => 'array',
         'shared_plan_set_at' => 'immutable_datetime',
     ];
@@ -59,6 +64,12 @@ class Trip extends Model
     public function isOver(): bool
     {
         return $this->ends_at !== null && ! $this->ends_at->isFuture();
+    }
+
+    /** Whether the host has removed this account from it. */
+    public function hasRemoved(?User $user): bool
+    {
+        return $user !== null && TripRemoval::where('trip_id', $this->id)->where('user_id', $user->id)->exists();
     }
 
     /** @return array<string, mixed>|null */

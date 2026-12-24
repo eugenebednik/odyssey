@@ -28,7 +28,7 @@ class TripService
     private const string OVER = 'The trip is over. Nobody is on the map any more.';
 
     /** @param array{lifetime_days: int, max_days_ahead: int, web_url: string, max_members: int, position_max_age_seconds: int} $config */
-    public function __construct(private readonly array $config) {}
+    public function __construct(private readonly array $config, private readonly TripModerationService $moderation) {}
 
     /** `$timeZone` comes with every `$lastDay`: a date has no end without a clock. */
     public function create(User $host, string $name, ?string $lastDay = null, ?string $timeZone = null): Trip
@@ -68,15 +68,16 @@ class TripService
     }
 
     /**
-     * The trip behind an invite. Once the trip is over the invite is dead for whoever is not in it yet,
-     * and answers like a code that never was. Somebody whose account is in it still gets in, also on
+     * The trip behind an invite. Once the trip is over or the organizer has closed the invite, it is dead
+     * for whoever is not in it yet, and answers like a code that never was. Somebody whose account is in it still gets in, also on
      * another device: the host may want to make the trip longer there.
      */
     public function byInvite(string $code, ?User $user): Trip
     {
         $trip = $this->byCode($code);
 
-        if ($trip->isOver() && ! ($user !== null && $trip->members()->where('user_id', $user->id)->exists())) {
+        if (($trip->isOver() || ! $trip->invite_open || $trip->hasRemoved($user))
+            && ! ($user !== null && $trip->members()->where('user_id', $user->id)->exists())) {
             throw self::notFound();
         }
 
@@ -192,15 +193,18 @@ class TripService
     }
 
     /**
-     * The host's own change of the last day, in both directions, also of a trip that is over or that
-     * has none. `$timeZone` is only for one that has no clock of its own yet: the host may be in another
-     * country than the trip.
+     * What the host can change: the last day, in both directions, also of a trip that is over or that has
+     * none, and whether somebody new can join. Null = stays as it is. `$timeZone` is only for a trip that has
+     * no clock of its own yet: the host may be in another country than the trip.
      */
-    public function changeLastDay(Trip $trip, string $lastDay, ?string $timeZone): Trip
+    public function changeByHost(Trip $trip, ?string $lastDay, ?string $timeZone, ?bool $inviteOpen): Trip
     {
-        return $this->change($trip, function (Trip $trip) use ($lastDay, $timeZone): void {
-            $trip->time_zone ??= $timeZone;
-            $this->setLastDay($trip, $lastDay);
+        return $this->change($trip, function (Trip $trip) use ($lastDay, $timeZone, $inviteOpen): void {
+            if ($lastDay !== null) {
+                $trip->time_zone ??= $timeZone;
+                $this->setLastDay($trip, $lastDay);
+            }
+            $trip->invite_open = $inviteOpen ?? $trip->invite_open;
         });
     }
 
@@ -320,6 +324,8 @@ class TripService
                 }
             }
 
+            // Another day: what was wrong with the one before is no news any more.
+            $this->moderation->dismissReports($trip, null);
             $trip->forceFill([
                 'shared_plan_title' => $title,
                 'shared_plan' => SharedPlanService::clean($plan) + array_filter(
@@ -339,12 +345,15 @@ class TripService
      */
     public function unsharePlan(Trip $trip): Trip
     {
-        return $this->change($trip, fn (Trip $trip) => $trip->forceFill([
-            'shared_plan_title' => null,
-            'shared_plan' => null,
-            'shared_plan_set_by' => null,
-            'shared_plan_set_at' => null,
-        ]));
+        return $this->change($trip, function (Trip $trip): void {
+            $this->moderation->dismissReports($trip, null);
+            $trip->forceFill([
+                'shared_plan_title' => null,
+                'shared_plan' => null,
+                'shared_plan_set_by' => null,
+                'shared_plan_set_at' => null,
+            ]);
+        });
     }
 
     /** @return list<Trip> */
@@ -365,6 +374,9 @@ class TripService
      * app closed or lost signal, and a pin left sitting where someone used to be is worse than
      * no pin — it sends the rest of the group to the wrong pub.
      *
+     * Two people of whom one has blocked the other are not on each other's map. Only the one who did it is
+     * told so. What was reported is for the host alone, and by whom is told to nobody.
+     *
      * @return array<string, mixed>
      */
     public function present(Trip $trip, TripMember $viewer): array
@@ -373,16 +385,20 @@ class TripService
         $stale = $now->subSeconds($this->config['position_max_age_seconds']);
         // Asked here too, for a position that was on its way in when the trip ended.
         $over = $trip->isOver();
+        $blocks = $this->moderation->blocksOf($viewer);
+        $reports = $viewer->is_host ? $this->moderation->reportsIn($trip) : collect();
 
-        $members = $trip->members()->orderBy('created_at')->get()->map(function (TripMember $member) use ($viewer, $stale, $over): array {
-            $fresh = ! $over && $member->hasPosition() && $member->position_at !== null && $member->position_at->greaterThan($stale);
+        $members = $trip->members()->orderBy('created_at')->get()->map(function (TripMember $member) use ($viewer, $stale, $over, $blocks, $reports): array {
+            $apart = $blocks->has($member->id);
+            $fresh = ! $over && ! $apart && $member->hasPosition() && $member->position_at !== null && $member->position_at->greaterThan($stale);
 
             return [
                 'id' => $member->id,
                 'displayName' => $member->display_name,
                 'isHost' => $member->is_host,
                 'isYou' => $member->id === $viewer->id,
-                'sharing' => $member->sharing && ! $over,
+                'sharing' => $member->sharing && ! $over && ! $apart,
+                'blocked' => $blocks->get($member->id) === true,
                 // Null covers three different situations on purpose — not opted in, opted out,
                 // or gone quiet — because the map draws the same nothing for all three.
                 'position' => $fresh ? [
@@ -391,8 +407,9 @@ class TripService
                     'accuracyM' => $member->accuracy_m,
                     'at' => $member->position_at?->utc()->format('Y-m-d\TH:i:s\Z'),
                 ] : null,
-            ];
+            ] + self::reports($reports->get($member->id));
         })->all();
+        $day = $trip->sharedPlan();
 
         return [
             'code' => $trip->code,
@@ -406,9 +423,21 @@ class TripService
             'now' => $now->utc()->format('Y-m-d\TH:i:s\Z'),
             'expiresAt' => $trip->expires_at->utc()->format('Y-m-d\TH:i:s\Z'),
             'youAreHost' => $viewer->is_host,
-            'sharedPlan' => $trip->sharedPlan(),
+            'inviteOpen' => $trip->invite_open,
+            'sharedPlan' => $day === null ? null : $day + self::reports($reports->get('')),
             'members' => $members,
         ];
+    }
+
+    /**
+     * Absent rather than empty: whoever is not the host is not even told that there could be some.
+     *
+     * @param  list<string>|null  $reasons
+     * @return array{reports?: list<string>}
+     */
+    private static function reports(?array $reasons): array
+    {
+        return $reasons === null ? [] : ['reports' => $reasons];
     }
 
     /**

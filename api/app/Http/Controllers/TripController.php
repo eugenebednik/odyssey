@@ -52,15 +52,15 @@ class TripController extends Controller
         return $this->answer($request, $this->trip($request));
     }
 
-    /** The host's alone: it decides until when everybody can be on the map. */
+    /** The host's alone: until when everybody can be on the map, and whether somebody new can join. */
     public function update(ChangeTripRequest $request): JsonResponse
     {
         if (! $this->member($request)->is_host) {
-            throw new ApiException(403, 'not_the_host', 'Only the person who started this trip can change its last day.');
+            throw new ApiException(403, 'not_the_host', 'Only the person who started this trip can change it.');
         }
 
-        return $this->answer($request, $this->trips->changeLastDay(
-            $this->trip($request), (string) $request->input('lastDay'), $request->input('timeZone'),
+        return $this->answer($request, $this->trips->changeByHost(
+            $this->trip($request), $request->input('lastDay'), $request->input('timeZone'), $request->has('inviteOpen') ? $request->boolean('inviteOpen') : null,
         ));
     }
 

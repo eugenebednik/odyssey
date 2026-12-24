@@ -36,6 +36,7 @@ use App\Services\ResponseCache;
 use App\Services\SharedPlanService;
 use App\Services\TokenService;
 use App\Services\TravelTimeService;
+use App\Services\TripModerationService;
 use App\Services\TripRouteService;
 use App\Services\TripService;
 use App\Services\VenueSearchService;
@@ -76,7 +77,9 @@ class AppServiceProvider extends ServiceProvider
             return new TokenService($secret, $config['ttl'], $config['issuer'], $config['audience'], $config['account_ttl']);
         });
 
-        $this->app->singleton(TripService::class, fn () => new TripService(config('odyssey.trips')));
+        $this->app->singleton(TripService::class, fn (Application $app) => new TripService(
+            config('odyssey.trips'), $app->make(TripModerationService::class),
+        ));
         // Built per request, as anything new should be under Octane. It holds only config, but
         // nothing gains from it outliving the request.
         $this->app->bind(SharedPlanService::class, fn () => new SharedPlanService(config('odyssey.trips')));
