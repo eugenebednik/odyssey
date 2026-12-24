@@ -7,6 +7,7 @@ import { focusFirst } from '~/composables/useFocus'
 import { useLeaveSheet } from '~/composables/usePages'
 import { usePlannerStore } from '~/stores/planner'
 import { useTripStore } from '~/stores/trip'
+import type { Trip } from '~/types/api'
 import type { TimeFormat } from '~/utils/time'
 import { datePart, monthDay, toLocalTime } from '~/utils/time'
 import { plural, type TemperatureUnit, type Units } from '~/utils/format'
@@ -23,7 +24,8 @@ const root = ref<HTMLElement | null>(null)
 /** Not the one that is on screen under the menu: its line would lead nowhere. */
 const others = computed(() => trips.trips.filter((trip) => !(trips.viewing && trip.code === trips.trip?.code)))
 const left = computed(() => (trips.left && !trips.trips.some((trip) => trip.code === trips.left!.code) ? trips.left : null))
-const until = (expiresAt: string) => monthDay(datePart(toLocalTime(new Date(expiresAt))))
+/** The last day is a date at the place. A trip without one goes on until it is deleted. */
+const until = (trip: Trip) => monthDay(trip.lastDay ?? datePart(toLocalTime(new Date(trip.expiresAt))))
 const pageOf = (code: string) => `/t/${encodeURIComponent(code)}`
 
 const PROVIDER = { apple: 'Apple', google: 'Google' }
@@ -34,10 +36,11 @@ onMounted(() => {
   void trips.start()
 })
 onBeforeUnmount(() => trips.dismissError())
-// The buttons are gone, and with them the focus.
-watch(() => trips.isSignedIn, (signedIn) => {
-  if (!signedIn) return
-  planner.announcement = `You are signed in as ${trips.account!.displayName}.`
+// The buttons are gone, and with them the focus. Whoever was signed in already never saw them.
+const wasSignedIn = trips.isSignedIn
+watch(() => trips.account, (account) => {
+  if (!account || wasSignedIn) return
+  planner.announcement = `You are signed in as ${account.displayName}.`
   void focusFirst(() => root.value, '#ody-account')
 })
 
@@ -68,7 +71,7 @@ const settings = computed<Setting[]>(() => [
         <ul class="ody-list">
           <li v-for="trip in others" :key="trip.code">
             <a :href="pageOf(trip.code)" class="ody-list-row" data-test="menu-trip" @click="follow($event, pageOf(trip.code))">
-              <AppIcon name="group" /><span>{{ trip.name }}<small>{{ plural(trip.members.length, 'person', 'people') }}, until {{ until(trip.expiresAt) }}</small></span><AppIcon name="forward" small />
+              <AppIcon name="group" /><span>{{ trip.name }}<small>{{ trips.isOver(trip) ? 'Over' : `${plural(trip.members.length, 'person', 'people')}, until ${until(trip)}` }}</small></span><AppIcon name="forward" small />
             </a>
           </li>
           <li v-if="left">
@@ -86,13 +89,13 @@ const settings = computed<Setting[]>(() => [
         </p>
       </section>
 
-      <section v-if="trips.account" class="ody-group" data-test="menu-account">
+      <section v-if="trips.isSignedIn" class="ody-group" data-test="menu-account">
         <h3 id="ody-account" class="ody-h3" tabindex="-1">Your account</h3>
-        <p class="ody-sub">{{ trips.account.displayName }}, signed in with {{ PROVIDER[trips.account.provider] }}</p>
+        <p class="ody-sub">{{ trips.account ? `${trips.account.displayName}, signed in with ${PROVIDER[trips.account.provider]}` : 'You are signed in.' }}</p>
         <div class="ody-account">
           <button type="button" class="ody-link" data-test="sign-out" @click="signOut">Sign out</button>
           <p v-if="planner.keptUntil" class="ody-mut">This also clears the day kept in this browser.</p>
-          <button type="button" class="ody-link" data-test="delete-account" @click="planner.openSheet('deleteAccount')">Delete my account</button>
+          <button v-if="trips.account" type="button" class="ody-link" data-test="delete-account" @click="planner.openSheet('deleteAccount')">Delete my account</button>
         </div>
       </section>
       <section v-else class="ody-group" data-test="menu-sign-in">

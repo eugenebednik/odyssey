@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import PlannerScreen from '~/components/PlannerScreen.vue'
 import TripScreen from '~/components/TripScreen.vue'
-import { makeMember, SOHO } from '../fixtures'
+import { DATE, makeMember, SOHO } from '../fixtures'
 import { failure, focused, glowing, NEVER, openPage, words, type Page, type PageOptions } from './page'
-import { asGuest, asHost, at, CODE, HOST, openTrip, PATH, planOf, read, SAM, STOPS } from './tripPage'
+import { asGuest, asHost, at, awayAndBack, CODE, HOST, openTrip, PATH, planOf, read, routeTo, SAM, STOPS } from './tripPage'
 
 const invited = (answers: Record<string, unknown> = {}, options: PageOptions = {}) =>
   openPage(TripScreen, { ...options, answers: { [`${PATH}/open`]: { open: true }, ...answers } }, { code: CODE })
@@ -160,8 +160,7 @@ describe('the trip', () => {
   it('takes the way and the button away with the day, and says who did not', async () => {
     const page = await openTrip(asGuest())
     page.answers[PATH] = { trip: asGuest({ sharedPlan: null }) }
-    document.dispatchEvent(new Event('visibilitychange'))
-    await page.settle()
+    await awayAndBack(page)
     expect(read(page.find('message'))).toBe('The day was taken off the trip.')
     expect(page.find('main').exists()).toBe(false)
     expect(read(page.find('card'))).toContain('No plan yet')
@@ -183,6 +182,121 @@ describe('the trip', () => {
     expect(read(page.find('way'))).toBe('23 min walk for you. Go by car')
     await page.press('way-mode')
     expect(read(page.find('way'))).toBe('6 min drive for you. Go on foot')
+  })
+})
+
+describe('a trip of several days', () => {
+  const DAYS = { lastDay: '2026-12-28', timeZone: 'America/New_York', endsAt: '2026-12-29T05:00:00Z', expiresAt: '2027-01-28T05:00:00Z' }
+  const OVER = { ...DAYS, over: true }
+  const changes = (page: Page) => page.asked.filter((a) => a.what === `PATCH ${PATH}`).map((a) => a.body)
+  const lastDay = (page: Page) => page.find('last-day-field').element as HTMLInputElement
+
+  it('everyone reads the last day, and its host can change it', async () => {
+    expect(read((await openTrip(asGuest(DAYS))).find('last-day'))).toBe('Last day: Mon, Dec 28')
+    expect(read((await openTrip(asHost(DAYS))).find('last-day'))).toBe('Last day: Mon, Dec 28 Change')
+    // Started by an older app.
+    expect(read((await openTrip(asHost())).find('last-day'))).toBe('Last day: not set Change')
+    expect((await openTrip(asGuest())).find('last-day').exists()).toBe(false)
+  })
+
+  it('the host moves the last day', async () => {
+    const page = await openTrip(asHost(DAYS))
+    await page.press('change-last-day')
+    expect(read(page.find('sheet'))).toBe('When does the trip end? Last day Going for several days? Choose the last one. After it, nobody is shown on the map. Save')
+    expect([lastDay(page).value, lastDay(page).min, lastDay(page).max]).toEqual(['2026-12-28', DATE, '2027-12-23'])
+    expect(glowing(page)).toEqual(['Save'])
+    // Emptied, or typed: no day a trip can end on.
+    for (const wrong of ['', '2026-12-22', '2028-01-01']) {
+      await page.find('last-day-field').setValue(wrong)
+      await page.view.get('#ody-last-day-form').trigger('submit')
+      expect(read(page.find('last-day-wrong'))).toBe('Choose Wed, Dec 23 or a later day, at most a year ahead.')
+    }
+    expect(changes(page)).toEqual([])
+
+    await page.find('last-day-field').setValue('2026-12-30')
+    expect(page.find('last-day-wrong').exists()).toBe(false)
+    page.answers[PATH] = new Error('offline')
+    await page.view.get('#ody-last-day-form').trigger('submit')
+    await page.settle()
+    expect(read(page.find('last-day-failed'))).toBe("That didn't work. You seem to be offline.")
+    page.answers[PATH] = { trip: asHost({ ...DAYS, lastDay: '2026-12-30' }) }
+    await page.view.get('#ody-last-day-form').trigger('submit')
+    await page.settle()
+    expect(changes(page)).toEqual([{ lastDay: '2026-12-30', timeZone: 'America/New_York' }, { lastDay: '2026-12-30', timeZone: 'America/New_York' }])
+    expect(page.find('sheet').exists()).toBe(false)
+    expect(read(page.find('last-day'))).toContain('Wed, Dec 30')
+    expect(read(page.find('message'))).toBe('The last day is now Wed, Dec 30.')
+    // Saved as it was: nothing to ask the server for.
+    await page.press('change-last-day')
+    await page.view.get('#ody-last-day-form').trigger('submit')
+    await page.settle()
+    expect(page.find('sheet').exists()).toBe(false)
+    expect(changes(page)).toHaveLength(2)
+  })
+
+  it('between two days: the next one comes, and its host plans it', async () => {
+    const done = { ...DAYS, sharedPlan: planOf(STOPS.slice(0, 1)) }
+    const page = await openTrip(asGuest(done))
+    expect(read(page.find('card'))).toBe('This day is over. The next one shows here once it is added.')
+    expect(page.find('main').exists()).toBe(false)
+    expect(page.find('switch').exists()).toBe(true)
+
+    // Also a host nobody has joined yet: the day comes first.
+    for (const members of [[makeMember(), { ...SAM, isYou: false }], [makeMember()]]) {
+      const host = await openTrip(asHost({ ...done, members }))
+      expect(glowing(host)).toEqual(['Plan the next day'])
+      expect(host.find('invite-more').exists()).toBe(true)
+      await host.press('main')
+      expect(window.location.pathname).toBe('/')
+    }
+  })
+
+  it('sharingStopsTheMomentTheTripIsOver', async () => {
+    const page = await openTrip(asGuest({ ...DAYS, members: [HOST, { ...SAM, sharing: true, position: at(SOHO.lat, SOHO.lng) }] }))
+    page.answers[PATH] = { trip: asGuest(OVER) }
+    await awayAndBack(page)
+    expect(read(page.find('card'))).toBe('The trip is over. Nobody is on the map any more.')
+    expect(page.planner.announcement).toBe('The trip is over. Nobody is on the map any more.')
+    expect(page.view.findAll('[data-test=person]').map(words)).toEqual(['AAna, started the tripNot on the map', 'SSam (you)Not on the map'])
+    for (const gone of ['switch', 'invite-more', 'way']) expect(page.find(gone).exists(), gone).toBe(false)
+    // Nothing else to do here, and that said once.
+    expect(glowing(page)).toEqual(['Plan a day of my own'])
+    expect(page.view.findAll('.ody-trip-out button').map(words)).toEqual(['Leave the trip'])
+    await page.press('main')
+    expect(window.location.pathname).toBe('/')
+  })
+
+  it('is over for a host who was alone in it, too, and a later day makes it go on', async () => {
+    const alone = { members: [makeMember()] }
+    const page = await openTrip(asHost({ ...OVER, ...alone, lastDay: '2026-12-22' }))
+    expect(read(page.find('card'))).toBe('The trip is over. Nobody is on the map any more.')
+    expect(glowing(page)).toEqual(['Plan a day of my own'])
+    await page.press('change-last-day')
+    expect(lastDay(page).value).toBe(DATE)
+    page.answers[PATH] = { trip: asHost({ ...DAYS, ...alone, lastDay: DATE }) }
+    await page.view.get('#ody-last-day-form').trigger('submit')
+    await page.settle()
+    expect(page.find('switch').attributes('aria-checked')).toBe('false')
+    expect(glowing(page)).toEqual(['Send the invite'])
+  })
+
+  it('that was over and is deleted was not ended by its host', async () => {
+    const page = await openTrip(asGuest(OVER))
+    page.answers[PATH] = failure(410, 'trip_ended')
+    await awayAndBack(page)
+    expect(page.view.get('h1').text()).toBe('This trip has ended')
+  })
+
+  it('somebody far away reads how far, and Google Maps chooses how to get there', async () => {
+    const far = (body: { stopIndex?: number }) => ({ ...routeTo(body), minutes: 4000, distanceMeters: 5_570_400, estimated: true })
+    const page = await openTrip(asGuest(DAYS), { permission: 'granted', answers: { [`${PATH}/me/route`]: far } })
+    page.device.found()
+    await page.settle()
+    expect(read(page.find('way'))).toBe("You're about 3,460 mi away. Go by car")
+    expect(page.find('main').attributes('href')).not.toContain('travelmode')
+    await page.press('way-mode')
+    // It is no nearer on foot.
+    expect(read(page.find('way'))).toBe("You're about 3,460 mi away.")
   })
 })
 
@@ -235,9 +349,9 @@ describe('the switch', () => {
     expect(page.find('switch').attributes('aria-checked')).toBe('false')
     page.device.found()
     await page.settle()
-    expect(read(page.find('switch'))).toBe("You're on the map The others see you while this page is open.")
+    expect(read(page.find('switch'))).toBe("You're on the map The others see you while this page is open, until the trip is over.")
     expect(page.find('switch').attributes('aria-checked')).toBe('true')
-    expect(page.planner.announcement).toBe("You're on the map. The others see you while this page is open.")
+    expect(page.planner.announcement).toBe("You're on the map. The others see you while this page is open, until the trip is over.")
     page.answers[`${PATH}/me/position`] = { trip: asGuest() }
     await page.press('switch')
     expect(posts(page, `DELETE ${PATH}/me/position`)).toHaveLength(1)
@@ -333,8 +447,7 @@ describe('leaving, ending, taking the day off', () => {
   it('says to the others that the host ended it, and once', async () => {
     const page = await openTrip(asGuest())
     page.answers[PATH] = failure(410, 'trip_ended')
-    document.dispatchEvent(new Event('visibilitychange'))
-    await page.settle()
+    await awayAndBack(page)
     expect(read(page.find('invite-dead'))).toBe("The host ended this trip Everyone's place on the map is deleted, and the link doesn't work any more. Plan a day of my own")
     expect(page.find('message').exists()).toBe(false)
     await focused('The host ended this trip')

@@ -77,7 +77,7 @@ const next = computed(() => {
   const { date } = plan.value ?? {}
   if (!touch.value || !date) return null
   const at = minutesInto(date, now.value)
-  if (at < 0 || at > Math.max(1440, timeline(stops.value).at(-1)!.depart)) return null
+  if (at < 0 || at > Math.max(1440, timeline(plan.value!).at(-1)!.depart)) return null
   return nextStopIndex(plan.value!, now.value)
 })
 watch([plan, touch], () => {

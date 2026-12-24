@@ -11,7 +11,7 @@ onMounted(() => void trips.start())
 
 <template>
   <div v-if="trips.running" class="ody-strip ody-running" data-test="trip-running">
-    <span>You're in a group trip: <b>{{ trips.running.name }}</b></span>
+    <span>{{ trips.isOnMap ? "You're on the group's map" : "You're in a group trip" }}: <b>{{ trips.running.name }}</b></span>
     <RouterLink :to="`/t/${encodeURIComponent(trips.running.code)}`" class="ody-link">Open it</RouterLink>
   </div>
 </template>

@@ -247,6 +247,15 @@ describe('sharing and the screen', () => {
     expect(trips.switchState).toBe('off')
   })
 
+  it('a page opened in a tab nobody has looked at yet asks once somebody does', async () => {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    await inTrip()
+    const before = asked('GET', CODE)
+    show('visible')
+    await flushPromises()
+    expect(asked('GET', CODE)).toBe(before + 1)
+  })
+
   it('the host is asked to send a day the group does not have yet, a guest is not', async () => {
     const trips = await inTrip()
     const planner = usePlannerStore()

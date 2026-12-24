@@ -12,14 +12,12 @@ const trips = useTripStore()
 const ICONS = { directions: 'go', directionsBack: 'go', share: 'share', sendToGroup: 'group', stop: undefined, retry: undefined, update: undefined, newDay: undefined } as const
 const icon = computed(() => (planner.mainAction ? ICONS[planner.mainAction.kind] : undefined))
 
-/** The trip store says how it went, except for the first day of a trip, which its own page shows. */
+/** The trip store says how it went. */
 async function tellGroup() {
   const { day, dayTexts } = planner
   if (!day || trips.busy) return
-  const first = !trips.trip?.sharedPlan
   planner.dismissMessage()
   await trips.sharePlan(dayTexts!.title, sharedDayFrom(day.response, day.basis.zone ?? planner.zone))
-  if (first && trips.trip?.sharedPlan) planner.tell({ text: 'The group sees this day now.', seconds: 6 })
 }
 
 function press() {

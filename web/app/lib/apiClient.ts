@@ -1,3 +1,4 @@
+import { shallowRef } from 'vue'
 import type {
   Account,
   ApiErrorEnvelope,
@@ -14,6 +15,7 @@ import type {
   SessionResponse,
   SignInResponse,
   Trip,
+  TripAnswer,
   TripPlan,
   TripResponse,
   TravelTimesRequest,
@@ -75,17 +77,19 @@ export function describeError(err: unknown): { label: string; message: string } 
     // Group trips and accounts. The API writes these for people to read and they never leak
     // internals, so the useful ones are worth saying rather than flattening.
     case 'trip_ended':
-      return { label: 'Trip ended', message: 'The host ended this trip.' }
+      return { label: 'Trip ended', message: 'This trip has ended.' }
     case 'trip_not_found':
       return { label: 'Trip not found', message: "This invite doesn't work any more." }
     case 'not_a_member':
       return { label: 'Not in this trip', message: 'Open the invite link again to rejoin this trip.' }
     case 'not_the_host':
-      return { label: 'Host only', message: 'Only the person who started this trip can end it.' }
+      return { label: 'Host only', message: 'Only the person who started this trip can do that.' }
     case 'trip_full':
       return { label: 'Trip is full', message: 'This trip is full. Ask your friend to make room.' }
     case 'sign_in_required':
       return { label: 'Sign in', message: 'Sign in to start a group trip.' }
+    case 'token_expired':
+      return { label: 'Sign in again', message: 'Your sign-in has run out. Sign in again, then try once more.' }
     case 'sign_in_unavailable':
       return { label: 'Unavailable', message: 'That way of signing in is not set up yet.' }
     case 'identity_rejected':
@@ -180,6 +184,8 @@ const TIMEOUT_MS = 15_000
 const SLOW_TIMEOUT_MS = 35_000
 /** The first request of a visit can find the API asleep. */
 const SESSION_TIMEOUT_MS = 30_000
+/** So many trip passes the deletion of an account takes along. */
+const MAX_TRIP_TOKENS = 50
 
 interface RequestOptions {
   method?: string
@@ -212,7 +218,7 @@ export class ApiClient {
   private pendingSession: Promise<string> | null = null
   private readonly store: TokenStore
   /** Set while signed in; used in place of the anonymous session token. */
-  private accountToken: string | null = null
+  private readonly signedInWith = shallowRef<string | null>(null)
   private providers: ('apple' | 'google')[] = []
   /** Whether a session response has been read yet: only that says which providers exist. */
   private providersKnown = false
@@ -224,6 +230,15 @@ export class ApiClient {
     this.now = options.now ?? (() => Date.now())
     this.store = options.store ?? browserTokenStore()
     this.accountToken = this.store.read()
+  }
+
+  /** Any request can find that the sign-in has run out, and what is on screen has to hear of it. */
+  private get accountToken(): string | null {
+    return this.signedInWith.value
+  }
+
+  private set accountToken(token: string | null) {
+    this.signedInWith.value = token
   }
 
   get isSignedIn(): boolean {
@@ -274,16 +289,35 @@ export class ApiClient {
     return this.call('/v1/me', undefined, { method: 'GET' })
   }
 
-  /** Erasure: the account, its trips, and everyone's positions in them. */
-  async deleteAccount(): Promise<void> {
-    await this.call('/v1/me', undefined, { method: 'DELETE' })
+  /**
+   * Erasure: the account, its trips, and the person themselves in every trip these passes are for.
+   *
+   * Asked once and with the sign-in only, unlike `withSession`: an anonymous session would be told
+   * `sign_in_required` as well, and that is also what a deletion is told whose first answer got lost.
+   */
+  async deleteAccount(passes: string[]): Promise<void> {
+    const token = this.accountToken
+    if (token === null) throw new ApiError({ code: 'token_expired', status: 401, message: 'Nobody is signed in.' })
+    try {
+      await this.send('/v1/me', { tripTokens: passes.slice(0, MAX_TRIP_TOKENS) }, token, { method: 'DELETE' })
+    } catch (err) {
+      // The sign-in has run out. The account is still there, and signing in again is the way to it.
+      if (err instanceof ApiError && err.isAuth && err.code !== 'sign_in_required') this.signOut()
+      throw err
+    }
     this.signOut()
   }
 
   // ---- group trips -------------------------------------------------------------
 
-  createTrip(name: string): Promise<TripResponse> {
-    return this.call('/v1/trips', { name })
+  /** `timeZone` is the clock `lastDay` is on. */
+  createTrip(name: string, lastDay: string, timeZone: string): Promise<TripResponse> {
+    return this.call('/v1/trips', { name, lastDay, timeZone })
+  }
+
+  /** The host only. `timeZone` counts for a trip that has none of its own. */
+  changeLastDay(code: string, pass: string, lastDay: string, timeZone: string): Promise<TripAnswer> {
+    return this.withPass(`/v1/trips/${encodeURIComponent(code)}`, { lastDay, timeZone }, pass, 'PATCH')
   }
 
   myTrips(): Promise<{ trips: Trip[] }> {
@@ -308,15 +342,15 @@ export class ApiClient {
     }
   }
 
-  trip(code: string, pass: string): Promise<{ trip: Trip }> {
+  trip(code: string, pass: string): Promise<TripAnswer> {
     return this.withPass(`/v1/trips/${encodeURIComponent(code)}`, undefined, pass, 'GET')
   }
 
-  putPosition(code: string, pass: string, position: { lat: number, lng: number, accuracyM?: number }): Promise<{ trip: Trip }> {
+  putPosition(code: string, pass: string, position: { lat: number, lng: number, accuracyM?: number }): Promise<TripAnswer> {
     return this.withPass(`/v1/trips/${encodeURIComponent(code)}/me/position`, position, pass, 'PUT')
   }
 
-  stopSharing(code: string, pass: string): Promise<{ trip: Trip }> {
+  stopSharing(code: string, pass: string): Promise<TripAnswer> {
     return this.withPass(`/v1/trips/${encodeURIComponent(code)}/me/position`, undefined, pass, 'DELETE')
   }
 
@@ -329,7 +363,7 @@ export class ApiClient {
   }
 
   /** Puts the day plan on the trip, where everyone in it sees the same one. */
-  sharePlan(code: string, pass: string, title: string, plan: TripPlan): Promise<{ trip: Trip }> {
+  sharePlan(code: string, pass: string, title: string, plan: TripPlan): Promise<TripAnswer> {
     return this.withPass(`/v1/trips/${encodeURIComponent(code)}/plan`, { title, plan }, pass, 'PUT')
   }
 
@@ -346,7 +380,7 @@ export class ApiClient {
     return this.withPass(`/v1/trips/${encodeURIComponent(code)}/me/route`, body, pass, 'POST')
   }
 
-  unsharePlan(code: string, pass: string): Promise<{ trip: Trip }> {
+  unsharePlan(code: string, pass: string): Promise<TripAnswer> {
     return this.withPass(`/v1/trips/${encodeURIComponent(code)}/plan`, undefined, pass, 'DELETE')
   }
 

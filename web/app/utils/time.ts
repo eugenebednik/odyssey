@@ -16,6 +16,9 @@ export function toLocalTime(d: Date, timeZone?: string | null): LocalTime {
   return `${part('year')}-${part('month')}-${part('day')}T${part('hour')}:${part('minute')}`
 }
 
+/** The zone this device is in. */
+export const deviceZone = () => new Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+
 /** A zone id this browser can tell the time in. An old browser may not know a new id. */
 export function isTimeZone(zone: string | null | undefined): zone is string {
   if (!zone) return false

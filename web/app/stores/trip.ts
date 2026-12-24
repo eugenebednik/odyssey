@@ -5,6 +5,7 @@ import { browserApi, browserDayStore, leftTrips, onForgottenElsewhere, openTrips
 import { createGroupTrip } from '~/lib/groupTrip'
 import { usePlannerStore } from '~/stores/planner'
 import type { TripPlan } from '~/types/api'
+import { deviceZone } from '~/utils/time'
 
 /** What a trip is started with: what to call it at first, and the day everybody sees. */
 export interface TripStart { name: string, title: string, plan: TripPlan }
@@ -36,7 +37,9 @@ export const useTripStore = defineStore('trip', () => {
     here: () => planner.here,
     travelMode: () => planner.mode,
     timeFormat: () => planner.timeFormat,
+    units: () => planner.units,
     now: () => new Date(),
+    zone: deviceZone,
     tell: planner.tell,
     forgetDay: () => {
       planner.forgetDay()
@@ -79,7 +82,7 @@ export const useTripStore = defineStore('trip', () => {
       if (open && viewing && permission === 'granted') planner.follow()
     }, { immediate: true })
     // What the group sees, for "Send the new day to the group". Only the host is asked to, and only
-    // until the day of the trip has passed.
+    // while the trip goes on.
     watch([trip.trip, trip.running], ([open, running]) => {
       planner.groupPlan = open?.youAreHost && running ? { plan: open.sharedPlan?.plan ?? null } : null
     }, { immediate: true })
@@ -93,20 +96,26 @@ export const useTripStore = defineStore('trip', () => {
       planner.tell({ text: error, seconds: null, retry: trip.canRetry.value ? () => { planner.dismissMessage(); void trip.retry() } : undefined })
     }, { flush: 'sync' })
 
-    const visible = () => {
-      trip.resumeSharing()
-      void trip.refresh()
+    // Backgrounding an iPhone fires pagehide rather than visibilitychange in some cases, and coming back
+    // fires both: once is enough. A page can also be opened in a tab nobody looks at yet.
+    let gone = document.visibilityState === 'hidden'
+    const hidden = () => {
+      gone = true
+      trip.offScreen()
     }
-    const onVisibility = () => (document.visibilityState === 'hidden' ? trip.stopWatching() : visible())
+    const visible = () => {
+      if (gone) void trip.backOnScreen()
+      gone = false
+    }
+    const onVisibility = () => (document.visibilityState === 'hidden' ? hidden() : visible())
     document.addEventListener('visibilitychange', onVisibility)
-    // Backgrounding an iPhone fires pagehide rather than visibilitychange in some cases.
-    window.addEventListener('pagehide', trip.stopWatching)
-    window.addEventListener('pageshow', trip.resumeSharing)
+    window.addEventListener('pagehide', hidden)
+    window.addEventListener('pageshow', visible)
     const stopListening = onForgottenElsewhere(trip.forgetPerson)
     onScopeDispose(() => {
       document.removeEventListener('visibilitychange', onVisibility)
-      window.removeEventListener('pagehide', trip.stopWatching)
-      window.removeEventListener('pageshow', trip.resumeSharing)
+      window.removeEventListener('pagehide', hidden)
+      window.removeEventListener('pageshow', visible)
       stopListening()
     })
   }

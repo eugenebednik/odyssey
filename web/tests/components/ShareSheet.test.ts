@@ -58,15 +58,25 @@ describe('what can become of a day', () => {
     await page.press('main')
     expect(page.find('go-together').exists()).toBe(true)
   })
+
+  it('nor is a trip that is weeks away the one for today', async () => {
+    const page = await hosting({ ...OLD_DAY, plan: { ...OLD_DAY.plan, date: '2027-01-10' } })
+    expect(glowing(page)).toEqual(['Share this day'])
+    await page.press('main')
+    expect(page.find('go-together').exists()).toBe(true)
+  })
 })
 
 /** A day, and a trip of one's own that has not seen it. */
 async function hosting(shared: unknown = null) {
   localStorage.setItem('odyssey.auth', 'signed-in')
+  let trip = makeTrip({ sharedPlan: shared as null })
   const page = await withList(await openPage(PlannerScreen, { wide: true, answers: {
     // Asked for with GET, started with POST.
-    '/v1/trips': (body: unknown) => (body ? { trip: makeTrip({ sharedPlan: shared as null }), tripToken: 'pass' } : { trips: [] }),
-    [TRIP_DAY]: (body: { title: string; plan: TripPlan }) => ({ trip: makeTrip({ sharedPlan: { title: body.title, plan: body.plan, setBy: 'Ana', setAt: '2026-12-23T17:41:00Z' } }) }),
+    '/v1/trips': (body: unknown) => (body ? { trip, tripToken: 'pass' } : { trips: [] }),
+    // Asked for every five seconds, which is during the test when the computer is busy.
+    '/v1/trips/K7M2PQ4T': () => ({ trip }),
+    [TRIP_DAY]: ({ title, plan }: { title: string; plan: TripPlan }) => ({ trip: (trip = makeTrip({ sharedPlan: { title, plan, setBy: 'Ana', setAt: '2026-12-23T17:41:00Z' } })) }),
   } }))
   await page.trips.create('A day out, Dec 23')
   await page.press('add', 0)

@@ -20,8 +20,10 @@ export interface PlaceStatus {
   date: string
   /** `HH:mm`, for `later`. */
   opens: string | null
-  /** `HH:mm`: when it closes or, for `closed`, since when it is. Null = open 24 hours, or closed all day. */
+  /** `HH:mm`: when it closes or, for `closed`, since when it is. Null = open past midnight, or closed all day. */
   closes: string | null
+  /** Open around the clock, on every date that is known. */
+  roundTheClock: boolean
 }
 
 interface Span {
@@ -54,6 +56,10 @@ function neighbour(hours: VenueHours, date: string, days: 1 | -1): HoursWindow[]
   return windowsOn(hours, other) ?? []
 }
 
+const isAllDay = (windows: HoursWindow[]) => windows.length === 1 && windows[0]!.open === '00:00' && windows[0]!.close === '24:00'
+/** One that is shut for Christmas is open all day today, but not "24 hours": who reads that comes at Christmas, too. */
+const isRoundTheClock = ({ week, usual }: VenueHours) => [...(week ?? []), ...(usual ?? [])].every((day) => isAllDay(day.windows))
+
 /** Whether a place is open on `date` at `minutes` after midnight, by the clock at the place. */
 export function statusOf(venue: Pick<Venue, 'hours'>, date: string, minutes: number): PlaceStatus {
   const { hours } = venue
@@ -62,11 +68,12 @@ export function statusOf(venue: Pick<Venue, 'hours'>, date: string, minutes: num
     opens: opens === null ? null : minutesToHhmm(opens),
     // A midnight close is the end of this day, "24:00", not the beginning of it.
     closes: closes === null ? null : closes === 1440 ? '24:00' : minutesToHhmm(closes),
+    roundTheClock: kind === 'open' && closes === null && isRoundTheClock(hours),
   })
 
   const windows = windowsOn(hours, date)
   // A place that never shuts can still be shut for Christmas: what is known of the date itself comes first.
-  if (hours.alwaysOpen && (windows === null || (windows.length === 1 && windows[0]!.open === '00:00' && windows[0]!.close === '24:00'))) return status('open')
+  if (hours.alwaysOpen && (windows === null || isAllDay(windows))) return status('open')
   if (windows === null) return status('unknown')
 
   // The night before can still be going on: a bar that closes at 2 is open at 1.
@@ -98,7 +105,7 @@ export function statusOf(venue: Pick<Venue, 'hours'>, date: string, minutes: num
 export function statusText(status: PlaceStatus, today: string, format: TimeFormat): string {
   const closes = formatClock(status.closes, format)
   switch (status.kind) {
-    case 'open': return closes ? `Open until ${closes}` : 'Open 24 hours'
+    case 'open': return closes ? `Open until ${closes}` : status.roundTheClock ? 'Open 24 hours' : 'Open past midnight'
     case 'soon': return `Closes soon, at ${closes}`
     case 'later': return `Opens at ${formatClock(status.opens, format)}, closes ${closes}`
     case 'closed':

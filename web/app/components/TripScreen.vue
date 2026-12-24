@@ -65,7 +65,9 @@ watch(state, (now, before) => {
   if (now === 'gone') void way.out()
 }, { flush: 'post' })
 
-const alone = computed(() => trips.members.length === 1 && trips.trip?.youAreHost === true)
+/** The host of a trip that goes on after the day on it: planning the next one is what comes next. */
+const plansNext = computed(() => trips.awaitsNextDay && trips.trip?.youAreHost === true)
+const alone = computed(() => trips.members.length === 1 && trips.trip?.youAreHost === true && !trips.over && !plansNext.value)
 const ownDay = computed(() => planner.day !== null || planner.picks.length > 0)
 function myDay() {
   if (planner.day && planner.screen !== 'day') planner.goTo('day')
@@ -120,8 +122,10 @@ const again = () => void (trips.canRetry ? trips.retry() : trips.open(code))
       ref="panel" :hot="hot" :own-day="ownDay" :alone="alone" :link="invite.link.value" @hot="hot = $event" @person="look({ kind: 'person', id: $event })"
       @everyone="look({ kind: 'everyone' })" @stop="openStop" @invite="send" @leave="way.toPlanner"
     />
-    <template v-if="alone || trips.card" #bar>
-      <BottomBar v-if="alone" text="Send the invite" icon="share" glow @press="send" />
+    <template v-if="trips.over || alone || plansNext || trips.card" #bar>
+      <BottomBar v-if="trips.over" text="Plan a day of my own" glow @press="way.toNewDay" />
+      <BottomBar v-else-if="alone" text="Send the invite" icon="share" glow @press="send" />
+      <BottomBar v-else-if="plansNext" text="Plan the next day" glow @press="way.toNewDay" />
       <BottomBar
         v-else-if="trips.card" :text="trips.card.isNext ? 'Directions to the group' : `Directions to stop ${trips.card.number}`" :detail="trips.card.stop.name"
         :href="trips.card.directions" icon="go" glow
@@ -143,7 +147,7 @@ const again = () => void (trips.canRetry ? trips.retry() : trips.open(code))
         <button type="button" class="btn glow" data-test="open-again" @click="again">Try again</button>
       </div>
       <div v-else data-test="invite-dead">
-        <h1 class="ody-h1" tabindex="-1">{{ wasIn ? 'The host ended this trip' : "This invite doesn't work any more" }}</h1>
+        <h1 class="ody-h1" tabindex="-1">{{ !wasIn ? "This invite doesn't work any more" : trips.endedByHost ? 'The host ended this trip' : 'This trip has ended' }}</h1>
         <p class="ody-sub ody-gone-line">
           {{ wasIn ? "Everyone's place on the map is deleted, and the link doesn't work any more." : 'The trip has ended, or part of the link is missing. Ask your friend to send it again.' }}
         </p>

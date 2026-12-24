@@ -3,8 +3,9 @@ import { getActivePinia } from 'pinia'
 import { describe, expect, it } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import PlannerScreen from '~/components/PlannerScreen.vue'
-import { ART, LISBON, MARITIME } from '../fixtures'
+import { ART, LISBON, MARITIME, SOHO } from '../fixtures'
 import { focused, glowing, openPage, say, withList, words } from './page'
+import { asGuest, at, CODE, HOST, PATH, SAM } from './tripPage'
 
 describe('the first question', () => {
   it('is all there is on a first visit: no map, no settings, and nothing is asked of the device', async () => {
@@ -91,4 +92,25 @@ describe('the first question', () => {
     await page.settle()
     expect((again.get('[data-test="words"]').element as HTMLInputElement).value).toBe('quiet gardens')
   })
+})
+
+it('theStripSaysWhoSeesMe', async () => {
+  const seen = asGuest({ members: [HOST, { ...SAM, sharing: true, position: at(SOHO.lat, SOHO.lng) }] })
+  const page = await openPage(PlannerScreen, {
+    stored: { [`odyssey.trip.${CODE}`]: 'pass', 'odyssey.open-trip': JSON.stringify({ code: CODE, name: 'SoHo, Dec 23' }) },
+    answers: { [PATH]: { trip: asGuest() }, [`${PATH}/me/position`]: { trip: seen } },
+  })
+  expect(words(page.find('trip-running'))).toBe("You're in a group trip: SoHo, Dec 23Open it")
+  void page.trips.startSharing()
+  await page.settle()
+  // Nobody sees them before there is a position.
+  expect(words(page.find('trip-running'))).toContain("You're in a group trip")
+  page.device.found()
+  await page.settle()
+  expect(words(page.find('trip-running'))).toBe("You're on the group's map: SoHo, Dec 23Open it")
+  page.answers[`${PATH}/me/position`] = { trip: asGuest({ over: true }) }
+  await page.trips.stopSharing()
+  await page.settle()
+  // The trip is over: there is nothing to come back to.
+  expect(page.find('trip-running').exists()).toBe(false)
 })

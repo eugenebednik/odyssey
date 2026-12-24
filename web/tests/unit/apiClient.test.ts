@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { computed } from 'vue'
 import { ApiClient, ApiError, canRetry, describeError, filenameFromDisposition } from '~/lib/apiClient'
 import { stopRequest } from '~/lib/dayPlan'
 import { answerPlan, ART, DATE, MARKET, SOHO } from '../fixtures'
@@ -11,7 +12,7 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
 
 const session = (token = 'tok-1', expiresAt = '2026-09-20T15:20:00Z') => json(201, { token, tokenType: 'Bearer', expiresAt })
 
-function setup(responses: (Response | Error)[], now = Date.parse('2026-09-20T14:20:00Z')) {
+function setup(responses: (Response | Error)[], now = Date.parse('2026-09-20T14:20:00Z'), store?: { read: () => string | null, write: (token: string | null) => void }) {
   const calls: Call[] = []
   const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
     calls.push({ url: String(url), init: init ?? {} })
@@ -21,8 +22,14 @@ function setup(responses: (Response | Error)[], now = Date.parse('2026-09-20T14:
     return next
   })
   const clock = { now }
-  const client = new ApiClient({ baseUrl: 'http://api.test/', fetch: fetchMock as unknown as typeof fetch, now: () => clock.now })
+  const client = new ApiClient({ baseUrl: 'http://api.test/', fetch: fetchMock as unknown as typeof fetch, now: () => clock.now, store })
   return { client, calls, clock }
+}
+
+/** A client whose visit starts signed in: the token of an earlier visit is in the store. */
+function signedIn(responses: (Response | Error)[]) {
+  let stored: string | null = 'account-token'
+  return setup(responses, undefined, { read: () => stored, write: (token) => { stored = token } })
 }
 
 const auth = (call: Call) => (call.init.headers as Record<string, string>).Authorization
@@ -118,25 +125,6 @@ describe('which sign-in providers the deployment has', () => {
   const withProviders = (token = 'tok-1') =>
     json(201, { token, tokenType: 'Bearer', expiresAt: '2026-09-20T15:20:00Z', signInProviders: ['google'] })
 
-  /** A client whose visit starts signed in: the token of an earlier visit is in the store. */
-  function signedIn(responses: Response[]) {
-    const calls: Call[] = []
-    const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
-      calls.push({ url: String(url), init: init ?? {} })
-      const next = responses.shift()
-      if (!next) throw new Error('unexpected fetch')
-      return next
-    })
-    let stored: string | null = 'account-token'
-    const client = new ApiClient({
-      baseUrl: 'http://api.test/',
-      fetch: fetchMock as unknown as typeof fetch,
-      now: () => Date.parse('2026-09-20T14:20:00Z'),
-      store: { read: () => stored, write: (token) => { stored = token } },
-    })
-    return { client, calls }
-  }
-
   const paths = (calls: Call[]) => calls.map((c) => c.url.replace('http://api.test', ''))
 
   it('learns them from the session of an ordinary visit', async () => {
@@ -188,6 +176,14 @@ describe('which sign-in providers the deployment has', () => {
     expect(paths(calls)).toEqual(['/v1/trips/K7M2PQ4T'])
   })
 
+  it('a sign-in that has run out is gone from the screen at once, whatever was asked', async () => {
+    const { client } = signedIn([json(401, { error: { code: 'token_expired', message: 'x' } }), withProviders('anonymous'), json(200, { results: [] })])
+    const shown = computed(() => client.isSignedIn)
+    expect(shown.value).toBe(true)
+    await client.searchLocations('Lisbon')
+    expect(shown.value).toBe(false)
+  })
+
   it('an account that is gone does', async () => {
     const gone = () => json(401, { error: { code: 'sign_in_required', message: 'That account no longer exists.' } })
     const { client } = signedIn([gone(), withProviders('anonymous'), gone()])
@@ -225,6 +221,46 @@ describe('which sign-in providers the deployment has', () => {
     expect(await client.loadSignInProviders()).toEqual([])
 
     expect(paths(calls)).toEqual(['/v1/session'])
+  })
+})
+
+describe('group trips and the account', () => {
+  const asked = (call: Call) => [call.init.method, call.url.replace('http://api.test', ''), call.init.body ? JSON.parse(call.init.body as string) : null]
+
+  it('a trip is started with its last day, and the clock that day is on', async () => {
+    const { client, calls } = signedIn([json(201, { trip: {}, tripToken: 'pass' }), json(200, { trip: {} })])
+    await client.createTrip('Lisbon', '2026-12-28', 'Europe/Lisbon')
+    await client.changeLastDay('K7M2PQ4T', 'pass', '2026-12-30', 'Europe/Lisbon')
+    expect(calls.map(asked)).toEqual([
+      ['POST', '/v1/trips', { name: 'Lisbon', lastDay: '2026-12-28', timeZone: 'Europe/Lisbon' }],
+      ['PATCH', '/v1/trips/K7M2PQ4T', { lastDay: '2026-12-30', timeZone: 'Europe/Lisbon' }],
+    ])
+    expect((calls[1]!.init.headers as Record<string, string>)['X-Trip-Token']).toBe('pass')
+  })
+
+  it('an account is deleted with the passes this browser holds, no more than the server takes', async () => {
+    const { client, calls } = signedIn([json(200, { deleted: true })])
+    await client.deleteAccount(Array.from({ length: 51 }, (_, i) => `pass-${i}`))
+    const [method, path, body] = asked(calls[0]!) as [string, string, { tripTokens: string[] }]
+    expect([method, path, body.tripTokens.length, auth(calls[0]!)]).toEqual(['DELETE', '/v1/me', 50, 'Bearer account-token'])
+    expect(client.isSignedIn).toBe(false)
+  })
+
+  it('a deletion is asked for once, and with the sign-in only', async () => {
+    // The first try got through and its answer was lost: the account is gone.
+    const lost = signedIn([json(401, { error: { code: 'sign_in_required', message: 'x' } })])
+    await expect(lost.client.deleteAccount([])).rejects.toMatchObject({ code: 'sign_in_required' })
+    expect(lost.calls).toHaveLength(1)
+    // It has run out: the account is still there, so this must not read as if it were gone.
+    const old = signedIn([json(401, { error: { code: 'token_expired', message: 'x' } })])
+    await expect(old.client.deleteAccount([])).rejects.toMatchObject({ code: 'token_expired' })
+    expect([old.calls.length, old.client.isSignedIn]).toEqual([1, false])
+    await expect(old.client.deleteAccount([])).rejects.toMatchObject({ code: 'token_expired' })
+    expect(old.calls).toHaveLength(1)
+    // Anything else says nothing about the sign-in.
+    const offline = signedIn([new TypeError('Failed to fetch')])
+    await expect(offline.client.deleteAccount([])).rejects.toMatchObject({ code: 'network_error' })
+    expect(offline.client.isSignedIn).toBe(true)
   })
 })
 
@@ -408,7 +444,9 @@ describe('what an error actually tells the person', () => {
   // trip both read "Please try again." — which says nothing and suggests a retry that cannot work.
   it('names the group-trip failures', () => {
     expect(describe_('trip_not_found', 'x').message).toBe("This invite doesn't work any more.")
-    expect(describe_('trip_ended', 'x').message).toBe('The host ended this trip.')
+    // Not that the host ended it: it may have been over.
+    expect(describe_('trip_ended', 'x').message).toBe('This trip has ended.')
+    expect(describe_('token_expired', 'x').message).toContain('Sign in again')
     expect(describe_('not_a_member', 'x').message).toContain('invite link')
     expect(describe_('not_the_host', 'x').message).toContain('started this trip')
     expect(describe_('trip_full', 'x').message).toBe('This trip is full. Ask your friend to make room.')

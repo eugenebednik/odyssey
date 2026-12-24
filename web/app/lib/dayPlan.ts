@@ -1,6 +1,6 @@
 import type { PlanResponse, PlanStopRequest, TravelMode, TripPlan, Venue } from '~/types/api'
 import { statusOf, windowsOn } from '~/utils/hours'
-import { datePart, dayNumber, hhmmToMinutes, minutesOfDay, type LocalTime } from '~/utils/time'
+import { addDays, datePart, dayNumber, hhmmToMinutes, minutesOfDay, type LocalTime } from '~/utils/time'
 
 // What a planned day, a day sent as a link and a trip's day have in common: stops with "HH:mm" times
 // on the wall clock of the place.
@@ -10,12 +10,19 @@ interface Timed {
   depart?: string | null
 }
 
+interface TimedDay {
+  date?: string | null
+  /** When it sets off. */
+  startTime?: string | null
+  stops: readonly Timed[]
+}
+
 /**
- * The times as minutes after midnight of the day's own date. They only ever go forward, so one that
- * reads earlier than the one before it is past midnight.
+ * The times as minutes after midnight of the day's own date. They only ever go forward from when the
+ * day sets off, so one that reads earlier than the one before it is past midnight.
  */
-export function timeline(stops: readonly Timed[]): { arrive: number; depart: number }[] {
-  let last = 0
+export function timeline({ startTime, stops }: Omit<TimedDay, 'date'>): { arrive: number; depart: number }[] {
+  let last = startTime ? hhmmToMinutes(startTime) : 0
   const after = (hhmm: string | null | undefined) => {
     if (!hhmm) return last
     let at = hhmmToMinutes(hhmm)
@@ -34,17 +41,43 @@ export function minutesInto(date: string, now: LocalTime): number {
  * The first stop whose end is still to come, by the clock at the place; before the day that is the
  * first one. Null = all of them are over. Stops without times are never over.
  */
-export function nextStopIndex(day: { date?: string | null; stops: readonly Timed[] }, now: LocalTime): number | null {
+export function nextStopIndex(day: TimedDay, now: LocalTime): number | null {
   if (day.stops.length === 0) return null
-  const times = timeline(day.stops)
+  const times = timeline(day)
   let at = minutesInto(day.date ?? datePart(now), now)
   // A day without a date (an older app sent it) is today's. Then half past midnight is the end of last
   // night rather than the wait for tonight, when that end is the nearer of the two.
+  const start = day.startTime ? hhmmToMinutes(day.startTime) : times[0]!.arrive
   const end = times.at(-1)!.depart
-  if (!day.date && end >= 1440 && at + 1440 - end < times[0]!.arrive - at) at += 1440
+  if (!day.date && end >= 1440 && at + 1440 - end < start - at) at += 1440
   const next = day.stops.findIndex((stop, i) => !stop.depart || times[i]!.depart > at)
   return next < 0 ? null : next
 }
+
+/**
+ * Whether a trip's day is over: past its last stop, and past midnight. An evening that ends at half
+ * past one is that day's until then. One without a date never is.
+ */
+export function dayHasPassed(day: TimedDay, now: LocalTime): boolean {
+  return !!day.date && minutesInto(day.date, now) >= Math.max(1440, timeline(day).at(-1)?.depart ?? 0)
+}
+
+/** The server takes no last day further ahead than this. */
+const LONGEST_TRIP_DAYS = 365
+
+/**
+ * The days a trip with this day on it can end on: from that day, or from today when it is over or
+ * there is none, to a year from today.
+ */
+export function lastDays(day: TimedDay | null, now: LocalTime): { first: string; until: string } {
+  const today = datePart(now)
+  const first = day?.date && !dayHasPassed(day, now) ? day.date : today
+  const until = addDays(today, LONGEST_TRIP_DAYS)
+  return { first, until: first > until ? first : until }
+}
+
+/** More than a week before the day the group sees: planned as if there were no trip yet. */
+export const isLongBefore = (mine: string, theirs: TripPlan | null) => !!theirs?.date && addDays(mine, 7) < theirs.date
 
 /**
  * What a trip or a link keeps of a day: the stops and their times. Never where it starts, which can

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isSameDay, legBetween, minutesInto, nextStopIndex, sharedDayFrom, stopRequest, timeline, withNotes } from '~/lib/dayPlan'
+import { dayHasPassed, isLongBefore, isSameDay, lastDays, legBetween, minutesInto, nextStopIndex, sharedDayFrom, stopRequest, timeline, withNotes } from '~/lib/dayPlan'
 import type { PlanRequest } from '~/types/api'
 import { answerPlan, ART, DATE, DESIGN, KITCHEN, MARKET, NEW_YORK_ZONE, PARK, SOHO } from '../fixtures'
 
@@ -12,7 +12,7 @@ const late = [{ arrive: '22:30', depart: '23:40' }, { arrive: '23:55', depart: '
 
 describe('the times of a day', () => {
   it('only go forward', () => {
-    expect(timeline(late)).toEqual([{ arrive: 1350, depart: 1420 }, { arrive: 1435, depart: 1490 }, { arrive: 1510, depart: 1560 }])
+    expect(timeline({ stops: late })).toEqual([{ arrive: 1350, depart: 1420 }, { arrive: 1435, depart: 1490 }, { arrive: 1510, depart: 1560 }])
     expect(minutesInto(DATE, '2026-12-24T00:30')).toBe(1470)
     expect(minutesInto(DATE, '2026-12-22T23:00')).toBe(-60)
   })
@@ -27,6 +27,19 @@ describe('the times of a day', () => {
     expect(next('2026-12-24T01:59')).toBe(2)
     expect(next('2026-12-24T02:00')).toBeNull()
     expect(next('2026-12-24T22:30')).toBeNull()
+  })
+
+  // Set off at 23:55: the first stop is on the next morning already.
+  it('aDayThatSetsOffBeforeMidnightIsReadRight', () => {
+    const day = { date: DATE, startTime: '23:55', stops: [{ arrive: '00:05', depart: '01:05' }, { arrive: '01:15', depart: '02:15' }] }
+    expect(timeline(day)).toEqual([{ arrive: 1445, depart: 1505 }, { arrive: 1515, depart: 1575 }])
+    expect(nextStopIndex(day, `${DATE}T23:55`)).toBe(0)
+    expect(nextStopIndex(day, '2026-12-24T00:10')).toBe(0)
+    expect(nextStopIndex(day, '2026-12-24T01:05')).toBe(1)
+    expect(nextStopIndex(day, '2026-12-24T03:00')).toBeNull()
+    // Sent without a date, it is tonight's.
+    expect(nextStopIndex({ ...day, date: null }, '2026-12-24T01:10')).toBe(1)
+    expect(nextStopIndex({ ...day, date: null }, `${DATE}T23:50`)).toBe(0)
   })
 
   it('a day without a date is tonight\'s, until the night is nearer than the next evening', () => {
@@ -60,6 +73,34 @@ describe('what a trip or a link gets of a day', () => {
     expect(isSameDay({ ...plan, stops: plan.stops.map((s, i) => (i ? s : { ...s, depart: '14:05' })) }, shared)).toBe(false)
     // An app from before there was a date.
     expect(isSameDay(plan, { stops: shared.stops })).toBe(true)
+  })
+})
+
+describe('the last day of a trip', () => {
+  const day = { date: '2026-12-26', stops: [{ arrive: '10:00', depart: '11:00' }] }
+
+  it('is that of the day at the earliest, or today when that is over, and a year from now at the latest', () => {
+    expect(lastDays(day, '2026-12-23T12:40')).toEqual({ first: '2026-12-26', until: '2027-12-23' })
+    expect(lastDays(day, '2026-12-26T23:59')).toEqual({ first: '2026-12-26', until: '2027-12-26' })
+    expect(lastDays(day, '2026-12-27T00:00')).toEqual({ first: '2026-12-27', until: '2027-12-27' })
+    expect(lastDays(null, '2026-12-23T12:40')).toEqual({ first: '2026-12-23', until: '2027-12-23' })
+    // A day somebody planned further ahead than that.
+    expect(lastDays({ ...day, date: '2028-01-01' }, '2026-12-23T12:40')).toEqual({ first: '2028-01-01', until: '2028-01-01' })
+  })
+
+  it('an evening past midnight is that day until its last stop is over', () => {
+    const evening = { date: '2026-12-26', startTime: '22:00', stops: late }
+    expect(dayHasPassed(evening, '2026-12-27T01:59')).toBe(false)
+    expect(lastDays(evening, '2026-12-27T01:59').first).toBe('2026-12-26')
+    expect(dayHasPassed(evening, '2026-12-27T02:00')).toBe(true)
+    // An older app's day without a date is never over.
+    expect(dayHasPassed({ stops: late }, '2026-12-27T02:00')).toBe(false)
+  })
+
+  it('a day more than a week before it is no day of the trip', () => {
+    const trip = { date: '2026-12-31', mode: 'walk' as const, stops: [] }
+    expect([isLongBefore('2026-12-23', trip), isLongBefore('2026-12-24', trip), isLongBefore('2027-02-01', trip)]).toEqual([true, false, false])
+    expect([isLongBefore('2026-12-23', null), isLongBefore('2026-12-23', { ...trip, date: undefined })]).toEqual([false, false])
   })
 })
 

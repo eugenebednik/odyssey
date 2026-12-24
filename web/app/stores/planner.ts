@@ -38,6 +38,7 @@ export const usePlannerStore = defineStore('planner', () => {
     // not be running the GPS.
     const hidden = () => {
       clearInterval(clock)
+      planner.offScreen()
       planner.unfollow()
     }
     const onVisibility = () => (document.visibilityState === 'hidden' ? hidden() : visible())

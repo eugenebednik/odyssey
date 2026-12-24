@@ -10,6 +10,7 @@ import ChoiceSheet from '~/components/ChoiceSheet.vue'
 import { useLeaveSheet } from '~/composables/usePages'
 import { isTouch } from '~/lib/browserDeps'
 import { copyText } from '~/lib/clipboard'
+import { isLongBefore } from '~/lib/dayPlan'
 import { usePlannerStore } from '~/stores/planner'
 import { useTripStore } from '~/stores/trip'
 
@@ -101,7 +102,10 @@ async function savePdf() {
 
 // — a trip —
 /** Whoever has started a trip goes together already: a second one would leave the others in the first. */
-const hosted = computed(() => (trips.trip?.youAreHost && trips.running ? `/t/${encodeURIComponent(trips.running.code)}` : null))
+const hosted = computed(() => {
+  if (!trips.trip?.youAreHost || !trips.running || (planner.day && isLongBefore(planner.day.response.date, trips.plan))) return null
+  return `/t/${encodeURIComponent(trips.running.code)}`
+})
 function goTogether() {
   if (!waits.value) planner.openSheet(trips.isSignedIn ? 'tripName' : 'signIn')
 }

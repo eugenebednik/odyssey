@@ -16,7 +16,7 @@ const props = defineProps<{
   hot: string | null
   /** This person has a day of their own; the way to it is in the bar at the top. */
   ownDay: boolean
-  /** Only the host is in it. */
+  /** Only the host is in it, and the next thing to do is to invite somebody. */
   alone: boolean
   /** The invite could be neither shared nor copied. */
   link: string | null
@@ -58,6 +58,8 @@ const card = computed(() => {
     // Without the day, somebody would set out for tomorrow's stop now.
     range: range && (date && date !== today.value ? `${formatDate(date)}, ${range}` : range),
     way: of.way,
+    // By car it is no nearer on foot.
+    otherWay: !of.far || trips.mode === 'walk',
     isNext: of.isNext,
   }
 })
@@ -71,6 +73,11 @@ const problem = computed(() => {
 })
 
 const onMap = (member: TripMember) => member.position !== null
+// It happens by itself, and what said "on the map" a moment ago is not there any more.
+watch(() => trips.over, (over) => {
+  if (over) planner.announcement = 'The trip is over. Nobody is on the map any more.'
+})
+const lastDay = computed(() => (trip.value.lastDay ? formatDate(trip.value.lastDay) : 'not set'))
 const dayTitle = computed(() => (trips.plan?.date ? `The day, ${formatDate(trips.plan.date)}` : 'The day'))
 
 async function showStop(index: number) {
@@ -87,7 +94,11 @@ defineExpose({ showStop })
     <h1 class="ody-sr" tabindex="-1">Group trip: {{ trip.name }}</h1>
 
     <section ref="cardEl" class="ody-next" data-test="card">
-      <template v-if="alone && (!card || card.isNext)">
+      <template v-if="trips.over">
+        <h2 class="ody-next-name" tabindex="-1">The trip is over.</h2>
+        <p class="ody-sub">Nobody is on the map any more.</p>
+      </template>
+      <template v-else-if="alone && (!card || card.isNext)">
         <h2 class="ody-next-name" tabindex="-1">Your trip is ready</h2>
         <p class="ody-sub">Send the link to the people coming with you. They only type a name.</p>
         <label v-if="link" class="ody-next-link">
@@ -100,8 +111,12 @@ defineExpose({ showStop })
         <h2 class="ody-next-name" tabindex="-1">{{ card.name }}</h2>
         <p v-if="card.range" class="ody-sub">{{ card.verb }} <b>{{ card.range }}</b>.</p>
         <p v-if="card.way || trips.routing" class="ody-sub" data-test="way">
-          {{ card.way ?? 'Working out your way.' }} <button type="button" class="ody-inline" data-test="way-mode" @click="trips.setMode(other)">{{ other === 'drive' ? 'Go by car' : 'Go on foot' }}</button>
+          {{ card.way ?? 'Working out your way.' }} <button v-if="card.otherWay" type="button" class="ody-inline" data-test="way-mode" @click="trips.setMode(other)">{{ other === 'drive' ? 'Go by car' : 'Go on foot' }}</button>
         </p>
+      </template>
+      <template v-else-if="trips.awaitsNextDay">
+        <h2 class="ody-next-name" tabindex="-1">This day is over.</h2>
+        <p class="ody-sub">The next one shows here once it is added.</p>
       </template>
       <template v-else-if="trips.dayDone"><h2 class="ody-next-name" tabindex="-1">The day is done</h2></template>
       <template v-else>
@@ -110,7 +125,7 @@ defineExpose({ showStop })
       </template>
     </section>
 
-    <SharingSwitch />
+    <SharingSwitch v-if="!trips.over" />
 
     <div v-if="problem" class="ody-problem ody-trip-problem" role="alert" data-test="trip-problem">
       <p>{{ problem }}</p>
@@ -135,7 +150,7 @@ defineExpose({ showStop })
           </component>
         </li>
       </ul>
-      <template v-if="!alone">
+      <template v-if="!alone && !trips.over">
         <button type="button" class="ody-link" data-test="invite-more" @click="$emit('invite')"><AppIcon name="plus" small />Invite more people</button>
         <label v-if="link" class="ody-next-link">
           <span class="ody-label">Copy this link and send it:</span>
@@ -143,6 +158,10 @@ defineExpose({ showStop })
         </label>
       </template>
     </section>
+
+    <p v-if="trip.lastDay || trip.youAreHost" class="ody-sub ody-until" data-test="last-day">
+      Last day: {{ lastDay }} <button v-if="trip.youAreHost" type="button" class="ody-inline" aria-label="Change the last day" data-test="change-last-day" @click="planner.openSheet('lastDay')">Change</button>
+    </p>
 
     <section v-if="trips.stopRows.length > 0" class="ody-group">
       <div class="ody-trip-head"><h2 class="ody-h3">{{ dayTitle }}</h2></div>
@@ -160,7 +179,7 @@ defineExpose({ showStop })
     </section>
 
     <div class="ody-trip-out">
-      <button v-if="!trip.youAreHost && !ownDay" type="button" class="ody-link" data-test="own-day" @click="$emit('leave')">Plan a day of my own</button>
+      <button v-if="!trip.youAreHost && !ownDay && !trips.over" type="button" class="ody-link" data-test="own-day" @click="$emit('leave')">Plan a day of my own</button>
       <button v-if="trips.canTakeOff" type="button" class="ody-link" data-test="take-off" @click="planner.openSheet('removePlan')">Take this day off the trip</button>
       <button v-if="trip.youAreHost" type="button" class="ody-link" data-test="end" @click="planner.openSheet('endTrip')">End the trip for everyone</button>
       <button v-else type="button" class="ody-link" data-test="leave" @click="planner.openSheet('leaveTrip')">Leave the trip</button>
@@ -177,6 +196,7 @@ defineExpose({ showStop })
 .ody-trip-problem > p { flex: 1 1 12rem; }
 .ody-trip-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 0.75rem; min-height: 2.125rem; }
 .ody-trip-head > .ody-link { margin: -0.3125rem 0; }
+.ody-until { margin: 0.375rem 0; }
 .ody-people > .is-hot, .ody-trip-day > .is-hot { background: rgba(145, 132, 217, 0.1); box-shadow: -8px 0 rgba(145, 132, 217, 0.1), 8px 0 rgba(145, 132, 217, 0.1); }
 .ody-people .ody-list-row, .ody-trip-day .ody-list-row { gap: 0.75rem; min-height: 3.375rem; }
 .ody-people div.ody-list-row:hover { color: var(--ody-text); }

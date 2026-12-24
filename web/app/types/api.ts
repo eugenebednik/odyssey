@@ -304,7 +304,17 @@ export interface Trip {
   code: string
   name: string
   shareUrl: string
+  /** When it is deleted: 30 days after it is over. */
   expiresAt: string
+  /** The date at the place, the same in every country: show it as it is. Null = none was set. */
+  lastDay: string | null
+  /** The clock that date is on. */
+  timeZone: string | null
+  /** The instant it is over. Without a last day that is `expiresAt`. */
+  endsAt: string
+  over: boolean
+  /** The server's time as it answered: `endsAt` is measured against it, for a device's own clock may be wrong. */
+  now: string
   youAreHost: boolean
   sharedPlan: SharedPlan | null
   members: TripMember[]
@@ -314,6 +324,12 @@ export interface Trip {
 export interface TripResponse {
   trip: Trip
   tripToken: string
+}
+
+/** Every other answer with a trip. A `tripToken` in it takes the place of the pass that was sent. */
+export interface TripAnswer {
+  trip: Trip
+  tripToken?: string
 }
 
 /** `arrive`/`depart` are "HH:MM" and let a member see which stop the group is at *now*. */

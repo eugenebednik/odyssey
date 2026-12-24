@@ -13,7 +13,7 @@ describe('statusOf', () => {
   const museum = makeHours([{ open: '10:00', close: '18:00' }])
 
   it('open well before closing, and from the opening minute on', () => {
-    expect(statusOf({ hours: museum }, DATE, at(12, 40))).toEqual({ kind: 'open', date: DATE, opens: null, closes: '18:00' })
+    expect(statusOf({ hours: museum }, DATE, at(12, 40))).toEqual({ kind: 'open', date: DATE, opens: null, closes: '18:00', roundTheClock: false })
     expect(says(museum, at(12, 40))).toBe('Open until 6 PM')
     expect(statusOf({ hours: museum }, DATE, at(10)).kind).toBe('open')
   })
@@ -48,6 +48,19 @@ describe('statusOf', () => {
     // Shut for Christmas all the same, as its own list of dates says.
     expect(says(onDates(everyDay, { [DATE]: [] }), at(3))).toBe('Closed today')
     expect(says(makeHours([{ open: '00:00', close: '24:00' }]), at(23, 30))).toBe('Open 24 hours')
+  })
+
+  it('openPastMidnightIsNotOpen24Hours', () => {
+    const allDay = makeHours([{ open: '00:00', close: '24:00' }])
+    // Shut for Christmas: today it goes on past midnight, and that is all that is true.
+    const christmas = onDates(allDay, { '2026-12-25': [] })
+    expect(says(christmas, at(12))).toBe('Open past midnight')
+    expect(says({ ...christmas, alwaysOpen: true }, at(12))).toBe('Open past midnight')
+    expect(says(christmas, at(12), '2026-12-24')).toBe('Open until 12 AM')
+    // Shut on Mondays, in an ordinary week.
+    expect(says({ ...onWeekdays(allDay, { 1: [] }), week: null }, at(12))).toBe('Open past midnight')
+    expect(says(allDay, at(12))).toBe('Open 24 hours')
+    expect(says(makeHours([{ open: '10:00', close: '02:00' }]), at(12))).toBe('Open until 2 AM')
   })
 
   it('a day in two halves', () => {

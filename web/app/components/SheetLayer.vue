@@ -19,6 +19,7 @@ const SHEETS: Record<Sheet, Component> = {
   signIn: lazy(() => import('~/components/SignInSheet.vue')),
   tripName: lazy(() => import('~/components/TripNameSheet.vue')),
   menu: MenuSheet, deleteAccount: MenuSheet,
+  lastDay: lazy(() => import('~/components/LastDaySheet.vue')),
   // Questions asked once, before something in a trip that others would notice.
   leaveTrip: TripSheet, endTrip: TripSheet, removePlan: TripSheet,
 }

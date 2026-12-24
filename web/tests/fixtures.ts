@@ -170,7 +170,7 @@ export function makeMember(overrides: Partial<TripMember> = {}): TripMember {
 export function makeTrip(overrides: Partial<Trip> = {}): Trip {
   return {
     code: 'K7M2PQ4T', name: 'SoHo, Dec 23', shareUrl: 'https://odyssey.example/t/K7M2PQ4T', expiresAt: '2027-01-22T17:40:00Z',
-    youAreHost: true, sharedPlan: null, members: [makeMember()], ...overrides,
+    lastDay: null, timeZone: null, endsAt: '2027-01-22T17:40:00Z', over: false, now: NOW.toISOString(), youAreHost: true, sharedPlan: null, members: [makeMember()], ...overrides,
   }
 }
 

@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError } from '~/lib/apiClient'
-import { createGroupTrip, LOST_AFTER_MS, type KnownTrip, type TripDeps } from '~/lib/groupTrip'
+import { ref } from 'vue'
+import { createGroupTrip, FIRST_FIX_DEADLINE_MS, LOST_AFTER_MS, type KnownTrip, type TripDeps } from '~/lib/groupTrip'
 import type { Message, PermissionState } from '~/lib/planner'
-import type { Account, MemberRoute, SharedPlan, Trip, TripMember, TripPlan } from '~/types/api'
-import { ANA, DATE, makeMember, makeTrip, NEW_YORK_ZONE, SOHO } from '../fixtures'
+import type { Account, MemberRoute, SharedPlan, Trip, TripAnswer, TripMember, TripPlan } from '~/types/api'
+import { ANA, DATE, LISBON_ZONE, makeMember, makeTrip, NEW_YORK_ZONE, SOHO } from '../fixtures'
 
 const CODE = 'K7M2PQ4T'
 const HERE = { lat: SOHO.lat, lng: SOHO.lng }
@@ -19,6 +20,11 @@ const DAY: TripPlan = {
   ],
 }
 const PLAN: SharedPlan = { title: 'SoHo, Dec 23', setBy: 'Ana', setAt: '2026-12-23T16:20:00Z', plan: DAY }
+/** An outing of one day: over at midnight in New York. */
+const ONE_DAY = { lastDay: DATE, timeZone: NEW_YORK_ZONE, endsAt: '2026-12-24T05:00:00Z', expiresAt: '2027-01-23T05:00:00Z' }
+/** Several days in Lisbon: over at midnight there, at the end of 28 December. */
+const DAYS = { lastDay: '2026-12-28', timeZone: LISBON_ZONE, endsAt: '2026-12-29T00:00:00Z', expiresAt: '2027-01-28T00:00:00Z' }
+const OFF_THE_MAP = "The trip is over, so you're off the map."
 const BEN: TripMember = { id: 'member-ben', displayName: 'Ben', isHost: false, isYou: false, sharing: false, position: null }
 
 const fails = (code: string, status: number, message = 'x') => async (): Promise<never> => {
@@ -28,6 +34,7 @@ const fails = (code: string, status: number, message = 'x') => async (): Promise
 const offline = fails('network_error', 0, 'Network request failed.')
 const ended = fails('trip_ended', 410, 'This trip has ended.')
 const gone = fails('trip_not_found', 404, 'That trip link is not valid any more.')
+const tripOver = fails('trip_over', 409, 'The trip is over. Nobody is on the map any more.')
 
 const settle = async () => {
   for (let i = 0; i < 20; i++) await Promise.resolve()
@@ -46,11 +53,15 @@ interface Options {
   mine?: Trip[]
   permission?: PermissionState | null
   here?: { lat: number, lng: number } | null
+  /** The zone this device is in. */
+  zone?: string
 }
 
 function setup(options: Options = {}) {
   let now = new Date('2026-12-23T18:30:00Z').getTime() // 13:30 in New York
   let permission: PermissionState | null = options.permission ?? null
+  /** How far this device's clock is off. */
+  let wrongBy = 0
   /** What one call changes, the next one sees, as on the real server. */
   const server = {
     trip: makeTrip(options.trip),
@@ -65,9 +76,21 @@ function setup(options: Options = {}) {
     },
     yours: () => server.trip.members.find((m) => m.isYou)!.position,
   }
-  const answer = () => ({ trip: structuredClone(server.trip) })
+  const isOver = (trip: Trip) => now >= Date.parse(trip.endsAt)
+  /** Every answer carries the server's time. Nobody is on the map of a trip that is over, nor after it goes on again. */
+  const stamped = (trip: Trip): Trip => {
+    if (isOver(trip)) trip.members = trip.members.map((m) => ({ ...m, sharing: false, position: null }))
+    return { ...structuredClone(trip), over: isOver(trip), now: new Date(now).toISOString() }
+  }
+  const answer = (): TripAnswer => ({ trip: stamped(server.trip) })
+  const signedIn = ref(options.signedIn ?? false)
   const api = {
-    isSignedIn: options.signedIn ?? false,
+    get isSignedIn() {
+      return signedIn.value
+    },
+    set isSignedIn(held) {
+      signedIn.value = held
+    },
     signInProviders: ['apple', 'google'] as ('apple' | 'google')[],
     loadSignInProviders: vi.fn(async (): Promise<('apple' | 'google')[]> => api.signInProviders),
     signIn: vi.fn(async (): Promise<Account> => {
@@ -78,13 +101,18 @@ function setup(options: Options = {}) {
       api.isSignedIn = false
     }),
     me: vi.fn(async () => ({ account: ANA })),
-    deleteAccount: vi.fn(async () => {}),
-    createTrip: vi.fn(async (_name: string) => ({ ...answer(), tripToken: 'pass-host' })),
-    myTrips: vi.fn(async () => ({ trips: options.mine ?? [] })),
+    deleteAccount: vi.fn(async (_passes: string[]) => {}),
+    createTrip: vi.fn(async (_name: string, _lastDay: string, _timeZone: string) => ({ ...answer(), tripToken: 'pass-host' })),
+    changeLastDay: vi.fn(async (_code: string, _pass: string, lastDay: string, _timeZone: string) => {
+      server.trip.lastDay = lastDay
+      return answer()
+    }),
+    myTrips: vi.fn(async () => ({ trips: (options.mine ?? []).map(stamped) })),
     joinTrip: vi.fn(async (_code: string, _name: string) => ({ ...answer(), tripToken: 'pass-guest' })),
     tripIsOpen: vi.fn(async (_code: string) => true),
     trip: vi.fn(async (_code: string, _pass: string) => answer()),
     putPosition: vi.fn(async (_code: string, _pass: string, position: { lat: number, lng: number, accuracyM?: number }) => {
+      if (isOver(server.trip)) return tripOver()
       server.place(position)
       return answer()
     }),
@@ -107,7 +135,7 @@ function setup(options: Options = {}) {
       const stop = server.trip.sharedPlan!.plan.stops[index]!
       return {
         stop: { index, name: stop.name, lat: stop.lat, lng: stop.lng, arrive: stop.arrive ?? null, depart: stop.depart ?? null },
-        minutes: 14, distanceMeters: 1120, encodedPolyline: null, estimated: true,
+        minutes: 14, distanceMeters: 1120, encodedPolyline: null, estimated: false,
       }
     }),
   }
@@ -118,6 +146,8 @@ function setup(options: Options = {}) {
   const watches = new Set<{ onFix: (fix: typeof FIX) => void, onError: (err: unknown) => void }>()
   const timers = new Map<number, () => void>()
   const deadlines = new Map<number, () => void>()
+  /** The one timer that waits for the end of the trip. */
+  const ends = new Map<number, { at: number, ring: () => void }>()
   let handle = 1
   const told: Message[] = []
   const where = { here: options.here === undefined ? HERE : options.here }
@@ -140,7 +170,9 @@ function setup(options: Options = {}) {
     here: () => where.here,
     travelMode: () => 'walk',
     timeFormat: () => '12h',
-    now: () => new Date(now),
+    units: () => 'metric',
+    now: () => new Date(now + wrongBy),
+    zone: () => options.zone ?? NEW_YORK_ZONE,
     tell: (message) => void told.push(message),
     forgetDay: vi.fn(),
     visit: vi.fn(),
@@ -149,11 +181,15 @@ function setup(options: Options = {}) {
       return handle++
     },
     clearInterval: (h) => void timers.delete(h),
-    setTimeout: (fn) => {
-      deadlines.set(handle, fn)
+    setTimeout: (fn, ms) => {
+      if (ms === FIRST_FIX_DEADLINE_MS) deadlines.set(handle, fn)
+      else ends.set(handle, { at: now + ms, ring: fn })
       return handle++
     },
-    clearTimeout: (h) => void deadlines.delete(h),
+    clearTimeout: (h) => {
+      deadlines.delete(h)
+      ends.delete(h)
+    },
   }
   const trip = createGroupTrip(deps)
 
@@ -172,6 +208,14 @@ function setup(options: Options = {}) {
       await settle()
     },
     pass: (ms: number) => void (now += ms),
+    /** That moment comes, and with it the timer that waits for it. Nothing else happens. */
+    async until(moment: string) {
+      now = Date.parse(moment)
+      for (const [h, end] of [...ends]) if (end.at <= now && ends.delete(h)) end.ring()
+      await settle()
+    },
+    setClockWrong: (ms: number) => void (wrongBy = ms),
+    waitsForTheEnd: () => ends.size,
     expire: () => [...deadlines.values()].forEach((fn) => fn()),
     allow(state: PermissionState) {
       permission = state
@@ -193,9 +237,10 @@ const guestTrip = (overrides: Partial<Trip> = {}): Partial<Trip> => ({
   members: [makeMember({ isYou: false }), { ...BEN, isYou: true }], ...overrides,
 })
 
-/** Ben, who came by the link, in a trip that has a day. */
+/** Ben, who came by the link, in a trip that has a day. Its page is on screen. */
 async function guest(options: Options = {}) {
   const t = setup({ ...options, trip: guestTrip(options.trip) })
+  await t.trip.open(CODE)
   await t.trip.join(CODE, 'Ben')
   await settle()
   return t
@@ -527,6 +572,69 @@ describe('the switch "Show me on the map"', () => {
     expect(t.trip.switchState.value).toBe('off')
   })
 
+  it('offAtTheEndIsOffOnTheServer', async () => {
+    const t = await hosting()
+    /** The server gets to each question when it likes, and answers then. */
+    const underWay: { what: string, run: () => void }[] = []
+    const slowly = (what: 'putPosition' | 'stopSharing') => {
+      const answer = t.api[what].getMockImplementation()! as (...asked: unknown[]) => Promise<TripAnswer>
+      t.api[what].mockImplementation(((...asked: unknown[]) => new Promise<TripAnswer>((resolve) => {
+        underWay.push({ what, run: () => resolve(answer(...asked)) })
+      })) as never)
+    }
+    slowly('putPosition')
+    slowly('stopSharing')
+    const arrive = async () => {
+      underWay.shift()!.run()
+      await settle()
+    }
+    await t.trip.startSharing()
+    t.fix()
+    void t.trip.stopSharing()
+    await t.trip.startSharing()
+    t.fix()
+    await t.tick()
+    await arrive() // the first position
+    expect(underWay.map((one) => one.what)).toEqual(['stopSharing'])
+    // Whatever is pressed now, no position can overtake this.
+    t.fix()
+    await t.tick()
+    void t.trip.stopSharing()
+    await t.trip.startSharing()
+    t.fix()
+    expect(underWay).toHaveLength(1)
+    const off = t.trip.stopSharing()
+    while (underWay.length > 0) await arrive()
+    await off
+    expect([t.server.yours(), t.trip.switchState.value, t.trip.switching.value, t.watching()]).toEqual([null, 'off', false, 0])
+
+    // On in the end is on: the position goes out as soon as the one before is off.
+    await t.trip.startSharing()
+    t.fix()
+    await arrive()
+    void t.trip.stopSharing()
+    await t.trip.startSharing()
+    t.fix()
+    while (underWay.length > 0) await arrive()
+    expect(t.trip.switchState.value).toBe('on')
+    expect(t.server.yours()).not.toBeNull()
+  })
+
+  it('out of the trip already: it is shown as gone, and nothing is tried again', async () => {
+    for (const ask of ['putPosition', 'stopSharing'] as const) {
+      const t = await onTheMap()
+      t.api[ask].mockImplementation(fails('not_a_member', 401))
+      t.api.trip.mockImplementation(offline)
+      if (ask === 'stopSharing') await t.trip.stopSharing()
+      t.fix()
+      await t.tick()
+      const calls = t.api[ask].mock.calls.length
+      for (let i = 0; i < 3; i++) await t.tick()
+      expect(t.api[ask], ask).toHaveBeenCalledTimes(calls)
+      expect([t.trip.trip.value, t.watching(), t.passes.size, t.texts()], ask).toEqual([null, 0, 0, ['Your group trip is over.']])
+    }
+  })
+
   it('a refresh asked before switching off cannot put anybody back on the map', async () => {
     const t = await onTheMap()
     const slow = later<{ trip: Trip }>()
@@ -601,10 +709,10 @@ describe('the switch "Show me on the map"', () => {
 
   it('stops while the page is hidden and goes on when it is back, because it was turned on here', async () => {
     const t = await onTheMap()
-    t.trip.stopWatching()
+    t.trip.offScreen()
     expect(t.watching()).toBe(0)
     expect(t.api.stopSharing).not.toHaveBeenCalled()
-    t.trip.resumeSharing()
+    await t.trip.backOnScreen()
     expect(t.watching()).toBe(1)
     t.fix({ lat: 40.73, lng: -74.01, accuracyM: 5 })
     await settle()
@@ -612,15 +720,15 @@ describe('the switch "Show me on the map"', () => {
     expect(t.trip.switchState.value).toBe('on')
 
     await t.trip.stopSharing()
-    t.trip.stopWatching()
-    t.trip.resumeSharing()
+    t.trip.offScreen()
+    await t.trip.backOnScreen()
     expect(t.watching()).toBe(0)
   })
 
   it('back without a position in time: it goes on looking, and says paused once the others have lost them', async () => {
     const t = await onTheMap({ permission: 'granted' })
-    t.trip.stopWatching()
-    t.trip.resumeSharing()
+    t.trip.offScreen()
+    await t.trip.backOnScreen()
     t.expire()
     await settle()
     expect(t.watching()).toBe(1)
@@ -652,8 +760,8 @@ describe('the switch "Show me on the map"', () => {
     t.server.place(FIX)
     t.passes.set(CODE, 'pass-host')
     await t.trip.open(CODE)
-    t.trip.stopWatching()
-    t.trip.resumeSharing()
+    t.trip.offScreen()
+    await t.trip.backOnScreen()
     await t.tick()
     expect(t.watching()).toBe(0)
     expect(t.api.putPosition).not.toHaveBeenCalled()
@@ -679,7 +787,7 @@ describe('the switch "Show me on the map"', () => {
     t.passes.set('AAAA2222', 'pass-9')
     t.api.putPosition.mockClear()
     await t.trip.open('AAAA2222')
-    t.trip.resumeSharing()
+    await t.trip.backOnScreen()
     await t.tick()
     expect(t.trip.trip.value?.name).toBe('Porto')
     expect(t.trip.switchState.value).toBe('off')
@@ -756,7 +864,7 @@ describe('the day of the group', () => {
     t.api.memberRoute.mockReturnValueOnce(slow.promise)
     const first = t.trip.showStop(0)
     await t.trip.showStop(2)
-    slow.resolve({ stop: { index: 0, name: 'City Museum of Art', lat: 40.7, lng: -73.9, arrive: null, depart: null }, minutes: 3, distanceMeters: 200, encodedPolyline: null, estimated: true })
+    slow.resolve({ stop: { index: 0, name: 'City Museum of Art', lat: 40.7, lng: -73.9, arrive: null, depart: null }, minutes: 3, distanceMeters: 200, encodedPolyline: null, estimated: false })
     await first
     expect(t.trip.route.value?.stop.index).toBe(2)
   })
@@ -787,6 +895,23 @@ describe('the day of the group', () => {
     await settle()
     expect(t.trip.error.value).toBeNull()
     expect(t.trip.card.value?.way).not.toBeNull()
+  })
+
+  it('theWayIsAskedForOnTheTripScreenOnly', async () => {
+    const t = await guest()
+    t.trip.leaveView()
+    t.api.memberRoute.mockClear()
+    // A kilometre on, the next stop, another day: nobody looks at it.
+    t.where.here = { lat: HERE.lat + 0.01, lng: HERE.lng }
+    t.trip.keepRoute()
+    await t.tick(105 * 60_000)
+    t.server.trip.sharedPlan = { ...PLAN, setAt: '2026-12-23T20:15:00Z' }
+    await t.tick()
+    expect(t.api.memberRoute).not.toHaveBeenCalled()
+    await t.trip.open(CODE)
+    await settle()
+    expect(t.api.memberRoute).toHaveBeenCalledTimes(1)
+    expect(t.trip.card.value?.way).toBe('14 min walk for you.')
   })
 
   it('asks for the way again after 100 metres, not at every step', async () => {
@@ -824,6 +949,7 @@ describe('the day of the group', () => {
   it('a way that could not be found does not cost the trip, and can be tried again', async () => {
     const t = setup({ trip: guestTrip() })
     t.api.memberRoute.mockImplementationOnce(fails('upstream_failed', 502))
+    await t.trip.open(CODE)
     await t.trip.join(CODE, 'Ben')
     await settle()
     expect(t.trip.card.value).toMatchObject({ number: 2, way: null })
@@ -866,7 +992,7 @@ describe('the day changes', () => {
     const asked = t.trip.showStop(0)
     t.server.trip.sharedPlan = null
     await t.trip.refresh()
-    slow.resolve({ stop: { index: 0, name: 'City Museum of Art', lat: 40.7, lng: -73.9, arrive: null, depart: null }, minutes: 3, distanceMeters: 200, encodedPolyline: null, estimated: true })
+    slow.resolve({ stop: { index: 0, name: 'City Museum of Art', lat: 40.7, lng: -73.9, arrive: null, depart: null }, minutes: 3, distanceMeters: 200, encodedPolyline: null, estimated: false })
     await asked
     expect(t.trip.route.value).toBeNull()
   })
@@ -906,15 +1032,15 @@ describe('the day changes', () => {
     expect((await hosting()).trip.canTakeOff.value).toBe(false)
   })
 
-  it('sending one: the first is no news, a later one is', async () => {
-    const t = await hosting()
+  it('sending one is said, and it always goes with a clock', async () => {
+    const t = await hosting({ zone: 'Europe/Lisbon' })
     await t.trip.sharePlan('SoHo, Dec 23', DAY)
     expect(t.api.sharePlan).toHaveBeenCalledWith(CODE, 'pass-host', 'SoHo, Dec 23', DAY)
     expect(t.trip.plan.value).toEqual(DAY)
-    expect(t.texts()).toEqual([])
-    t.pass(60_000)
-    await t.trip.sharePlan('SoHo, Dec 23', { ...DAY, mode: 'drive' })
     expect(t.texts()).toEqual(['The group sees this day now.'])
+    // The one at the place is not known: then this device's.
+    await t.trip.sharePlan('SoHo, Dec 23', { ...DAY, timeZone: null })
+    expect(t.api.sharePlan).toHaveBeenLastCalledWith(CODE, 'pass-host', 'SoHo, Dec 23', { ...DAY, timeZone: 'Europe/Lisbon' })
   })
 })
 
@@ -922,17 +1048,19 @@ describe('starting a trip', () => {
   it('around a day, in one step', async () => {
     const t = setup({ signedIn: true })
     expect(await t.trip.createAround('Museums with Ben', 'SoHo, Dec 23', DAY)).toBe(true)
-    expect(t.api.createTrip).toHaveBeenCalledWith('Museums with Ben')
+    expect(t.api.createTrip).toHaveBeenCalledWith('Museums with Ben', DATE, NEW_YORK_ZONE)
     expect(t.trip.plan.value).toEqual(DAY)
+    // Its own page is about to show it.
+    expect(t.texts()).toEqual([])
   })
 
   it('without a connection: nothing happened, and it can be tried again with what was given', async () => {
     const t = setup({ signedIn: true })
     t.api.createTrip.mockImplementationOnce(offline)
-    expect(await t.trip.createAround('Museums with Ben', 'SoHo, Dec 23', DAY)).toBe(false)
+    expect(await t.trip.createAround('Museums with Ben', 'SoHo, Dec 23', DAY, '2026-12-28')).toBe(false)
     expect(t.trip.trip.value).toBeNull()
     await t.trip.retry()
-    expect(t.api.createTrip).toHaveBeenLastCalledWith('Museums with Ben')
+    expect(t.api.createTrip).toHaveBeenLastCalledWith('Museums with Ben', '2026-12-28', NEW_YORK_ZONE)
     expect(t.trip.plan.value).toEqual(DAY)
   })
 
@@ -1047,6 +1175,7 @@ describe('leaving, and the end', () => {
   it('"Join again" for a trip that is over says so, and the offer goes', async () => {
     const t = await guest()
     await t.trip.leave()
+    t.trip.leaveView()
     t.api.joinTrip.mockImplementationOnce(gone)
     await t.trip.rejoin('Ben')
     expect(t.texts().at(-1)).toBe('Your group trip is over.')
@@ -1064,6 +1193,7 @@ describe('leaving, and the end', () => {
 
   it('a trip nobody can say anything about any more is over as well', async () => {
     const t = await guest()
+    t.trip.leaveView()
     t.api.trip.mockImplementation(gone)
     await t.tick()
     expect(t.trip.trip.value).toBeNull()
@@ -1272,11 +1402,12 @@ describe('after a reload', () => {
     t.api.stopSharing.mockImplementationOnce(offline).mockImplementationOnce(offline)
     await t.trip.stopSharing()
     await t.tick()
-    // By now it is known to be over, and nobody looks at it.
-    expect([t.trip.switchState.value, t.trip.viewing.value, t.trip.running.value]).toEqual(['stuck', false, null])
+    // Nobody looks at it, but this person is on its map: until they are not, it goes on.
+    expect([t.trip.switchState.value, t.trip.viewing.value, t.trip.running.value?.code]).toEqual(['stuck', false, CODE])
     await t.tick()
     expect(t.api.stopSharing).toHaveBeenCalledTimes(3)
     expect(t.server.yours()).toBeNull()
+    expect(t.trip.running.value).toBeNull()
   })
 
   it('the page of a trip asks for its own one only', async () => {
@@ -1288,6 +1419,341 @@ describe('after a reload', () => {
     await settle()
     expect(t.api.trip.mock.calls.map(([code]) => code)).toEqual([CODE])
     expect(t.last()?.code).toBe(CODE)
+  })
+})
+
+describe('when the trip is over', () => {
+  it('sharingStopsTheMomentTheTripIsOver', async () => {
+    for (const signal of [true, false]) {
+      const t = await onTheMap({ trip: { ...ONE_DAY, members: [makeMember(), { ...BEN, sharing: true, position: { ...HERE, accuracyM: 9, at: '2026-12-24T04:59:00Z' } }] } })
+      if (!signal) for (const ask of ['trip', 'putPosition'] as const) t.api[ask].mockImplementation(offline)
+      await t.until('2026-12-24T04:59:59Z')
+      expect([t.watching(), t.trip.over.value, t.trip.isOnMap.value]).toEqual([1, false, true])
+      const sent = t.api.putPosition.mock.calls.length
+      // Nothing but the moment itself: no answer of the server, no position, nobody looking at the page.
+      await t.until(ONE_DAY.endsAt)
+      expect([t.watching(), t.trip.over.value, t.trip.isOnMap.value, t.trip.switchState.value]).toEqual([0, true, false, 'off'])
+      expect(t.trip.pins.value).toEqual([])
+      expect(t.trip.running.value).toBeNull()
+      expect(t.texts()).toEqual([OFF_THE_MAP])
+      expect(t.trip.error.value).toBeNull()
+      // Neither by itself nor by hand does anybody get back on it.
+      await t.trip.startSharing()
+      t.fix()
+      for (let i = 0; i < 3; i++) await t.tick()
+      expect(t.api.putPosition).toHaveBeenCalledTimes(sent)
+      expect(t.texts()).toEqual([OFF_THE_MAP])
+      // The pass stays until the trip is deleted: the Menu still opens it.
+      expect(t.passes.get(CODE)).toBe('pass-host')
+      expect(t.trip.trips.value.map((trip) => trip.code)).toEqual([CODE])
+    }
+  })
+
+  it('its own page says it itself, and whoever was not on the map hears nothing', async () => {
+    const onPage = await onTheMap({ trip: ONE_DAY })
+    onPage.trip.viewing.value = true
+    const notOnMap = await hosting({ trip: ONE_DAY })
+    for (const t of [onPage, notOnMap]) {
+      await t.until(ONE_DAY.endsAt)
+      expect([t.trip.over.value, t.texts()]).toEqual([true, []])
+    }
+  })
+
+  it('the server says it first: that is no error, and the trip is asked for', async () => {
+    const t = await onTheMap({ trip: ONE_DAY })
+    // The host has made it shorter, and nobody here has heard yet.
+    t.server.trip.endsAt = '2026-12-23T18:30:01Z'
+    // The look at the trip does not get through, the position does: that is refused.
+    t.api.trip.mockClear()
+    t.api.trip.mockImplementationOnce(offline)
+    t.fix()
+    await t.tick(2_000)
+    expect([t.watching(), t.trip.over.value, t.trip.error.value, t.trip.switchState.value]).toEqual([0, true, null, 'off'])
+    expect(t.api.trip).toHaveBeenCalledTimes(2)
+    expect(t.texts()).toEqual([OFF_THE_MAP])
+  })
+
+  it('notOnePositionAfterTheEndWhenComingBack', async () => {
+    const away = async (trip: Partial<Trip>, change: (t: ReturnType<typeof setup>) => void = () => {}) => {
+      const t = await onTheMap({ trip })
+      t.api.putPosition.mockClear()
+      t.trip.offScreen()
+      expect(t.waitsForTheEnd()).toBe(0) // the device sleeps
+      t.pass(24 * 3_600_000)
+      change(t)
+      const slow = later<void>()
+      const { trip: ask } = t.api
+      const answer = ask.getMockImplementation()!
+      ask.mockImplementationOnce(async (...asked) => {
+        await slow.promise
+        return answer(...asked)
+      })
+      const back = t.trip.backOnScreen()
+      t.fix()
+      await settle()
+      // Not before the server has said how things are.
+      expect([t.watching(), t.api.putPosition.mock.calls.length]).toEqual([0, 0])
+      slow.resolve()
+      await back
+      await settle()
+      return t
+    }
+    const over = await away(ONE_DAY)
+    expect([over.trip.over.value, over.watching(), over.texts()]).toEqual([true, 0, [OFF_THE_MAP]])
+    // As far as this page knows it goes on until the 28th, but the host has made it shorter.
+    const shorter = await away(DAYS, (t) => Object.assign(t.server.trip, ONE_DAY))
+    expect([shorter.trip.over.value, shorter.watching()]).toEqual([true, 0])
+    // Made longer meanwhile: it goes on, and the switch is off.
+    const longer = await away(ONE_DAY, (t) => Object.assign(t.server.trip, DAYS))
+    expect([longer.trip.over.value, longer.trip.running.value?.code, longer.trip.switchState.value, longer.watching(), longer.texts()]).toEqual([false, CODE, 'off', 0, ['The last day is now Mon, Dec 28.']])
+    expect(longer.server.yours()).toBeNull()
+    // It was never over: sharing goes on as it was turned on.
+    const goesOn = await away(DAYS)
+    expect([goesOn.trip.switchState.value === 'off', goesOn.watching()]).toEqual([false, 1])
+  })
+
+  it('aTripGoesOnBetweenTwoDays', async () => {
+    const t = await guest({ trip: { ...DAYS, sharedPlan: { ...PLAN, plan: { ...DAY, timeZone: LISBON_ZONE } } } })
+    t.trip.leaveView()
+    await t.until('2026-12-24T10:00:00Z')
+    await t.tick()
+    // Also for somebody who is not on the map.
+    expect(t.trip.running.value?.code).toBe(CODE)
+    await t.trip.startSharing()
+    t.fix()
+    await t.tick()
+    expect([t.trip.over.value, t.trip.dayDone.value, t.trip.awaitsNextDay.value, t.trip.running.value?.code, t.trip.switchState.value]).toEqual([false, true, true, CODE, 'on'])
+    expect(t.last()).toEqual({ code: CODE, name: 'SoHo, Dec 23' })
+    // The next day arrives by itself, on any page.
+    t.server.trip.sharedPlan = { ...PLAN, setAt: '2026-12-24T09:59:00Z', plan: { ...DAY, date: '2026-12-24', timeZone: LISBON_ZONE } }
+    await t.tick()
+    expect([t.trip.awaitsNextDay.value, t.trip.card.value?.number, t.texts()]).toEqual([false, 1, ['Ana added a new day.']])
+  })
+
+  it('theLastDayAsksForNoNextDay', async () => {
+    const t = await guest({ trip: { ...ONE_DAY } })
+    await t.until('2026-12-23T22:00:00Z') // after the last stop, before midnight
+    await t.tick()
+    expect([t.trip.over.value, t.trip.dayDone.value, t.trip.awaitsNextDay.value]).toEqual([false, true, false])
+  })
+
+  it('aNightOutOnTheLastDayCounts', async () => {
+    const night: TripPlan = { ...DAY, startTime: '22:30', stops: [{ ...DAY.stops[0]!, arrive: '23:00', depart: '01:30' }] }
+    const t = await guest({ trip: { ...ONE_DAY, endsAt: '2026-12-24T06:30:00Z', sharedPlan: { ...PLAN, plan: night } } })
+    await t.trip.startSharing()
+    await t.until('2026-12-24T05:30:00Z') // half past midnight
+    t.fix()
+    await settle()
+    await t.tick()
+    expect([t.trip.over.value, t.trip.card.value?.number, t.trip.switchState.value]).toEqual([false, 1, 'on'])
+    await t.until('2026-12-24T06:30:00Z')
+    expect([t.trip.over.value, t.watching()]).toEqual([true, 0])
+  })
+
+  it('aLaterDayMovesTheLastDay', async () => {
+    const t = await guest({ trip: DAYS })
+    t.server.trip.sharedPlan = { ...PLAN, setAt: '2026-12-23T18:31:00Z', plan: { ...DAY, date: '2026-12-30' } }
+    Object.assign(t.server.trip, { lastDay: '2026-12-30', endsAt: '2026-12-31T00:00:00Z' })
+    await t.tick()
+    // The host moves it, and the day stays as it is.
+    Object.assign(t.server.trip, { lastDay: '2026-12-31', endsAt: '2027-01-01T00:00:00Z' })
+    await t.tick()
+    // Another plan for the same day is no new day.
+    t.server.trip.sharedPlan = { ...t.server.trip.sharedPlan!, setAt: '2026-12-23T18:32:00Z' }
+    await t.tick()
+    expect(t.texts()).toEqual(['Ana added a new day. The last day is now Wed, Dec 30.', 'The last day is now Thu, Dec 31.', 'Ana changed the day.'])
+    // It is over by the new end, not by the one before.
+    await t.until(DAYS.endsAt)
+    expect(t.trip.over.value).toBe(false)
+    await t.until('2027-01-01T00:00:00Z')
+    expect(t.trip.over.value).toBe(true)
+  })
+
+  it('whoever moves the last day reads the same', async () => {
+    const t = await hosting({ trip: DAYS })
+    t.api.sharePlan.mockImplementationOnce(async (_code, _pass, title, plan) => {
+      Object.assign(t.server.trip, { lastDay: '2026-12-30', sharedPlan: { title, setBy: 'Ana', setAt: '2026-12-23T18:31:00Z', plan } })
+      return { trip: structuredClone(t.server.trip) }
+    })
+    await t.trip.sharePlan('x', { ...DAY, date: '2026-12-30' })
+    expect(await t.trip.changeLastDay('2026-12-31')).toBe(true)
+    expect(t.api.changeLastDay).toHaveBeenCalledWith(CODE, 'pass-host', '2026-12-31', LISBON_ZONE)
+    expect(t.texts()).toEqual(['The group sees this day now. The last day is now Wed, Dec 30.', 'The last day is now Thu, Dec 31.'])
+  })
+
+  it('nobodyIsPutBackOnTheMap', async () => {
+    const t = await onTheMap({ trip: ONE_DAY })
+    await t.until(ONE_DAY.endsAt)
+    t.api.putPosition.mockClear()
+    await t.trip.open(CODE)
+    Object.assign(t.server.trip, { lastDay: '2026-12-24', endsAt: '2026-12-25T05:00:00Z' })
+    t.fix()
+    await t.tick()
+    expect([t.trip.over.value, t.trip.running.value?.code, t.trip.switchState.value, t.watching()]).toEqual([false, CODE, 'off', 0])
+    await t.tick()
+    expect(t.api.putPosition).not.toHaveBeenCalled()
+    // By hand it goes on again.
+    await t.trip.startSharing()
+    t.fix()
+    await settle()
+    expect(t.trip.switchState.value).toBe('on')
+
+    // Over and made longer while this page had no signal: the server has taken everyone off since.
+    const unheard = await onTheMap({ trip: DAYS })
+    unheard.server.place(null)
+    await unheard.trip.refresh()
+    expect([unheard.trip.switchState.value, unheard.watching()]).toEqual(['off', 0])
+
+    // Made longer in the last seconds, and this page had not heard: it is off, so the position goes as well.
+    const late = await onTheMap({ trip: ONE_DAY })
+    late.server.trip.endsAt = '2026-12-25T05:00:00Z'
+    await late.until(ONE_DAY.endsAt)
+    expect([late.trip.over.value, late.trip.switchState.value, late.server.yours(), late.texts()]).toEqual([false, 'off', null, []])
+  })
+
+  it('thePhonesOwnClockZoneDoesNotMatter', async () => {
+    const t = await guest({ trip: DAYS, zone: 'Asia/Tokyo' })
+    await t.trip.startSharing()
+    await t.until('2026-12-28T20:00:00Z') // the 29th in Tokyo, the 28th in Lisbon
+    expect([t.trip.over.value, t.watching()]).toEqual([false, 1])
+    await t.until(DAYS.endsAt)
+    expect([t.trip.over.value, t.watching()]).toEqual([true, 0])
+
+    // "Today" is asked at the place, too; and where it is not known, on this device.
+    const evening = setup({ zone: 'Asia/Tokyo' })
+    expect(evening.trip.lastDaysWith(null, LISBON_ZONE)).toEqual({ first: '2026-12-23', until: '2027-12-23' })
+    expect(evening.trip.lastDaysWith(null).first).toBe('2026-12-24')
+    await evening.trip.createAround('x', 'x', { ...DAY, date: '2026-12-26', timeZone: null })
+    expect(evening.api.createTrip).toHaveBeenCalledWith('x', '2026-12-26', 'Asia/Tokyo')
+  })
+
+  it('aWrongPhoneClockChangesNothing', async () => {
+    for (const hours of [5, -5]) {
+      const t = setup({ trip: { ...guestTrip(), ...ONE_DAY } })
+      t.setClockWrong(hours * 3_600_000)
+      await t.trip.open(CODE)
+      await t.trip.join(CODE, 'Ben')
+      await t.trip.startSharing()
+      t.fix()
+      await settle()
+      expect([t.trip.card.value?.number, t.trip.switchState.value]).toEqual([2, 'on'])
+      await t.until('2026-12-24T04:59:59Z')
+      expect([t.trip.over.value, t.watching()]).toEqual([false, 1])
+      await t.until(ONE_DAY.endsAt)
+      expect([t.trip.over.value, t.watching()]).toEqual([true, 0])
+    }
+  })
+
+  it('aTripWithoutALastDay', async () => {
+    const t = await guest()
+    t.trip.leaveView()
+    await t.tick()
+    expect(t.trip.running.value?.code).toBe(CODE)
+    // The strip goes with its day, but the trip is not over, and its page still opens.
+    await t.until('2026-12-24T06:00:00Z')
+    await t.tick()
+    expect([t.trip.running.value, t.trip.over.value, t.trip.awaitsNextDay.value]).toEqual([null, false, false])
+    // Thirty days are longer than a browser can wait in one go.
+    await t.until('2027-01-20T00:00:00Z')
+    expect([t.trip.over.value, t.waitsForTheEnd()]).toEqual([false, 1])
+    await t.until('2027-01-22T17:40:00Z')
+    expect(t.trip.over.value).toBe(true)
+
+    // The host can give it one. Its clock is not known yet: then this device's.
+    const host = await hosting({ zone: LISBON_ZONE })
+    await host.trip.changeLastDay('2026-12-25')
+    expect(host.api.changeLastDay).toHaveBeenCalledWith(CODE, 'pass-host', '2026-12-25', LISBON_ZONE)
+  })
+
+  it('aNewPassIsKeptWhenTheTripLivesLonger', async () => {
+    const t = await guest({ trip: DAYS })
+    t.api.trip.mockImplementationOnce(async () => ({ trip: structuredClone(t.server.trip), tripToken: 'pass-longer' }))
+    await t.tick()
+    expect(t.passes.get(CODE)).toBe('pass-longer')
+    // It is the one that is sent from now on, and what was asked with the old one still counts.
+    const slow = later<TripAnswer>()
+    t.api.trip.mockReturnValueOnce(slow.promise)
+    const asked = t.trip.refresh()
+    expect(t.api.trip).toHaveBeenLastCalledWith(CODE, 'pass-longer')
+    await t.trip.startSharing()
+    t.api.putPosition.mockImplementationOnce(async (_code, _pass, position) => {
+      t.server.place(position)
+      return { trip: structuredClone(t.server.trip), tripToken: 'pass-longest' }
+    })
+    t.fix()
+    await settle()
+    expect([t.passes.get(CODE), t.trip.switchState.value]).toEqual(['pass-longest', 'on'])
+    // An answer that is out of date brings no old picture, but its pass is the only word of it there is.
+    slow.resolve({ trip: makeTrip(), tripToken: 'pass-last' })
+    await asked
+    expect([t.passes.get(CODE), t.trip.switchState.value]).toEqual(['pass-last', 'on'])
+    await t.trip.stopSharing()
+    expect(t.api.stopSharing).toHaveBeenCalledWith(CODE, 'pass-last')
+    // The one that comes when a trip is opened, too.
+    const again = setup({ trip: guestTrip() })
+    again.passes.set(CODE, 'pass-guest')
+    again.api.trip.mockImplementationOnce(async () => ({ trip: structuredClone(again.server.trip), tripToken: 'pass-new' }))
+    await again.trip.open(CODE)
+    expect(again.passes.get(CODE)).toBe('pass-new')
+  })
+
+  it('theStripSaysWhoSeesMe', async () => {
+    const t = await hosting({ trip: DAYS })
+    const seen: boolean[] = []
+    const note = () => void seen.push(t.trip.isOnMap.value)
+    note()
+    await t.trip.startSharing()
+    note() // still looking for them
+    t.fix()
+    await settle()
+    note()
+    t.server.goQuiet()
+    await t.trip.refresh()
+    note() // no signal: they are on it again with the next one
+    t.fix()
+    await settle()
+    t.api.stopSharing.mockImplementationOnce(offline)
+    await t.trip.stopSharing()
+    note() // it did not get through: they are still on it
+    await t.tick()
+    note()
+    expect(seen).toEqual([false, false, true, true, true, false])
+  })
+
+  it('a trip that was over and is deleted has ended; only one that was going on was ended by its host', async () => {
+    for (const viewing of [true, false]) {
+      const t = await hosting({ trip: ONE_DAY })
+      await t.until(ONE_DAY.endsAt)
+      t.trip.viewing.value = viewing
+      t.api.trip.mockImplementation(ended)
+      await t.trip.refresh()
+      expect([t.texts(), t.trip.endedByHost.value]).toEqual([['This trip has ended.'], false])
+      const goingOn = await hosting({ trip: ONE_DAY })
+      goingOn.trip.viewing.value = viewing
+      goingOn.api.trip.mockImplementation(ended)
+      await goingOn.trip.refresh()
+      expect([goingOn.texts(), goingOn.trip.endedByHost.value]).toEqual([['The host ended this trip.'], true])
+    }
+  })
+})
+
+describe('somebody far away', () => {
+  it('reads how far, not how long, and Google Maps finds the way of travelling', async () => {
+    const t = setup({ trip: guestTrip() })
+    const way = { minutes: 14, distanceMeters: 5_568_000, encodedPolyline: null, estimated: false }
+    const answer = (more: Partial<MemberRoute>) => async (): Promise<MemberRoute> => ({ stop: { index: 1, name: 'x', lat: 1, lng: 2, arrive: null, depart: null }, ...way, ...more })
+    await t.trip.open(CODE)
+    await t.trip.join(CODE, 'Ben')
+    const read = async (more: Partial<MemberRoute>) => {
+      t.api.memberRoute.mockImplementationOnce(answer(more))
+      await t.trip.showStop(1)
+      const card = t.trip.card.value!
+      return [card.way, card.far, new URL(card.directions).searchParams.get('travelmode')]
+    }
+    expect(await read({ minutes: 180 })).toEqual(['3 h walk for you.', false, 'walking'])
+    expect(await read({ minutes: 181 })).toEqual(["You're about 5,570 km away.", true, null])
+    // No way was found: the time is a guess across the sea.
+    expect(await read({ estimated: true, distanceMeters: 17_400 })).toEqual(["You're about 17 km away.", true, null])
   })
 })
 
@@ -1364,6 +1830,19 @@ describe('the account', () => {
     expect(away.trip.account.value).toEqual(ANA)
   })
 
+  it('theAccountIsLoadedWhenOdysseyComesBack', async () => {
+    const t = setup({ signedIn: true, mine: [makeTrip()] })
+    t.api.me.mockImplementationOnce(offline)
+    await t.trip.restore()
+    // Nobody knows whose sign-in it is, but there is one: to be used, and to be signed out of.
+    expect([t.trip.account.value, t.trip.isSignedIn.value]).toEqual([null, true])
+    t.trip.offScreen()
+    await t.trip.backOnScreen()
+    expect([t.trip.account.value, t.trip.trips.value.map((trip) => trip.code)]).toEqual([ANA, [CODE]])
+    t.trip.signOut()
+    expect(t.trip.isSignedIn.value).toBe(false)
+  })
+
   it('a sign-in that has run out is noticed when something is asked for', async () => {
     const t = setup({ signedIn: true })
     await t.trip.restore()
@@ -1402,6 +1881,22 @@ describe('the account', () => {
 // After "Sign out" the address still opened the live trip, with everyone on it, and the signed-out
 // browser could end it for all of them.
 describe('signing out leaves nothing behind for the next person', () => {
+  it('signingOutTakesTheLastPositionOffTheMap', async () => {
+    // The page was loaded again without a signal: the trip is known by name only, and its page was not opened.
+    const t = setup({ signedIn: true })
+    t.server.place(FIX)
+    t.passes.set(CODE, 'pass-host')
+    t.deps.openTrip.write({ code: CODE, name: 'SoHo, Dec 23' })
+    t.api.trip.mockImplementation(offline)
+    await t.trip.restore()
+    expect([t.trip.trip.value, t.trip.running.value?.code]).toEqual([null, CODE])
+    t.trip.signOut()
+    await settle()
+    expect(t.api.stopSharing).toHaveBeenCalledWith(CODE, 'pass-host')
+    expect(t.server.yours()).toBeNull()
+    expect([t.passes.size, t.last()]).toEqual([0, null])
+  })
+
   async function signedInHost() {
     const t = setup({ signedIn: true, mine: [makeTrip()] })
     await t.trip.restore()
@@ -1490,28 +1985,50 @@ describe('signing out leaves nothing behind for the next person', () => {
 
   it('deletingTheAccountLeavesEveryTrip', async () => {
     const t = await signedInHost()
-    // Joined before signing in: the server does not know that this is the same person.
+    // Joined before signing in: only the pass says that this is the same person.
     t.passes.set('AAAA2222', 'pass-old')
-    const order: string[] = []
-    t.api.deleteAccount.mockImplementationOnce(async () => void order.push('account'))
-    t.api.leaveTrip.mockImplementation(async (...[code, pass]: string[]) => {
-      order.push(`${code} ${pass}`)
-      if (code === CODE) await gone() // went with the account
-      return { left: true }
-    })
     await t.trip.deleteAccount()
-    expect(order).toEqual(['account', `${CODE} pass-host`, 'AAAA2222 pass-old'])
-    expect([t.passes.size, t.last(), t.trip.running.value, t.texts()]).toEqual([0, null, null, []])
+    expect(t.api.deleteAccount.mock.calls).toEqual([[['pass-host', 'pass-old']]])
+    // The server does all of it in one step. There is nothing left to leave.
+    expect([t.api.leaveTrip, t.api.stopSharing].flatMap((call) => call.mock.calls)).toEqual([])
+    expect([t.trip.account.value, t.trip.trip.value, t.passes.size, t.last(), t.trip.running.value, t.timers.size, t.texts()]).toEqual([null, null, 0, null, null, 0, []])
+    expect(t.deps.forgetDay).toHaveBeenCalledTimes(1)
   })
 
-  it('so does deleting the account, once it has really happened', async () => {
+  it('aLostAnswerToTheDeletionIsADeletion', async () => {
     const t = await signedInHost()
     t.api.deleteAccount.mockImplementationOnce(offline)
     await t.trip.deleteAccount()
-    expect(t.trip.account.value).toEqual(ANA)
-    expect(t.deps.forgetDay).not.toHaveBeenCalled()
+    // It got through, and nobody here knows. The next try is told that there is no such account.
+    expect([t.trip.account.value, t.trip.error.value]).toEqual([ANA, 'You seem to be offline.'])
+    t.api.deleteAccount.mockImplementationOnce(fails('sign_in_required', 401))
     await t.trip.retry()
-    expect([t.trip.account.value, t.trip.trip.value, t.passes.size, t.timers.size]).toEqual([null, null, 0, 0])
+    expect([t.trip.account.value, t.trip.isSignedIn.value, t.trip.trip.value, t.passes.size, t.last(), t.trip.error.value]).toEqual([null, false, null, 0, null, null])
     expect(t.deps.forgetDay).toHaveBeenCalledTimes(1)
+  })
+
+  it('aFailedDeletionKeepsEverything', async () => {
+    const runOut = (t: Awaited<ReturnType<typeof signedInHost>>) => async (): Promise<never> => {
+      t.api.isSignedIn = false // the client lets go of it by itself
+      return fails('token_expired', 401)()
+    }
+    const cases = [
+      [() => offline, 'You seem to be offline.'],
+      [() => fails('server_error', 500), 'Something went wrong on our side. Try again in a moment.'],
+      // The same words from the server with nobody signed in say nothing about an account.
+      [(t: Awaited<ReturnType<typeof signedInHost>>) => {
+        t.api.isSignedIn = false
+        return fails('sign_in_required', 401)
+      }, 'Sign in to start a group trip.'],
+      [runOut, 'Your sign-in has run out. Sign in again, then try once more.'],
+    ] as const
+    for (const [answer, words] of cases) {
+      const t = await signedInHost()
+      t.api.deleteAccount.mockImplementationOnce(answer(t))
+      await t.trip.deleteAccount()
+      expect(t.trip.error.value).toBe(words)
+      expect([t.trip.trip.value?.code, t.passes.size, t.last()?.code]).toEqual([CODE, 2, CODE])
+      expect(t.deps.forgetDay).not.toHaveBeenCalled()
+    }
   })
 })

@@ -132,6 +132,8 @@ export async function openPage(component: Component, options: PageOptions = {}, 
   const answers: Page['answers'] = { ...options.answers }
   const asked: Page['asked'] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    // An earlier page is still asking: these answers are not for that one.
+    if (!String(url).startsWith(apiBase)) return NEVER
     const path = String(url).replace(apiBase, '')
     const body = init?.body ? JSON.parse(String(init.body)) as unknown : null
     asked.push({ what: `${init?.method ?? 'GET'} ${path}`, body })
@@ -163,6 +165,8 @@ export async function openPage(component: Component, options: PageOptions = {}, 
   vi.spyOn(window, 'history', 'get').mockReturnValue(history as unknown as History)
   vi.stubGlobal('history', history)
   const router = createRouter({ history: createWebHistory(), routes: [{ path: '/:all(.*)*', component: { render: () => null } }] })
+  // Of a page opened before in the same test, nothing goes on listening or asking.
+  if (pinia) disposePinia(pinia)
   pinia = createPinia()
   setActivePinia(pinia)
   const view = mount(component, { attachTo: document.body, props, global: { plugins: [pinia, router] } })

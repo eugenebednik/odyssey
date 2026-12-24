@@ -1,3 +1,4 @@
+import { vi } from 'vitest'
 import TripScreen from '~/components/TripScreen.vue'
 import type { SharedPlan, Trip, TripMember, TripStop } from '~/types/api'
 import { DATE, makeMember, makeTrip, NEW_YORK_ZONE, NOW } from '../fixtures'
@@ -28,7 +29,7 @@ export const asHost = (overrides: Partial<Trip> = {}) => makeTrip({ sharedPlan: 
 export const routeTo = (body: { stopIndex?: number; mode?: string }) => {
   const index = body.stopIndex ?? 1
   const { name, lat, lng, arrive, depart } = STOPS[index]!
-  return { stop: { index, name, lat, lng, arrive, depart }, minutes: body.mode === 'drive' ? 6 : 23, distanceMeters: 1800, encodedPolyline: null }
+  return { stop: { index, name, lat, lng, arrive, depart }, minutes: body.mode === 'drive' ? 6 : 23, distanceMeters: 1800, encodedPolyline: null, estimated: false }
 }
 
 /** What it says, block by block. */
@@ -42,4 +43,14 @@ export function read(el: { element: Node }): string {
 export async function openTrip(trip: Trip, options: PageOptions = {}): Promise<Page> {
   const stored = { [`odyssey.trip.${CODE}`]: 'pass', ...(trip.youAreHost ? { 'odyssey.auth': 'signed-in' } : {}) }
   return openPage(TripScreen, { stored, ...options, answers: { [PATH]: { trip }, [`${PATH}/me/route`]: routeTo, ...options.answers } }, { code: CODE })
+}
+
+/** Another tab for a moment, and back: that is when a trip is asked for at once. */
+export async function awayAndBack(page: Page): Promise<void> {
+  const state = vi.spyOn(document, 'visibilityState', 'get')
+  for (const now of ['hidden', 'visible'] as const) {
+    state.mockReturnValue(now)
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+  await page.settle()
 }

@@ -12,7 +12,7 @@ const trips = useTripStore()
 const STATES: Record<Exclude<SwitchState, 'old'>, { title: string; line: string; on: boolean; waits?: boolean; warns?: boolean }> = {
   off: { title: 'Show me on the map', line: 'Off. The others see only your name.', on: false },
   waiting: { title: 'Show me on the map', line: 'Finding you. Nobody sees you yet.', on: false, waits: true },
-  on: { title: "You're on the map", line: 'The others see you while this page is open.', on: true },
+  on: { title: "You're on the map", line: 'The others see you while this page is open, until the trip is over.', on: true },
   paused: { title: "You're on the map", line: "Paused: no signal. The others don't see you right now.", on: true, waits: true },
   blocked: {
     title: 'Show me on the map', on: false, warns: true,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  defaultTemperatureUnit, defaultUnits, directionsUrl, formatDistance, formatMinutes, plural, priceText, ratingText, travelText, tryText, unitFor,
+  defaultTemperatureUnit, defaultUnits, directionsUrl, formatDistance, formatMinutes, plural, priceText, ratingText, roughDistance, travelText, tryText, unitFor,
   weatherText, whenInSentence, whenText,
 } from '~/utils/format'
 import { ART, makeContext, PARK } from '../fixtures'
@@ -8,6 +8,11 @@ import { ART, makeContext, PARK } from '../fixtures'
 const plain = (text: string | null) => text?.replaceAll('\u00a0', ' ')
 
 describe('distance', () => {
+  it('of somebody far away', () => {
+    expect([1240, 9_900, 17_400, 99_800, 5_570_400].map((m) => roughDistance(m, 'km'))).toEqual(['1.2 km', '9.9 km', '17 km', '100 km', '5,570 km'])
+    expect(roughDistance(5_570_400, 'mi')).toBe('3,460 mi')
+  })
+
   it('metric', () => {
     expect(formatDistance(450, 'km')).toBe('450 m')
     expect(formatDistance(454, 'km')).toBe('450 m')
@@ -124,6 +129,10 @@ describe('directions', () => {
   it('from one stop to the next, by car', () => {
     const url = new URL(directionsUrl(to, 'drive', { id: 'ChIJdef', lat: 38.7118, lng: -9.13 }))
     expect(Object.fromEntries(url.searchParams)).toMatchObject({ origin: '38.7118,-9.13', origin_place_id: 'ChIJdef', travelmode: 'driving' })
+  })
+
+  it('from another country Google chooses how to travel', () => {
+    expect(Object.fromEntries(new URL(directionsUrl({ lat: 38.7139, lng: -9.1334 }, null)).searchParams)).toEqual({ api: '1', destination: '38.7139,-9.1334' })
   })
 
   it('leaves out made-up place ids', () => {

@@ -61,6 +61,12 @@ export function useWayOut() {
     else void router.push('/')
   }
 
+  /** To plan something new. When an old day made room for it, the steps it was planned in have nothing to show. */
+  function toNewDay(): void {
+    if (planner.makeRoom()) void router.push('/')
+    else toPlanner()
+  }
+
   /** This page has nothing to show any more, so it goes: Back does not lead to it again. */
   async function out(): Promise<void> {
     if (planner.sheet !== null) planner.closeSheet()
@@ -69,5 +75,5 @@ export function useWayOut() {
     else await router.replace({ path: '/', state: { odyssey: null } })
   }
 
-  return { back, toPlanner, out }
+  return { back, toPlanner, toNewDay, out }
 }

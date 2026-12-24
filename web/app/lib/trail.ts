@@ -10,7 +10,7 @@ export type Screen = (typeof SCREENS)[number]
 /** Everything that lies over a screen. Those of a group trip are here too: Back closes them alike. */
 export const SHEETS = [
   'where', 'when', 'reach', 'mode', 'newDay', 'share', 'sent', 'signIn', 'tripName', 'menu',
-  'deleteAccount', 'leaveTrip', 'endTrip', 'removePlan',
+  'deleteAccount', 'lastDay', 'leaveTrip', 'endTrip', 'removePlan',
 ] as const
 export type Sheet = (typeof SHEETS)[number]
 

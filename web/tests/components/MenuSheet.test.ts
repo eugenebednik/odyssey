@@ -131,6 +131,28 @@ describe('the account', () => {
     expect(words(page.find('message'))).toBe('Your account is deleted.')
   })
 
+  it('can be signed out of while nobody could be asked whose it is, and is asked for again', async () => {
+    const page = await open({ stored: SIGNED_IN, answers: { '/v1/me': new Error('offline') } })
+    expect(words(page.find('menu-account'))).toBe('Your accountYou are signed in.Sign out')
+    expect(page.find('menu-sign-in').exists()).toBe(false)
+    await page.press('close')
+    page.answers['/v1/me'] = { account: ANA }
+    await page.press('menu')
+    expect(words(page.find('menu-account'))).toBe('Your accountAna, signed in with AppleSign outDelete my account')
+    await page.press('sign-out')
+    expect(localStorage.getItem('odyssey.auth')).toBeNull()
+  })
+
+  it('takes the passes of this browser along when it is deleted, and an account that is gone already is deleted', async () => {
+    const page = await open({ stored: { ...SIGNED_IN, [`odyssey.trip.${CODE}`]: 'pass' } })
+    await page.press('delete-account')
+    page.answers['/v1/me'] = failure(401, 'sign_in_required')
+    await page.press('delete-it')
+    expect(page.asked.find((a) => a.what === 'DELETE /v1/me')?.body).toEqual({ tripTokens: ['pass'] })
+    expect(words(page.find('message'))).toBe('Your account is deleted.')
+    expect([localStorage.getItem('odyssey.auth'), localStorage.getItem(`odyssey.trip.${CODE}`)]).toEqual([null, null])
+  })
+
   it('is still there when that did not work, and says so', async () => {
     const page = await open({ stored: SIGNED_IN })
     await page.press('delete-account')
@@ -151,6 +173,12 @@ describe('group trips in the menu', () => {
     await page.press('menu-trip')
     expect(window.location.pathname).toBe(`/t/${CODE}`)
     expect(page.planner.sheet).toBeNull()
+  })
+
+  it('say how long they go on, or that they are over', async () => {
+    const trips = [makeTrip({ ...MINE, lastDay: '2026-12-28' }), makeTrip({ code: 'ABCDEFGH', name: 'Porto', over: true })]
+    const page = await open({ stored: SIGNED_IN, answers: { '/v1/trips': { trips } } })
+    expect(page.view.findAll('[data-test=menu-trip]').map(words)).toEqual(['Lisbon weekend1 person, until Dec 28', 'PortoOver'])
   })
 
   it('do not name the one that is on screen under it', async () => {
@@ -175,7 +203,7 @@ describe('"Go together as a group"', () => {
     expect(words(page.find('sheet'))).toBe('Sign in to start the tripOnly the person who starts a trip signs in. Your day stays right here.Sign in with AppleSign in with GoogleI keep your name and email for the account.')
     await page.press('sign-in-apple')
     await focused('What should we call the trip?')
-    expect(words(page.find('sheet'))).toBe('What should we call the trip?Your friends see this name.Start the trip')
+    expect(words(page.find('sheet'))).toBe('What should we call the trip?Your friends see this name.Last dayGoing for several days? Choose the last one. After it, nobody is shown on the map.Start the trip')
     expect((page.find('trip-name').element as HTMLInputElement).value).toBe('A day out, Dec 23')
     await page.view.get('#ody-trip-form').trigger('submit')
     await page.settle()
@@ -194,7 +222,25 @@ describe('"Go together as a group"', () => {
     await page.find('trip-name').setValue('  ')
     await page.view.get('#ody-trip-form').trigger('submit')
     await page.settle()
-    expect(page.asked.find((a) => a.what === 'POST /v1/trips')?.body).toEqual({ name: 'A day out, Dec 23' })
+    expect(page.asked.find((a) => a.what === 'POST /v1/trips')?.body).toEqual({ name: 'A day out, Dec 23', lastDay: '2026-12-23', timeZone: 'America/New_York' })
+  })
+
+  it('asks for the last day, which is the first one unless somebody chooses another', async () => {
+    const page = await withDay({ stored: SIGNED_IN, answers: start })
+    await page.press('share')
+    await page.press('go-together')
+    const field = page.find('last-day-field')
+    expect(field.attributes()).toMatchObject({ min: '2026-12-23', max: '2027-12-23' })
+    expect((field.element as HTMLInputElement).value).toBe('2026-12-23')
+    await field.setValue('')
+    await page.view.get('#ody-trip-form').trigger('submit')
+    await page.settle()
+    expect(words(page.find('last-day-wrong'))).toBe('Choose Wed, Dec 23 or a later day, at most a year ahead.')
+    expect(page.asked.some((a) => a.what === 'POST /v1/trips')).toBe(false)
+    await field.setValue('2026-12-28')
+    await page.view.get('#ody-trip-form').trigger('submit')
+    await page.settle()
+    expect(page.asked.find((a) => a.what === 'POST /v1/trips')?.body).toMatchObject({ lastDay: '2026-12-28' })
   })
 
   it('stays, with the name as it was typed, when it did not work', async () => {

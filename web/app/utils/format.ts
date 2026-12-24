@@ -33,6 +33,13 @@ export function formatDistance(meters: number, unit: DistanceUnit): string {
   return feet < FEET_PER_MILE / 10 ? `${feet} ft` : `${trimNumber(Math.max(0.1, meters / METERS_PER_MILE))} mi`
 }
 
+/** For somebody who is far away: "17 km", "5,570 km". */
+export function roughDistance(meters: number, unit: DistanceUnit): string {
+  const far = meters / (unit === 'km' ? METERS_PER_KM : METERS_PER_MILE)
+  if (far < 10) return formatDistance(meters, unit)
+  return `${(far < 100 ? Math.round(far) : Math.round(far / 10) * 10).toLocaleString('en-US')} ${unit}`
+}
+
 /** "45 min", "1 h", "1 h 15 min". */
 export function formatMinutes(minutes: number): string {
   const total = Math.max(0, Math.round(minutes))
@@ -122,9 +129,10 @@ export interface MapPlace extends Coordinates {
 
 /**
  * Google Maps directions. Without `from` Google starts where the phone is, which is what somebody on
- * the way wants, and keeps their position out of the link.
+ * the way wants, and keeps their position out of the link. Without a `mode` it chooses the way of
+ * travelling: from another country that is a flight.
  */
-export function directionsUrl(to: MapPlace, mode: TravelMode, from?: MapPlace | null): string {
+export function directionsUrl(to: MapPlace, mode: TravelMode | null, from?: MapPlace | null): string {
   const params = new URLSearchParams({ api: '1' })
   if (from) {
     params.set('origin', `${from.lat},${from.lng}`)
@@ -132,7 +140,7 @@ export function directionsUrl(to: MapPlace, mode: TravelMode, from?: MapPlace | 
   }
   params.set('destination', `${to.lat},${to.lng}`)
   if (isPlaceId(to.id)) params.set('destination_place_id', to.id)
-  params.set('travelmode', mode === 'drive' ? 'driving' : 'walking')
+  if (mode) params.set('travelmode', mode === 'drive' ? 'driving' : 'walking')
   return `https://www.google.com/maps/dir/?${params.toString()}`
 }
 
