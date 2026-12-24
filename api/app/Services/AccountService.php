@@ -61,12 +61,15 @@ class AccountService
      * Erasure, in the sense the GDPR means it. The account row goes, and the database takes
      * the hosted trips, every member row in them and the saved plans with it. In the trips of
      * others it would only forget whose row it is, and the name and the last position would stay:
-     * those rows go first, as when the person leaves.
+     * those rows go first, as when the person leaves, and so does the name on a day they added.
      */
     public function delete(User $user): void
     {
         DB::transaction(function () use ($user): void {
-            TripMember::where('user_id', $user->id)->delete();
+            foreach (TripMember::where('user_id', $user->id)->get() as $member) {
+                $member->forgetWhoSetTheDay();
+                $member->delete();
+            }
             $user->delete();
         });
     }
