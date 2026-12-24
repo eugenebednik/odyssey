@@ -8,6 +8,7 @@ use App\Models\Trip;
 use App\Models\TripMember;
 use App\Models\User;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Group trips: creating one, joining one by its link, and answering "where is everybody".
@@ -114,10 +115,13 @@ class TripService
         return $member;
     }
 
-    /** Leaving erases the row, so the person and their last position both go. */
+    /** Leaving erases the row, so the person and their last position both go, and their name on the day they added. */
     public function leave(TripMember $member): void
     {
-        $member->delete();
+        DB::transaction(function () use ($member): void {
+            $member->forgetWhoSetTheDay();
+            $member->delete();
+        });
     }
 
     /** The host ending a trip early takes every member and position with it. */
@@ -142,8 +146,8 @@ class TripService
             'shared_plan' => SharedPlanService::clean($plan) + array_filter(
                 ['timeZone' => $plan['timeZone'] ?? null, 'startTime' => $plan['startTime'] ?? null], fn (?string $value) => $value !== null,
             ),
-            // The name, not the id: see the migration. It is what "Roman added this" needs, and
-            // it survives Roman leaving the trip.
+            // The name, not the id: it is what "Roman added this" needs. When Roman leaves, the
+            // day stays and his name goes (TripMember::forgetWhoSetTheDay).
             'shared_plan_set_by' => $member->display_name,
             'shared_plan_set_at' => CarbonImmutable::now(),
         ])->save();

@@ -430,8 +430,10 @@ lasts 30 days rather than an hour.
 ### `DELETE /v1/me`
 Erasure. The account, the trips it hosts, every member row in them and every saved plan are deleted,
 and so is the person's own row, with their name and last position, in every trip they joined while
-signed in. A membership from before signing in belongs to nobody's account: a client that holds trip
-passes leaves those trips first (`DELETE /v1/trips/{code}/me`). `200 { "deleted": true }`.
+signed in. A day they added to such a trip stays for the others, and `setBy` then reads
+`someone who left`. A membership from before signing in belongs to nobody's account: a client that
+holds trip passes also leaves those trips (`DELETE /v1/trips/{code}/me`), right after the account is
+deleted. `200 { "deleted": true }`.
 
 ## Group trips
 
@@ -501,7 +503,8 @@ the previous value is gone, not archived.
 Withdraw. The coordinates are erased rather than hidden; you stay in the trip by name.
 
 ### `DELETE /v1/trips/{code}/me` — needs `X-Trip-Token`
-Leave the trip entirely. Your row and your last position go.
+Leave the trip entirely. Your row, your name and your last position go. A day you added stays for the
+others, and `setBy` then reads `someone who left`.
 
 Leaving is a decision about today rather than a door that locks: the trip carries on, the link
 still works, and joining again makes a new membership under whatever name is given. The clients
