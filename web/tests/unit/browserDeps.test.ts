@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  browserApi, browserDayStore, browserDeps, DEVICE_FIX_TIMEOUT_MS, getDevicePosition, leftTrips, onForgottenElsewhere, plannerPrefs, tripPasses,
+  browserApi, browserDayStore, browserDeps, DEVICE_FIX_TIMEOUT_MS, getDevicePosition, leftTrips, onForgottenElsewhere, openTrips, plannerPrefs, tidyUp, tripPasses,
   watchDevicePosition, watchLocationPermission,
 } from '~/lib/browserDeps'
 import type { StoredDay } from '~/lib/dayStore'
@@ -330,6 +330,47 @@ describe('leftTrips', () => {
   })
 })
 
+describe('tidyUp', () => {
+  const NOW = new Date('2026-12-23T17:40:00Z')
+  /** A pass as the server makes them, for a trip that is over at that time. */
+  const passUntil = (end: string) => `${btoa('{"alg":"HS256"}')}.${btoa(JSON.stringify({ typ: 'trip', cod: 'x?>', exp: Date.parse(end) / 1000 })).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}.signature`
+
+  it('passesOfTripsThatAreOverGo', () => {
+    tripPasses.write('AAAA2222', passUntil('2026-12-23T17:00:00Z'))
+    tripPasses.write('K7M2PQ4T', passUntil('2026-12-24T17:00:00Z'))
+    // One that nobody can read is the server's to judge.
+    tripPasses.write('BBBB3333', 'something else')
+    openTrips.write({ code: 'AAAA2222', name: 'Porto' })
+    leftTrips.write({ code: 'CCCC4444', name: 'Lisbon' })
+    tidyUp(NOW)
+    expect(tripPasses.codes().sort()).toEqual(['BBBB3333', 'K7M2PQ4T'])
+    expect(openTrips.read()).toBeNull()
+    expect(leftTrips.read()?.name).toBe('Lisbon')
+
+    openTrips.write({ code: 'K7M2PQ4T', name: 'SoHo', passed: true })
+    tidyUp(NOW)
+    expect(openTrips.read()).toEqual({ code: 'K7M2PQ4T', name: 'SoHo', passed: true })
+  })
+
+  it('a day that is over goes too, and one that is not stays', () => {
+    const day: StoredDay = {
+      version: 1, changedAt: '2026-12-23T17:40:00.000Z', picks: [ART], day: null, place: SOHO, placeSource: 'typed', zone: NEW_YORK_ZONE,
+      when: { kind: 'now' }, reach: { mode: 'walk', minutes: 30 }, dayMode: null,
+    }
+    browserDayStore.save(day)
+    tidyUp(new Date('2026-12-24T17:00:00Z'))
+    expect(browserDayStore.load()).not.toBeNull()
+    tidyUp(new Date('2026-12-25T17:00:00Z'))
+    expect(localStorage.getItem('odyssey.day')).toBeNull()
+  })
+
+  it('is no trouble where storage is blocked', () => {
+    vi.stubGlobal('localStorage', new Proxy({}, { get() { throw new Error('blocked') } }))
+    expect(() => tidyUp(NOW)).not.toThrow()
+    vi.unstubAllGlobals()
+  })
+})
+
 describe('plannerPrefs', () => {
   const prefs = { units: 'imperial' as const, timeFormat: '12h' as const, temperatureUnit: 'c' as const, reach: { mode: 'drive' as const, minutes: 20 } }
 
@@ -370,7 +411,7 @@ describe('browserDayStore', () => {
   it('keeps one day under one key', () => {
     expect(browserDayStore.load()).toBeNull()
     expect(browserDayStore.save(day)).toBe(true)
-    expect(browserDayStore.load()).toEqual(day)
+    expect(browserDayStore.load()).toEqual({ ...day, draft: null })
     expect(Object.keys(localStorage)).toEqual(['odyssey.day'])
     browserDayStore.clear()
     expect(localStorage.length).toBe(0)

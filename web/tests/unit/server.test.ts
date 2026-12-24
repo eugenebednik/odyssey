@@ -73,6 +73,7 @@ describe('the pages the server makes', () => {
  */
 const KNOWN: Record<string, string> = {
   'app/components/AppFrame.vue visited': 'set once mounted, which is in a browser only',
+  'app/components/BottomBar.vue shown': 'set once mounted, which is in a browser only',
   'app/components/ShareSheet.vue copied': 'set by a press',
   'app/composables/useFocus.ts pressed': 'set by a press',
   'app/lib/browserDeps.ts clients': 'not on a server: there everybody gets a client of his own',

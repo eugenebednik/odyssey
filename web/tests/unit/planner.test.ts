@@ -5,7 +5,7 @@ import { ApiError } from '~/lib/apiClient'
 import type { DayStore, StoredDay } from '~/lib/dayStore'
 import { parseStoredDay } from '~/lib/dayStore'
 import {
-  createPlanner, EDIT_WAIT_MS, FIX_DEADLINE_MS, isCoordinateLabel, longName, MAX_STOPS, shortName, SLOW_MS, ZONE_WAIT_MS,
+  createPlanner, EDIT_WAIT_MS, FIX_DEADLINE_MS, FRESH_FIX_MS, isCoordinateLabel, longName, MAX_STOPS, shortName, SLOW_MS, ZONE_WAIT_MS,
   type PermissionState, type Planner, type Prefs,
 } from '~/lib/planner'
 import { distanceMeters, offsetCoordinates } from '~/lib/radar'
@@ -1073,9 +1073,31 @@ describe('picking', () => {
     pick(planner, many[MAX_STOPS]!)
     expect(planner.picks.value).toHaveLength(MAX_STOPS)
     expect(planner.message.value).toMatchObject({ text: 'A day holds 8 places. Take one out first.' })
+    // They are not in the list on screen, so there is a way to them.
+    expect(planner.message.value!.action!.label).toBe('Show my places')
+    planner.message.value!.action!.run()
+    expect(planner.earlierOpen.value).toBe(true)
+    expect(planner.message.value).toBeNull()
     // Taking one out needs no question.
     pick(planner, many[0]!)
     expect(planner.picks.value).toHaveLength(MAX_STOPS - 1)
+  })
+
+  it('anEarlierPlaceCanBePutBack', async () => {
+    const { planner } = await withList()
+    pick(planner, ART, DESIGN)
+    // In the list on screen "Add" is still there, so there is nothing to say.
+    pick(planner, DESIGN)
+    expect(planner.message.value).toBeNull()
+    pick(planner, DESIGN)
+    planner.say('lunch')
+    await settle()
+    pick(planner, ART)
+    expect(pickNames(planner)).toEqual([DESIGN.name])
+    expect(planner.message.value).toMatchObject({ text: 'City Museum of Art taken out.', seconds: null })
+    planner.undo()
+    // At its old place, too.
+    expect(pickNames(planner)).toEqual([ART.name, DESIGN.name])
     expect(planner.message.value).toBeNull()
   })
 
@@ -1169,11 +1191,11 @@ describe('the day', () => {
     expect(planner.announcement.value).toBe('Your day is ready. 3 stops, back at 4:20\u00a0PM.')
     expect(planner.dayTexts.value).toEqual({
       when: 'Wed, Dec 23, 12:40 – 4:20\u00a0PM', summary: '3 stops, 40 min walking. 46°F, dark from 4:32\u00a0PM.', leave: 'Leave SoHo at 12:40\u00a0PM',
-      leaveNote: null, back: 'Back in SoHo at 4:20\u00a0PM', backLeg: { minutes: 10, meters: 800 }, late: null, title: 'SoHo, Dec 23',
+      leaveNote: null, back: 'Back in SoHo at 4:20\u00a0PM', backLeg: { minutes: 10, meters: 800 }, late: null, title: 'A day out, Dec 23',
     })
     expect(planner.stopRows.value[1]).toMatchObject({
       number: 2, time: '2 – 3\u00a0PM', stay: 60, stayText: '1 h here, open until 8\u00a0PM', leg: { minutes: 10, meters: 800, text: '10 min walk, 0.5 mi' },
-      dim: false, warning: null, canGoEarlier: true, canGoLater: true, canStayLonger: true, canStayShorter: true,
+      dim: false, done: false, warning: null, canGoEarlier: true, canGoLater: true, canStayLonger: true, canStayShorter: true,
     })
     expect(planner.path.value).toHaveLength(5)
     expect(planner.mapPoints.value).toHaveLength(4)
@@ -1207,8 +1229,11 @@ describe('the day', () => {
   it('aFailedPlanKeepsTheOldDay', async () => {
     const { planner, api } = await withDay()
     const day = planner.day.value
-    api.planDay.mockRejectedValueOnce(offline())
+    planner.goTo('pick')
+    pick(planner, MARITIME)
     planner.setWhen(atTime('2026-12-24T10:00'))
+    api.planDay.mockRejectedValueOnce(offline())
+    planner.openDay()
     await settle()
     expect(planner.day.value).toBe(day)
     expect(planner.problem.value).toEqual({ title: "I couldn't plan your day.", text: 'You seem to be offline.', boxed: true })
@@ -1219,14 +1244,38 @@ describe('the day', () => {
     expect(planner.day.value!.response.date).toBe('2026-12-24')
   })
 
+  it('aFailedNewTimePutsTheSettingBack', async () => {
+    const { planner, api } = await withDay()
+    const day = planner.day.value
+    for (const change of [() => planner.setWhen(atTime('2026-12-24T10:00')), () => planner.setDayMode('drive')]) {
+      api.planDay.mockRejectedValueOnce(offline())
+      change()
+      await settle()
+      expect(planner.day.value).toBe(day)
+      expect(planner.dayChanged.value).toBe(false)
+      expect(planner.when.value).toEqual({ kind: 'now' })
+      expect(planner.mode.value).toBe('walk')
+      // Its buttons are all there: it can be shared and changed as before.
+      expect(planner.canEdit.value).toBe(true)
+      expect(planner.problem.value).toBeNull()
+      expect(planner.mainAction.value?.kind).toBe('share')
+      expect(planner.message.value?.text).toBe("That change didn't work. You seem to be offline. Your day is as it was.")
+    }
+    // The same change once more.
+    planner.message.value!.retry!()
+    await settle()
+    expect(planner.day.value!.response.mode).toBe('drive')
+    expect(planner.message.value).toBeNull()
+  })
+
   it('"Start from now" that failed can be tried again', async () => {
     const t = await withDay()
     t.pass(60)
     t.api.planDay.mockRejectedValueOnce(offline())
     t.planner.startFromNow()
     await settle()
-    expect(t.planner.mainAction.value?.kind).toBe('retry')
-    t.planner.retry()
+    expect(t.planner.dayTexts.value!.late).toBe('This day was to start at 12:40\u00a0PM.')
+    t.planner.message.value!.retry!()
     await settle()
     expect(t.planner.day.value!.asked).toBe(`${DATE}T13:40`)
   })
@@ -1506,7 +1555,7 @@ describe('the day', () => {
     expect(planner.mainAction.value).toMatchObject({ kind: 'directionsBack', text: 'Directions back to SoHo' })
     // The next morning nobody is on the way back any more.
     t.pass(14 * 60)
-    expect(planner.mainAction.value).toEqual({ kind: 'share', text: 'Share this day' })
+    expect(planner.mainAction.value).toEqual({ kind: 'newDay', text: 'Plan a new day' })
   })
 
   it('the next stop past midnight', async () => {
@@ -1577,7 +1626,7 @@ describe('sharing the day', () => {
     const link = await planner.makeLink()
     expect(link).toMatchObject({ url: 'https://odyssey.example/p/K7M2PQ4TXH', until: 'Jan 22' })
     const [title, plan] = api.sharePlanLink.mock.calls[0] as unknown as [string, object]
-    expect(title).toBe('SoHo, Dec 23')
+    expect(title).toBe('A day out, Dec 23')
     expect(plan).toMatchObject({ date: DATE, mode: 'walk', timeZone: NEW_YORK_ZONE })
     expect(JSON.stringify(plan)).not.toContain(String(SOHO.lat))
     await planner.makeLink()
@@ -1587,6 +1636,14 @@ describe('sharing the day', () => {
     await vi.advanceTimersByTimeAsync(EDIT_WAIT_MS)
     await planner.makeLink()
     expect(api.sharePlanLink).toHaveBeenCalledTimes(2)
+  })
+
+  it('theTitleDoesNotSayWhereTheDayStarts', async () => {
+    const { planner } = await withDay()
+    expect(planner.placeName.value).toBe('SoHo')
+    expect(planner.dayTexts.value!.title).not.toContain('SoHo')
+    // The person's own page does say it.
+    expect(planner.dayTexts.value!.leave).toContain('SoHo')
   })
 
   it('two quick taps ask once', async () => {
@@ -2178,7 +2235,7 @@ describe('the day kept in this browser', () => {
     t.planner.setReach({ mode: 'walk', minutes: 45 })
     await settle()
     const stored = t.store.saved()
-    expect(Object.keys(stored).sort()).toEqual(['changedAt', 'day', 'dayMode', 'picks', 'place', 'placeSource', 'reach', 'version', 'when', 'zone'])
+    expect(Object.keys(stored).sort()).toEqual(['changedAt', 'day', 'dayMode', 'draft', 'picks', 'place', 'placeSource', 'reach', 'version', 'when', 'zone'])
     expect(t.store.raw).not.toContain('particular wish')
     expect(t.store.raw).not.toContain('museums')
     // Where the day starts is kept; where the person has walked since is not.
@@ -2189,19 +2246,62 @@ describe('the day kept in this browser', () => {
     expect(t.store.raw).not.toContain(MARITIME.name)
   })
 
-  it('only what is confirmed is kept', async () => {
+  it('what is not confirmed yet is kept beside the day, not as the day', async () => {
     const t = await withDay()
-    const before = t.store.raw
+    const before = t.store.saved()
     t.planner.removeStop(ART.id)
     await vi.advanceTimersByTimeAsync(EDIT_WAIT_MS - 1)
-    expect(t.store.raw).toBe(before)
+    expect(t.store.saved()).toEqual({ ...before, draft: { order: [DESIGN.id, MARKET.id], dwell: {} } })
     await vi.advanceTimersByTimeAsync(1)
-    expect(t.store.saved().picks).toHaveLength(2)
+    expect(t.store.saved()).toMatchObject({ draft: null, picks: [{ id: DESIGN.id }, { id: MARKET.id }] })
+  })
+
+  it('aChangeUnderWayIsKept', async () => {
+    const t = await withDay()
+    t.planner.removeStop(ART.id)
+    t.planner.changeStay(DESIGN.id, 15)
+    await nextTick()
+    const again = reload(t)
+    // The same as before the reload: the new order, with times that are still being worked out.
+    expect(again.planner.screen.value).toBe('day')
+    expect(order(again.planner)).toEqual([DESIGN.name, MARKET.name])
+    expect(again.planner.stopRows.value[0]).toMatchObject({ stay: 75, dim: true })
+    await settle()
+    expect(again.api.planDay).toHaveBeenCalledTimes(1)
+    expect(lastPlan(again.api)).toMatchObject({ keepOrder: true, stops: [{ id: DESIGN.id, dwellMinutes: 75 }, { id: MARKET.id }] })
+    expect(again.planner.day.value!.response.stops).toHaveLength(2)
+    expect(again.planner.message.value).toBeNull()
+    expect(t.store.saved().draft).toBeNull()
+  })
+
+  it('a change that does not work after a reload leaves the day as it was before it', async () => {
+    const t = await withDay()
+    t.planner.removeStop(ART.id)
+    await nextTick()
+    const again = reload(t)
+    again.api.planDay.mockRejectedValue(offline())
+    await settle()
+    expect(order(again.planner)).toHaveLength(3)
+    expect(again.planner.picks.value).toHaveLength(3)
+    expect(again.planner.message.value?.text).toBe("That change didn't work. Your day is as it was.")
+  })
+
+  it('everythingThatWasKeptCanBeOpenedAgain', async () => {
+    const t = await withList()
+    const odd = [
+      "https://www.joe's-pizza.example/o'neill", 'HTTPS://EXAMPLE.COM/Menu', 'www.example.com', 'http://example.com/a menu', 'javascript:alert(1)', '',
+    ]
+    pick(t.planner, ...odd.map((websiteUrl, i) => makeVenue({ id: `v${i}`, name: `Place ${i}`, websiteUrl })))
+    await settle()
+    const { planner } = reload(t)
+    expect(planner.picks.value).toHaveLength(6)
+    // Only what is no address is gone.
+    expect(planner.picks.value.map((venue) => venue.websiteUrl)).toEqual([odd[0], odd[1], null, null, null, null])
   })
 
   it('aBrokenStoredDayIsIgnored', async () => {
     const good = await withDay()
-    const day = () => JSON.parse(good.store.raw!) as Record<string, never> & { day: { response: { stops: { arrive: string }[] } }; picks: { websiteUrl: string }[] }
+    const day = () => JSON.parse(good.store.raw!) as Record<string, never> & { day: { response: { stops: { arrive: string }[] } } }
     const spoiled: [string, string][] = [
       ['no JSON', '{"version":1,'],
       ['another version', JSON.stringify({ ...day(), version: 99 })],
@@ -2209,11 +2309,6 @@ describe('the day kept in this browser', () => {
       ['a time that is none', (() => {
         const d = day()
         d.day.response.stops[0]!.arrive = 'noon'
-        return JSON.stringify(d)
-      })()],
-      ['a link that runs code', (() => {
-        const d = day()
-        d.picks[0]!.websiteUrl = 'javascript:alert(1)'
         return JSON.stringify(d)
       })()],
       ['a reach that is not offered', JSON.stringify({ ...day(), reach: { mode: 'walk', minutes: 7 } })],
@@ -2328,5 +2423,707 @@ describe('settings', () => {
     planner.clearDay()
     await vi.advanceTimersByTimeAsync(60_000)
     expect(planner.message.value?.undo).toBeDefined()
+  })
+})
+
+describe('something open over what is under way', () => {
+  const closers = {
+    cross: (t: Awaited<ReturnType<typeof withList>>) => t.planner.closeSheet(),
+    Escape: (t: Awaited<ReturnType<typeof withList>>) => void t.planner.escape(),
+    Back: (t: Awaited<ReturnType<typeof withList>>) => t.history.go(-1),
+  }
+  const cases = [false, true].flatMap((async) => (Object.keys(closers) as (keyof typeof closers)[]).flatMap((close) => (['where', 'when', 'reach', 'menu'] as const).map((sheet) => ({ async, close, sheet }))))
+
+  it('aSheetOverASearchChangesNothing', async () => {
+    for (const { async, close, sheet } of cases) {
+      const what = `${sheet} closed by ${close}${async ? ', told later' : ''}`
+      const t = await withList({ history: fakeHistory({ async }) })
+      const { planner, api, history } = t
+      const answer = later<ReturnType<typeof makeResponse>>()
+      api.searchVenues.mockReturnValueOnce(answer.promise)
+      planner.say('lunch')
+      await settle()
+      planner.openSheet(sheet)
+      closers[close](t)
+      await settle()
+      expect(planner.sheet.value, what).toBeNull()
+      expect([planner.screen.value, planner.searching.value, planner.wordsOnScreen.value], what).toEqual(['pick', true, 'lunch'])
+      expect(steps(history), what).toEqual(['say', 'pick1', 'pick2'])
+      answer.resolve(makeResponse(LUNCH))
+      await settle()
+      expect(planner.rows.value.map((row) => row.venue.name), what).toEqual([MARKET.name, KITCHEN.name])
+      history.go(-1)
+      await settle()
+      expect(planner.wordsOnScreen.value, what).toBe('museums')
+    }
+  })
+
+  it('"Stop" and Back do what they always do afterwards', async () => {
+    for (const { async, close, sheet } of cases) {
+      for (const end of [(t: Awaited<ReturnType<typeof withList>>) => t.planner.stop(), (t: Awaited<ReturnType<typeof withList>>) => t.history.go(-1)]) {
+        const t = await withList({ history: fakeHistory({ async }) })
+        t.api.searchVenues.mockReturnValueOnce(new Promise(() => {}))
+        t.planner.say('lunch')
+        await settle()
+        t.planner.openSheet(sheet)
+        closers[close](t)
+        await settle()
+        // Forward opens it once more, over the same search.
+        t.history.go(1)
+        await settle()
+        expect(t.planner.searching.value).toBe(true)
+        closers[close](t)
+        await settle()
+        end(t)
+        await settle()
+        expect([t.planner.screen.value, t.planner.searching.value, t.planner.wordsOnScreen.value]).toEqual(['pick', false, 'museums'])
+        expect(steps(t.history)).toEqual(['say', 'pick1'])
+      }
+    }
+  })
+
+  it('aSheetOverAPlanChangesNothing', async () => {
+    for (const { async, close, sheet } of cases) {
+      const what = `${sheet} closed by ${close}${async ? ', told later' : ''}`
+      const t = await withList({ history: fakeHistory({ async }) })
+      const { planner, api, history } = t
+      const answer = later<Awaited<ReturnType<typeof api.planDay>>>()
+      api.planDay.mockReturnValueOnce(answer.promise)
+      pick(planner, ART, DESIGN)
+      planner.openDay()
+      await settle()
+      planner.openSheet(sheet)
+      closers[close](t)
+      await settle()
+      expect([planner.sheet.value, planner.screen.value, planner.dayWork.value], what).toEqual([null, 'day', 'making'])
+      answer.resolve(answerPlan(lastPlan(api)))
+      await settle()
+      expect(planner.day.value, what).not.toBeNull()
+      expect(steps(history), what).toEqual(['say', 'pick1', 'day'])
+    }
+  })
+
+  it('an open stop that is closed does not stop the new times', async () => {
+    for (const close of [(t: Awaited<ReturnType<typeof withDay>>) => void t.planner.escape(), (t: Awaited<ReturnType<typeof withDay>>) => t.history.go(-1)]) {
+      const t = await withDay()
+      t.api.planDay.mockReturnValueOnce(new Promise(() => {}))
+      t.planner.openStop(ART.id)
+      t.planner.startFromNow()
+      await settle()
+      close(t)
+      expect([t.planner.editStopId.value, t.planner.screen.value, t.planner.dayWork.value]).toEqual([null, 'day', 'making'])
+    }
+  })
+
+  it('a first plan that fails under a sheet goes back to the list, and so does "Stop"', async () => {
+    for (const async of [false, true]) {
+      const { planner, api, history } = await withList({ history: fakeHistory({ async }) })
+      pick(planner, ART, DESIGN)
+      const answer = later<never>()
+      api.planDay.mockReturnValueOnce(answer.promise)
+      planner.openDay()
+      await settle()
+      planner.openSheet('menu')
+      answer.reject(broken())
+      await settle()
+      expect([planner.screen.value, planner.sheet.value, planner.problem.value?.title]).toEqual(['pick', null, "I couldn't plan your day."])
+      api.planDay.mockReturnValueOnce(new Promise(() => {}))
+      planner.openDay()
+      await settle()
+      planner.openSheet('menu')
+      planner.stop()
+      await settle()
+      expect([planner.screen.value, planner.dayWork.value]).toEqual(['pick', 'none'])
+      expect(steps(history)).toEqual(['say', 'pick1'])
+    }
+  })
+
+  it('while the place is being found, too; and "Type a place instead" without a place goes on finding', async () => {
+    for (const async of [false, true]) {
+      const { planner, getPosition, history } = setup({ permission: 'granted', history: fakeHistory({ async }) })
+      getPosition.mockReturnValue(new Promise(() => {}))
+      planner.say('museums')
+      await settle()
+      planner.openSheet('where')
+      planner.closeSheet()
+      await settle()
+      expect([planner.screen.value, planner.searching.value, planner.locating.value]).toEqual(['pick', true, 'finding'])
+      planner.openSheet('where')
+      planner.stopFinding()
+      history.go(-1)
+      await settle()
+      expect([planner.screen.value, planner.searching.value, planner.locating.value]).toEqual(['pick', true, 'finding'])
+      expect(getPosition).toHaveBeenCalledTimes(2)
+      planner.stop()
+      await settle()
+      expect([planner.screen.value, planner.searching.value]).toEqual(['say', false])
+    }
+  })
+
+  it('whatever is pressed, in whatever order, there is a way on', async () => {
+    // A small random walk, the same in every run.
+    let seed = 20261223
+    const random = (below: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      return Math.floor((seed / 2147483648) * below)
+    }
+    for (let walk = 0; walk < 120; walk++) {
+      const t = await withList({ history: fakeHistory({ async: walk % 2 === 0 }), permission: walk % 3 === 0 ? 'granted' : undefined })
+      const { planner, history, api } = t
+      api.searchVenues.mockImplementation(async (request) => {
+        await new Promise((resolve) => setTimeout(resolve, 300))
+        if (random(6) === 0) throw offline()
+        return makeResponse(t.lists[request.query] ?? MUSEUMS)
+      })
+      api.planDay.mockImplementation(async (request) => {
+        await new Promise((resolve) => setTimeout(resolve, 300))
+        if (random(6) === 0) throw broken()
+        return answerPlan(request)
+      })
+      const did: string[] = []
+      for (let step = 0; step < 25 && !history.left; step++) {
+        const [name, run] = ([
+          ['say', () => planner.sheet.value === null && planner.say(['lunch', 'museums', 'nothing', 'parks'][random(4)]!)],
+          ['add', () => planner.rows.value.length > 0 && !planner.searching.value && planner.sheet.value === null && planner.togglePick(planner.rows.value[random(planner.rows.value.length)]!.venue)],
+          ['day', () => planner.sheet.value === null && planner.openDay()],
+          ['sheet', () => planner.openSheet((['where', 'when', 'reach', 'menu', 'share'] as const)[random(5)]!)],
+          ['cross', () => planner.closeSheet()],
+          ['escape', () => planner.escape()],
+          ['back', () => history.index > 0 && history.go(-1)],
+          ['forward', () => history.go(1)],
+          ['stop', () => planner.sheet.value === null && planner.stop()],
+          ['pick', () => planner.sheet.value === null && planner.canOpen.value.pick && planner.goTo('pick')],
+          ['step 1', () => planner.sheet.value === null && planner.goTo('say')],
+          ['retry', () => planner.retry()],
+          ['stay', () => planner.stopRows.value[0] && planner.changeStay(planner.stopRows.value[0].stop.id, 15)],
+          ['undo', () => planner.undo()],
+          ['wait', () => {}],
+        ] as [string, () => unknown][])[random(15)]!
+        did.push(name)
+        run()
+        await vi.advanceTimersByTimeAsync(random(3) * 200)
+      }
+      if (history.left) continue
+      if (planner.sheet.value) planner.closeSheet()
+      await vi.advanceTimersByTimeAsync(5_000)
+      const at = `${did.join(', ')} -> ${planner.screen.value}`
+      // Nothing goes on for ever, and no step stands there empty.
+      expect(planner.searching.value, at).toBe(false)
+      expect(planner.dayWork.value, at).toBe('none')
+      if (planner.screen.value === 'day') expect(planner.day.value, at).not.toBeNull()
+      if (planner.screen.value === 'pick') expect(planner.current.value, at).not.toBeNull()
+      expect(history.entries[history.index], at).toMatchObject({ screen: planner.screen.value, sheet: null })
+    }
+  })
+})
+
+describe('when it is closed', () => {
+  /** All of the list is closed from 6 PM; on the 24th one opens again, on the 26th two. */
+  const EVENING = new Date('2026-12-24T01:00:00Z') // 8 PM in New York
+  const shut = { '2026-12-24': [], '2026-12-25': [] }
+  const gallery = makeVenue({ id: 'gallery', name: 'Gallery', hours: onDates(makeHours(), { '2026-12-24': [] }) })
+  const library = makeVenue({ id: 'library', name: 'Library', hours: onDates(makeHours(), shut) })
+  const archive = makeVenue({ id: 'archive', name: 'Archive', hours: onDates(makeHours(), shut) })
+
+  async function withShut(venues: Venue[], options: Options = {}) {
+    const t = setup({ now: EVENING, ...options })
+    t.lists.closed = venues
+    t.planner.setPlace(SOHO)
+    await settle()
+    t.planner.say('closed')
+    await settle()
+    return t
+  }
+
+  it('whenEverythingIsClosedTheBarGoesToAnotherDay', async () => {
+    const { planner, api } = await withShut([gallery, library, archive])
+    expect(planner.pickNote.value).toEqual({ text: 'These places are closed now.', link: 'Choose a day' })
+    // One is open on the 25th, two on the 26th: a day needs two.
+    expect(planner.bar.value).toEqual({ kind: 'anotherDay', text: "See what's open Sat, Dec 26, 10\u00a0AM", glows: true })
+    planner.setWhen({ kind: 'at', local: planner.openAgain.value! })
+    expect(planner.chosen.value).toBe('2026-12-26T10:00')
+    expect(planner.rows.value.every((row) => row.canAdd)).toBe(true)
+    expect(planner.pickNote.value).toEqual({ text: 'Hours are for Sat, Dec 26, 10\u00a0AM.', link: null })
+    expect(planner.announcement.value).toBe('Hours are now for Sat, Dec 26, 10\u00a0AM.')
+    expect(planner.barKind.value).toBe('none')
+    expect(api.searchVenues).toHaveBeenCalledTimes(1)
+  })
+
+  it('from a chosen evening it looks at the days after that; one place is better than none', async () => {
+    const { planner } = await withShut([gallery, makeVenue({ id: 'never', hours: makeHours([]) })], { now: NOW })
+    planner.setWhen(atTime('2026-12-24T20:00'))
+    expect(planner.pickNote.value).toEqual({ text: 'Hours are for tomorrow, 8\u00a0PM. These places are closed then.', link: 'Choose a day' })
+    expect(planner.openAgain.value).toBe('2026-12-25T10:00')
+  })
+
+  it('a place that never opens leads to other words', async () => {
+    const { planner } = await withShut([makeVenue({ hours: makeHours([]) })])
+    expect(planner.bar.value).toEqual({ kind: 'none', text: 'Choose another day, or try other words.', glows: false })
+  })
+
+  it('with a day to go back to, that is what the bar does', async () => {
+    const t = await withDay()
+    t.lists.closed = [makeVenue({ id: 'never', hours: makeHours([]) })]
+    t.planner.say('closed')
+    await settle()
+    expect(t.planner.barKind.value).toBe('back')
+  })
+
+  it('whenMostIsClosedAnotherDayIsOffered', async () => {
+    const { planner } = await withShut([gallery, library, MARKET, makeVenue({ id: 'bar', hours: makeHours([{ open: '18:00', close: '24:00' }]) })])
+    expect(planner.pickNote.value).toEqual({ text: 'Most of these are closed now. Planning ahead?', link: 'Choose a day' })
+    // Here as well as far away, where the clock is another.
+    const far = await withShut([gallery, library, makeVenue({ id: 'bar', hours: makeHours([{ open: '18:00', close: '24:00' }]) })], { deviceZone: LISBON_ZONE })
+    expect(far.planner.zoneDiffers.value).toBe(true)
+    expect(far.planner.pickNote.value?.text).toBe('Most of these are closed now. Planning ahead?')
+    const fewer = await withShut([gallery, makeVenue({ id: 'b1', hours: makeHours([{ open: '18:00', close: '24:00' }]) }), makeVenue({ id: 'b2', hours: makeHours([{ open: '18:00', close: '24:00' }]) })])
+    expect(fewer.planner.pickNote.value).toBeNull()
+  })
+
+  it('closedPicksAreSaidBeforePlanning', async () => {
+    const { planner } = await withList()
+    pick(planner, ART, DESIGN, MARKET)
+    expect(planner.closedPicks.value).toBeNull()
+    planner.setWhen(atTime('2026-12-24T19:00'))
+    expect(planner.closedPicks.value).toBe('City Museum of Art is closed then.')
+    planner.setWhen(atTime('2026-12-24T21:00'))
+    expect(planner.closedPicks.value).toBe('Your 3 places are closed then.')
+    const late = await withList()
+    pick(late.planner, ART, MARITIME, MARKET)
+    late.pass(6 * 60)
+    expect(late.planner.closedPicks.value).toBe('2 of your 3 places are closed now.')
+  })
+
+  it('aDayOfClosedPlacesOffersAnotherTime', async () => {
+    const { planner } = await withList()
+    pick(planner, ART, DESIGN)
+    planner.setWhen(atTime('2026-12-24T21:00'))
+    planner.openDay()
+    await settle()
+    expect(planner.stopRows.value.map((row) => row.warningFix)).toEqual(['anotherTime', 'anotherTime'])
+    expect(planner.announcement.value).toBe('Your 2 places are closed then. You can choose another time.')
+    // One of them can be visited: then it is about that one.
+    planner.setWhen(atTime('2026-12-24T18:30'))
+    await settle()
+    expect(planner.stopRows.value.map((row) => row.warningFix)).toEqual(['remove', null])
+  })
+
+  it('aShortenedVisitOffersNoFix', async () => {
+    const { planner, api } = await withList()
+    api.planDay.mockImplementationOnce(async (request) => {
+      const plan = answerPlan(request)
+      return { ...plan, stops: plan.stops.map((stop, i) => (i === 1 ? { ...stop, dwellMinutes: 20, warning: 'Closes at 2:00 PM, only 20 min after you get there.' } : stop)) }
+    })
+    pick(planner, ART, DESIGN)
+    planner.openDay()
+    await settle()
+    expect(planner.stopRows.value[1]).toMatchObject({ warning: 'Closes at 2:00 PM, only 20 min after you get there.', warningFix: null })
+  })
+})
+
+describe('a day under way', () => {
+  it('aDayUnderWayGoesOnFromHere', async () => {
+    // 12:50 to 1:50 PM, 2 to 3 PM, 3:10 to 4:10 PM.
+    const t = await withDay({ touch: true })
+    const { planner, api } = t
+    planner.setOff()
+    t.pass(75) // 1:55 PM
+    expect(planner.stopRows.value.map((row) => [row.done, row.time])).toEqual([
+      [true, '12:50 – 1:50\u00a0PM, done'], [false, '2 – 3\u00a0PM'], [false, '3:10 – 4:10\u00a0PM'],
+    ])
+    planner.setDayMode('drive')
+    await settle()
+    expect(lastPlan(api).stops.map((stop) => stop.id)).toEqual([DESIGN.id, MARKET.id])
+    expect(planner.message.value).toMatchObject({ text: 'City Museum of Art is done, so I left it out.', action: { label: 'Put it back' } })
+    expect(pickNames(planner)).toEqual([DESIGN.name, MARKET.name])
+    expect(planner.dayChanged.value).toBe(false)
+    // It is under way still, whatever the clock says.
+    expect(planner.day.value!.started).toBe(true)
+
+    // The same for a place that is added: two stops are over by then.
+    t.pass(75)
+    planner.goTo('pick')
+    pick(planner, MARITIME)
+    planner.openDay()
+    await settle()
+    expect(order(planner)).toEqual([MARKET.name, MARITIME.name])
+    expect(planner.message.value?.text).toBe('Museum of Design is done, so I left it out.')
+  })
+
+  it('aStopThatWasLeftOutCanBePutBack', async () => {
+    const t = await withDay()
+    t.planner.setOff()
+    t.pass(145) // 3:05 PM: two are over
+    t.planner.setDayMode('drive')
+    await settle()
+    expect(t.planner.message.value).toMatchObject({ text: '2 stops are done, so I left them out.', action: { label: 'Put them back' } })
+    t.api.planDay.mockRejectedValueOnce(offline())
+    t.planner.message.value!.action!.run()
+    await settle()
+    // They are asked for again, also the second time.
+    t.planner.retry()
+    await settle()
+    expect(order(t.planner)).toHaveLength(3)
+    expect(t.planner.day.value!.response.mode).toBe('drive')
+    expect(t.planner.message.value).toBeNull()
+  })
+
+  it('nothing is left out of a day that nobody set off for, that begins anew, or that is all over', async () => {
+    const idle = await withDay()
+    idle.pass(75)
+    expect(idle.planner.stopRows.value.some((row) => row.done)).toBe(false)
+    idle.planner.setDayMode('drive')
+    await settle()
+    expect(order(idle.planner)).toHaveLength(3)
+
+    const anew = await withDay()
+    anew.planner.setOff()
+    anew.pass(75)
+    anew.planner.startFromNow()
+    await settle()
+    expect(order(anew.planner)).toHaveLength(3)
+    expect(anew.planner.day.value!.started).toBe(false)
+
+    const over = await withDay()
+    over.planner.setOff()
+    over.pass(4 * 60)
+    over.planner.setDayMode('drive')
+    await settle()
+    expect(order(over.planner)).toHaveLength(3)
+  })
+
+  it('an order made by hand stays for what is left of it', async () => {
+    const t = await withDay()
+    t.planner.goFirst(MARKET.id)
+    await vi.advanceTimersByTimeAsync(EDIT_WAIT_MS)
+    t.planner.setOff()
+    t.pass(75)
+    t.planner.setDayMode('drive')
+    await settle()
+    expect(lastPlan(t.api)).toMatchObject({ keepOrder: true, stops: [{ id: ART.id }, { id: DESIGN.id }] })
+  })
+
+  it('aTimeThatHasPassedBecomesNow', async () => {
+    const t = await withList()
+    t.planner.setWhen(atTime(`${DATE}T13:00`))
+    pick(t.planner, ART, DESIGN)
+    t.pass(40) // 1:20 PM: a little late is still that time
+    t.planner.openDay()
+    await settle()
+    expect(t.planner.day.value!.asked).toBe(`${DATE}T13:00`)
+    t.pass(1)
+    t.planner.setDayMode('drive')
+    await settle()
+    expect(t.planner.day.value!.asked).toBe(`${DATE}T13:21`)
+    expect(t.planner.message.value?.text).toBe('1\u00a0PM has passed, so this is for now.')
+    // The same for a search.
+    const list = await withList()
+    list.planner.setWhen(atTime(`${DATE}T13:00`))
+    list.pass(45)
+    list.planner.say('lunch')
+    await settle()
+    expect(list.api.searchVenues.mock.lastCall![0].localTime).toBe(`${DATE}T13:25`)
+    expect(list.planner.message.value?.text).toBe('1\u00a0PM has passed, so this is for now.')
+  })
+
+  it('aStoppedPlanSaysSo', async () => {
+    for (const async of [false, true]) {
+      const { planner, api } = await withList({ history: fakeHistory({ async }) })
+      pick(planner, ART, DESIGN)
+      api.planDay.mockReturnValueOnce(new Promise(() => {}))
+      planner.openDay()
+      await settle()
+      planner.stop()
+      await settle()
+      expect(planner.screen.value).toBe('pick')
+      expect(planner.message.value?.text).toBe('Stopped. Your 2 places are still here.')
+    }
+  })
+})
+
+describe('when the day is', () => {
+  it('theDayCellSaysWhenTheDayStarts', async () => {
+    const t = await withDay()
+    const { planner, api } = t
+    t.pass(5)
+    expect(planner.dayCell.value).toEqual({ text: 'Today, 12:40\u00a0PM', planned: false })
+    // On the list "Now" is now.
+    expect(planner.whenCell.value.text).toBe('Now, 12:45\u00a0PM')
+    // Chosen, and not worked out yet.
+    const answer = later<Awaited<ReturnType<typeof api.planDay>>>()
+    api.planDay.mockReturnValueOnce(answer.promise)
+    planner.setWhen(atTime('2026-12-26T09:00'))
+    expect(planner.dayCell.value).toEqual({ text: 'Sat, 9\u00a0AM', planned: true })
+    await settle()
+    answer.resolve(answerPlan(lastPlan(api)))
+    await settle()
+    // The day itself: it leaves later than asked, as the first place opens at ten.
+    expect(planner.dayCell.value).toEqual({ text: 'Sat, Dec 26, 9:50\u00a0AM', planned: true })
+    t.pass(2 * 24 * 60)
+    expect(planner.dayCell.value.text).toBe('Tomorrow, 9:50\u00a0AM')
+    t.pass(2 * 24 * 60)
+    expect(planner.dayCell.value.text).toBe('Yesterday, 9:50\u00a0AM')
+  })
+
+  it('yesterdaysDayOffersANewOne', async () => {
+    const t = await withDay({ touch: true })
+    const { planner } = t
+    t.pass(11 * 60) // 11:40 PM: still the same date
+    expect(planner.dayOver.value).toBe(false)
+    t.pass(60)
+    expect(planner.dayTexts.value!.late).toBe('This day was yesterday.')
+    expect(planner.mainAction.value).toEqual({ kind: 'newDay', text: 'Plan a new day' })
+    planner.clearDay()
+    expect(planner.screen.value).toBe('say')
+    expect(planner.message.value?.text).toBe('Your day is cleared.')
+    planner.undo()
+    planner.startFromNow()
+    await settle()
+    expect(planner.day.value!.response.date).toBe('2026-12-24')
+    expect(planner.dayTexts.value!.late).toBeNull()
+  })
+
+  it('a night out is not over at midnight', async () => {
+    const late = [makeVenue({ id: 'bar', hours: makeHours([{ open: '18:00', close: '03:00' }]) }), makeVenue({ id: 'club', hours: makeHours([{ open: '20:00', close: '05:00' }]) })]
+    // 22:40 in New York; the last stop is over at 1 AM, and they are back at 1:10.
+    const t = await withDay({ now: new Date('2026-12-24T03:40:00Z') }, late)
+    t.pass(145) // 1:05 AM
+    expect(t.planner.dayOver.value).toBe(false)
+    t.pass(5)
+    expect(t.planner.dayOver.value).toBe(true)
+  })
+
+  it('aDayThatIsOverGoesWhenSomebodyComesBack', async () => {
+    const t = await withDay()
+    t.setNow(new Date('2026-12-25T04:59:00Z'))
+    t.planner.backOnScreen()
+    expect(t.planner.day.value).not.toBeNull()
+    t.setNow(new Date('2026-12-25T05:00:00Z'))
+    t.planner.backOnScreen()
+    await settle()
+    expect([t.planner.day.value, t.planner.picks.value, t.planner.screen.value, t.store.raw]).toEqual([null, [], 'say', null])
+    // It is over: nobody has to be told, and nothing to undo.
+    expect(t.planner.message.value).toBeNull()
+    expect(t.planner.keptUntil.value).toBeNull()
+  })
+
+  it('directionsKeepTheDevicesPositionOut', async () => {
+    const t = setup({ permission: 'granted', touch: true })
+    t.planner.say('museums')
+    await settle()
+    pick(t.planner, ART, DESIGN)
+    t.planner.openDay()
+    await settle()
+    const [first, second] = t.planner.stopRows.value.map((row) => new URL(row.directions).searchParams)
+    expect(first!.has('origin')).toBe(false)
+    expect(second!.get('origin')).toBe(`${ART.location.lat},${ART.location.lng}`)
+    expect((t.planner.mainAction.value as { url: string }).url).not.toContain(String(HERE.lat))
+    // From a place somebody typed, the way there is what they want to see.
+    const typed = await withDay()
+    expect(new URL(typed.planner.stopRows.value[0]!.directions).searchParams.get('origin')).toBe(`${SOHO.lat},${SOHO.lng}`)
+  })
+})
+
+describe('on "Say it"', () => {
+  it('theFirstStepCanPlanWhatIsPicked', async () => {
+    const { planner } = await withList()
+    pick(planner, ART)
+    planner.goTo('say')
+    expect(planner.bar.value).toEqual({ kind: 'none', text: '', glows: false })
+    planner.goTo('pick')
+    pick(planner, DESIGN)
+    planner.goTo('say')
+    expect(planner.bar.value).toEqual({ kind: 'plan', text: 'Plan my day · 2 places', glows: true })
+    // Typing goes on to "Search".
+    planner.typeWords('lunch')
+    expect(planner.bar.value).toMatchObject({ kind: 'plan', glows: false })
+    expect(planner.pickedRows.value.map((row) => [row.venue.name, row.picked])).toEqual([[ART.name, true], [DESIGN.name, true]])
+    planner.typeWords('')
+    planner.openDay()
+    await settle()
+    expect(planner.screen.value).toBe('day')
+    planner.goTo('say')
+    expect(planner.bar.value).toEqual({ kind: 'back', text: 'Back to my day', glows: true })
+    pick(planner, ART)
+    expect(planner.message.value).toMatchObject({ text: 'City Museum of Art taken out.' })
+    expect(planner.bar.value).toEqual({ kind: 'update', text: 'Update my day · 1 place', glows: true })
+  })
+
+  it('what was typed stays while the page is open, and what was emptied stays empty', async () => {
+    const { planner } = await withList()
+    planner.goTo('say')
+    expect(planner.fieldWords.value).toBe('museums')
+    planner.typeWords('a quiet caf')
+    planner.goTo('pick')
+    planner.goTo('say')
+    expect(planner.fieldWords.value).toBe('a quiet caf')
+    planner.typeWords('')
+    expect(planner.fieldWords.value).toBe('')
+    planner.say('lunch')
+    await settle()
+    planner.goTo('say')
+    expect(planner.fieldWords.value).toBe('lunch')
+  })
+})
+
+describe('a new area', () => {
+  it('aNewDayElsewhereCanBeUndone', async () => {
+    for (const async of [false, true]) {
+      const t = await withDay({ history: fakeHistory({ async }) })
+      const { planner, store } = t
+      planner.goTo('pick')
+      const before = { day: planner.day.value, picks: planner.picks.value, place: planner.place.value, lists: planner.searches.value }
+      planner.openSheet('where')
+      await planner.typePlace('lisbon')
+      expect(planner.sheet.value).toBe('newDay')
+      planner.startNewDay()
+      await settle()
+      expect(planner.message.value).toMatchObject({ text: 'New day in Alfama.', seconds: null })
+      expect([planner.whereText.value, planner.picks.value.length, planner.day.value, planner.rows.value.length]).toEqual(['Alfama', 0, null, 3])
+      planner.undo()
+      await settle()
+      expect(planner.day.value).toBe(before.day)
+      expect(planner.picks.value).toBe(before.picks)
+      expect(planner.place.value).toBe(before.place)
+      expect(planner.searches.value).toBe(before.lists)
+      expect([planner.screen.value, planner.wordsOnScreen.value, planner.dayChanged.value]).toEqual(['pick', 'museums', false])
+      expect(planner.localNow.value).toBe(`${DATE}T12:40`)
+      expect(store.saved().picks).toHaveLength(3)
+      t.history.go(-1)
+      await settle()
+      expect(planner.day.value).toBe(before.day)
+    }
+  })
+})
+
+describe('where the person is, after a reload', () => {
+  async function reopened(options: Options = {}, at: Coordinates = HERE) {
+    const t = setup({ permission: 'granted' })
+    t.planner.say('museums')
+    await settle()
+    pick(t.planner, ART, DESIGN)
+    await settle()
+    const again = setup({ history: t.history, store: t.store, run: 2, permission: 'granted', ...options })
+    await settle()
+    again.getPosition.mockResolvedValue(at)
+    return again
+  }
+
+  it('theFirstSearchAfterAReloadLooksWhereThePersonIs', async () => {
+    const walked = offsetCoordinates(SOHO, 900, 0)
+    const { planner, api, getPosition } = await reopened({}, walked)
+    expect(getPosition).not.toHaveBeenCalled()
+    planner.say('lunch')
+    await settle()
+    expect(getPosition).toHaveBeenCalledTimes(1)
+    expect(api.searchVenues.mock.lastCall![0].location).toMatchObject(walked)
+    expect(planner.current.value).toMatchObject({ state: 'ok', place: { lat: walked.lat } })
+    expect(planner.picks.value).toHaveLength(2)
+    // From then on it is known.
+    planner.say('museums')
+    await settle()
+    expect(getPosition).toHaveBeenCalledTimes(1)
+  })
+
+  it('a few steps are no new place, and a device that does not answer holds nobody up', async () => {
+    const near = await reopened({}, offsetCoordinates(SOHO, 300, 0))
+    near.planner.say('lunch')
+    await settle()
+    expect(near.api.searchVenues.mock.lastCall![0].location).toMatchObject(HERE)
+    const silent = await reopened()
+    silent.getPosition.mockReturnValue(new Promise(() => {}))
+    silent.planner.say('lunch')
+    await vi.advanceTimersByTimeAsync(FRESH_FIX_MS - 1)
+    expect(silent.api.searchVenues).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(silent.api.searchVenues).toHaveBeenCalledTimes(1)
+  })
+
+  it('another city is asked about, and no list is lost for it', async () => {
+    const { planner, api, history } = await reopened({}, { lat: LISBON.lat, lng: LISBON.lng })
+    planner.say('lunch')
+    await settle()
+    expect(planner.sheet.value).toBe('newDay')
+    expect(api.searchVenues).not.toHaveBeenCalled()
+    expect(steps(history).at(-1)).toBe('say:newDay')
+    planner.keepDay()
+    await settle()
+    expect([planner.screen.value, planner.picks.value.length, planner.searching.value]).toEqual(['say', 2, false])
+    planner.say('lunch')
+    await settle()
+    expect(api.searchVenues).toHaveBeenCalledTimes(1)
+  })
+
+  it('without permission nobody is asked, and a typed place stays that', async () => {
+    const asked = await reopened({ permission: 'prompt' })
+    asked.planner.say('lunch')
+    await settle()
+    expect(asked.getPosition).not.toHaveBeenCalled()
+    expect(asked.api.searchVenues).toHaveBeenCalledTimes(1)
+  })
+
+  it('afterAReloadTheLocationCanBeUsedAgain', async () => {
+    const walked = offsetCoordinates(SOHO, 900, 0)
+    const { planner } = await reopened({}, walked)
+    expect([planner.placeSource.value, planner.here.value]).toEqual(['device', null])
+    planner.openSheet('where')
+    planner.useDevice()
+    await settle()
+    expect(planner.here.value).toEqual(walked)
+    expect(planner.place.value).toMatchObject(walked)
+    expect(planner.sheet.value).toBeNull()
+  })
+})
+
+describe('the same day in two tabs', () => {
+  const stored = (t: Awaited<ReturnType<typeof withDay>>, change: Partial<StoredDay> = {}) =>
+    parseStoredDay(JSON.stringify({ ...t.store.saved(), changedAt: '2026-12-23T18:00:00.000Z', ...change }))!
+
+  it('a day that was cleared in another tab is gone here too', async () => {
+    const t = await withDay()
+    t.store.port.clear()
+    t.planner.changedElsewhere(null)
+    await settle()
+    expect([t.planner.day.value, t.planner.picks.value, t.planner.screen.value]).toEqual([null, [], 'say'])
+    expect(t.store.raw).toBeNull()
+  })
+
+  it('a newer day from another tab is shown here, once, and an older one is not', async () => {
+    const t = await withDay()
+    const newer = stored(t, { picks: [ART, PARK], day: null })
+    t.planner.changedElsewhere(stored(t, { picks: [PARK], changedAt: '2026-12-23T17:00:00.000Z' }))
+    expect(t.planner.picks.value).toHaveLength(3)
+    const written = t.store.raw
+    t.planner.changedElsewhere(newer)
+    await settle()
+    expect(pickNames(t.planner)).toEqual([ART.name, PARK.name])
+    expect(t.planner.screen.value).toBe('say')
+    // Not written again: the two would never stop telling each other.
+    expect(t.store.raw).toBe(written)
+  })
+
+  it('what is under way here goes on', async () => {
+    const t = await withDay()
+    const other = stored(t, { picks: [ART], day: null })
+    t.planner.changeStay(ART.id, 15)
+    t.planner.changedElsewhere(other)
+    t.planner.changedElsewhere(null)
+    expect(order(t.planner)).toHaveLength(3)
+    await vi.advanceTimersByTimeAsync(EDIT_WAIT_MS)
+    expect(t.store.saved().day!.dwell).toEqual({ [ART.id]: 75 })
+  })
+})
+
+describe('messages', () => {
+  it('aMessageAboutTheDayStaysOnTheSteps', async () => {
+    const t = await withDay()
+    t.planner.removeStop(ART.id)
+    expect(t.planner.message.value?.own).toBe(true)
+    expect(t.planner.onSteps.value).toBe(true)
+    t.planner.leave()
+    expect(t.planner.onSteps.value).toBe(false)
+    // What the trip says is no part of the day.
+    t.planner.tell({ text: 'You are signed out.', seconds: 6 })
+    expect(t.planner.message.value?.own).toBeUndefined()
   })
 })

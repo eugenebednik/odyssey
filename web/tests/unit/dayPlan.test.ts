@@ -45,7 +45,7 @@ describe('what a trip or a link gets of a day', () => {
   it('stops and times, never where it starts and no route', () => {
     const shared = sharedDayFrom({ ...plan, encodedPolyline: 'abc' }, NEW_YORK_ZONE)
     expect(shared).toEqual({
-      date: DATE, mode: 'walk', timeZone: NEW_YORK_ZONE,
+      date: DATE, mode: 'walk', timeZone: NEW_YORK_ZONE, startTime: plan.startTime,
       stops: plan.stops.map((s) => ({ name: s.name, kind: s.kind, lat: s.location.lat, lng: s.location.lng, arrive: s.arrive, depart: s.depart })),
     })
   })

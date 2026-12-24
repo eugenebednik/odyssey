@@ -64,8 +64,9 @@ export function statusOf(venue: Pick<Venue, 'hours'>, date: string, minutes: num
     closes: closes === null ? null : closes === 1440 ? '24:00' : minutesToHhmm(closes),
   })
 
-  if (hours.alwaysOpen) return status('open')
   const windows = windowsOn(hours, date)
+  // A place that never shuts can still be shut for Christmas: what is known of the date itself comes first.
+  if (hours.alwaysOpen && (windows === null || (windows.length === 1 && windows[0]!.open === '00:00' && windows[0]!.close === '24:00'))) return status('open')
   if (windows === null) return status('unknown')
 
   // The night before can still be going on: a bar that closes at 2 is open at 1.

@@ -117,6 +117,12 @@ describe('on from a day somebody sent', () => {
 })
 
 describe('a link that does not open', () => {
+  it('is not one with a full stop behind it', async () => {
+    const page = await openPage(PlanLinkView, { answers: { [PATH]: { sharedPlan: makePlanLink() } } }, { id: `${ID}).` })
+    expect(page.asked.map((a) => a.what)).toContain(`GET ${PATH}`)
+    expect(page.view.findAll('[data-stop]').length).toBeGreaterThan(0)
+  })
+
   it('any more: says so, and what to do', async () => {
     const page = await open(failure(404, 'shared_plan_not_found'))
     await focused("This link doesn't work any more")

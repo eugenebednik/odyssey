@@ -22,6 +22,8 @@ import { formatClockRange, formatDate, toLocalTime } from '~/utils/time'
 // A day somebody sent as a link. It is "Your day" to look at: the stops and their times, without
 // anything to change, and without where it started, which a link never says.
 const props = defineProps<{ id: string }>()
+/** As it was sent, but for what a message adds to it: a full stop or a bracket at the end. */
+const id = props.id.replace(/[^A-Za-z0-9]+$/, '')
 const emit = defineEmits<{ title: [title: string] }>()
 
 const planner = usePlannerStore()
@@ -39,7 +41,7 @@ const trouble = ref<string | null>(null)
 async function load() {
   trouble.value = null
   try {
-    link.value = (await api.planLink(props.id)).sharedPlan
+    link.value = (await api.planLink(id)).sharedPlan
     emit('title', link.value.title)
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) gone.value = true

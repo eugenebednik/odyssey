@@ -2,8 +2,10 @@ import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import { h } from 'vue'
 import PlannerScreen from '~/components/PlannerScreen.vue'
+import MapCanvas from '~/components/MapCanvas.vue'
 import SheetHandle from '~/components/SheetHandle.vue'
-import { makeResponse, MARKET, SOHO } from '../fixtures'
+import TripScreen from '~/components/TripScreen.vue'
+import { makeResponse, makeTrip, MARKET, SOHO } from '../fixtures'
 import { focused, openPage, say, withList, words } from './page'
 
 /** Two places picked, and the day of them on screen. */
@@ -107,6 +109,17 @@ describe('the message', () => {
     expect(page.find('message').exists()).toBe(false)
   })
 
+  it('aMessageAboutTheDayStaysOnTheSteps', async () => {
+    const page = await openPage(TripScreen, { stored: { 'odyssey.trip.K7M2PQ4T': 'pass' }, answers: { '/v1/trips/K7M2PQ4T': { trip: makeTrip({ youAreHost: false }) } } }, { code: 'K7M2PQ4T' })
+    page.planner.tell({ text: "That change didn't work.", seconds: null, own: true })
+    await page.settle()
+    expect(page.find('message').exists()).toBe(false)
+    // What is about the trip, or about anything else, is said there.
+    page.planner.tell({ text: 'Ben joined the trip.', seconds: null })
+    await page.settle()
+    expect(words(page.find('message'))).toBe('Ben joined the trip.')
+  })
+
   it('is read out once, by the page', async () => {
     const page = await withList(await openPage(PlannerScreen))
     page.planner.tell({ text: 'Link copied.', seconds: 5 })
@@ -189,5 +202,26 @@ describe('the handle of the sheet', () => {
     await el.trigger('click')
     expect(el.emitted('drag')).toBeUndefined()
     expect(el.emitted('size')).toEqual([['full']])
+  })
+})
+
+describe('the free part of the map', () => {
+  it('is measured again when the finger lets go of a sheet that is already as low as it gets', async () => {
+    let panel = 565
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const [top, bottom] = this.classList.contains('ody-panel') ? [844 - panel, 844] : this.classList.contains('ody-top') ? [10, 62] : [0, 844]
+      return new DOMRect(0, top, 390, bottom! - top!)
+    })
+    const page = await withList(await openPage(PlannerScreen))
+    const map = await vi.waitFor(() => page.view.getComponent(MapCanvas))
+    const handle = page.view.getComponent(SheetHandle)
+    // The finger is still down, and the sheet has its last height: what is measured now does not count.
+    handle.vm.$emit('drag', 230)
+    panel = 230
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    expect(map.props('free').bottom).not.toBe(230)
+    handle.vm.$emit('size', 'map')
+    handle.vm.$emit('drag', null)
+    await vi.waitFor(() => expect(map.props('free').bottom).toBe(230))
   })
 })

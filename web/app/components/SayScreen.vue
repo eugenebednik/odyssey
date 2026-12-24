@@ -1,3 +1,10 @@
+<script lang="ts">
+import { lazy } from '~/lib/lazy'
+
+// Not on a first visit, where nothing is picked yet.
+const EarlierPlaces = lazy(() => import('~/components/EarlierPlaces.vue'), { quiet: true })
+</script>
+
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
@@ -11,6 +18,8 @@ import { yourPlaces } from '~/utils/format'
 
 // Step 1. The first visit has one question and nothing else: no map, no location, no settings.
 // Later, with a place, the three settings stand under it.
+defineProps<{ hot: string | null }>()
+defineEmits<{ hot: [id: string | null] }>()
 const planner = usePlannerStore()
 const first = computed(() => planner.place === null)
 const picked = computed(() => planner.picks.length)
@@ -20,11 +29,11 @@ const picked = computed(() => planner.picks.length)
   <div data-test="say">
     <div v-if="first" class="ody-brand"><span class="ody-logo" aria-hidden="true" />Odyssey</div>
     <h1 class="ody-h1" tabindex="-1">{{ picked > 0 ? 'What else do you feel like?' : 'What do you feel like doing?' }}</h1>
-    <p v-if="picked > 0" class="ody-sub ody-say-line">{{ yourPlaces(picked, 'stays', 'stay') }} in your day.</p>
+    <EarlierPlaces v-if="picked > 0" :rows="planner.pickedRows" :hot="hot" @hot="$emit('hot', $event)">{{ yourPlaces(picked, 'stays', 'stay') }} in your day.</EarlierPlaces>
     <p v-else-if="first" class="ody-sub ody-say-line">
       Say it in your own words. I'll show what's open nearby, you pick what you like, and I'll put it in order for your day.
     </p>
-    <SearchField class="ody-say-field" :words="planner.fieldWords" glow @search="planner.say" @begin="fetchAhead" />
+    <SearchField class="ody-say-field" :words="planner.fieldWords" :glow="!planner.bar.glows" @search="planner.say" @begin="fetchAhead" @type="planner.typeWords" />
     <p class="ody-mut ody-say-or">Or tap one:</p>
     <IdeaTiles :ideas="IDEAS" @pick="planner.say" @begin="fetchAhead" />
     <p v-if="first" class="ody-mut ody-say-foot">

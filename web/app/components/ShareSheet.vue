@@ -7,6 +7,7 @@ let copied = false
 import { computed, ref } from 'vue'
 import AppIcon, { type IconName } from '~/components/AppIcon.vue'
 import ChoiceSheet from '~/components/ChoiceSheet.vue'
+import { useLeaveSheet } from '~/composables/usePages'
 import { isTouch } from '~/lib/browserDeps'
 import { copyText } from '~/lib/clipboard'
 import { usePlannerStore } from '~/stores/planner'
@@ -17,6 +18,7 @@ import { useTripStore } from '~/stores/trip'
 // has to wait is dimmed rather than disabled: a disabled one would lose the focus.
 const planner = usePlannerStore()
 const trips = useTripStore()
+const { follow } = useLeaveSheet()
 
 /** Messages, WhatsApp, Mail: a phone has a menu for this. */
 const phone = isTouch() && typeof navigator.share === 'function'
@@ -98,8 +100,8 @@ async function savePdf() {
 }
 
 // — a trip —
-/** Whoever has started a trip goes together already, and the day has a way to open it. */
-const hosting = computed(() => trips.trip?.youAreHost === true)
+/** Whoever has started a trip goes together already: a second one would leave the others in the first. */
+const hosted = computed(() => (trips.trip?.youAreHost && trips.running ? `/t/${encodeURIComponent(trips.running.code)}` : null))
 function goTogether() {
   if (!waits.value) planner.openSheet(trips.isSignedIn ? 'tripName' : 'signIn')
 }
@@ -111,7 +113,12 @@ function goTogether() {
     <p v-if="wrong" class="ody-wrong" data-test="share-wrong">{{ wrong }}</p>
     <button type="button" class="btn glow ody-send" :aria-disabled="waits || planner.linking" data-test="send-link" @click="send"><AppIcon name="link" />{{ sendText }}</button>
     <ul class="ody-list">
-      <li v-if="!hosting">
+      <li v-if="hosted">
+        <a :href="hosted" class="ody-list-row" data-test="open-trip" @click="follow($event, hosted)">
+          <AppIcon name="group" /><span>Open your group trip<small>{{ trips.running!.name }}</small></span><AppIcon name="forward" small />
+        </a>
+      </li>
+      <li v-else>
         <button type="button" class="ody-list-row" :aria-disabled="waits" data-test="go-together" @click="goTogether">
           <AppIcon name="group" />
           <span>Go together as a group<small>Everyone sees this day and, if they want, each other on the map.{{ trips.isSignedIn ? '' : " You sign in, they don't." }}</small></span>

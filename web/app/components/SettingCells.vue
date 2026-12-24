@@ -10,7 +10,8 @@ const props = defineProps<{ day?: boolean }>()
 const planner = usePlannerStore()
 
 const cells = computed<{ sheet: Sheet; name: string; value: string; planned?: boolean }[]>(() => {
-  const when = { sheet: 'when' as const, name: 'When', value: planner.whenCell.text, planned: planner.whenCell.planned }
+  const { text, planned } = props.day ? planner.dayCell : planner.whenCell
+  const when = { sheet: 'when' as const, name: 'When', value: text, planned }
   if (props.day) return [when, { sheet: 'mode', name: 'Getting around', value: TRAVEL_LABEL[planner.mode] }]
   return [{ sheet: 'where', name: 'Where', value: planner.whereText || 'Near you' }, when, { sheet: 'reach', name: 'How far', value: planner.howFarText }]
 })

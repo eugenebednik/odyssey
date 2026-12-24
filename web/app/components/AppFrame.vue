@@ -102,17 +102,23 @@ function measure() {
 
 let sizes: ResizeObserver | undefined
 let settled: ReturnType<typeof setTimeout> | undefined
+function settle() {
+  clearTimeout(settled)
+  settled = setTimeout(() => {
+    measure()
+    keepPlace()
+  }, 80)
+}
+// Pulled all the way, the sheet has its new height while the finger still holds it, and changes no more
+// when it lets go.
+watch(held, (height) => {
+  if (height === null) settle()
+})
 onMounted(() => {
   measure()
   if (typeof ResizeObserver === 'undefined') return
   // Once it stands still: a map that follows every frame of a moving sheet is busy for nothing.
-  sizes = new ResizeObserver(() => {
-    clearTimeout(settled)
-    settled = setTimeout(() => {
-      measure()
-      keepPlace()
-    }, 80)
-  })
+  sizes = new ResizeObserver(settle)
   for (const el of [root.value, top.value, panel.value]) if (el) sizes.observe(el)
 })
 onBeforeUnmount(() => {
@@ -225,6 +231,9 @@ async function answer(how: 'undo' | 'retry') {
   if (at) reveal(at)
 }
 
+/** What is about the person's own day waits until they are back there: "Undo" would do nothing they could see. */
+const message = computed(() => (planner.message?.own && !planner.onSteps ? null : planner.message))
+
 defineExpose({ show, showMap })
 </script>
 
@@ -236,8 +245,8 @@ defineExpose({ show, showMap })
         <div class="ody-hairline" aria-hidden="true" />
         <SheetHandle v-if="shape === 'sheet' && !wide" :size="size" :heights="heights" @size="size = $event" @drag="held = $event" />
         <div ref="body" class="ody-body" data-scroll @scroll.passive="onScroll"><slot /></div>
-        <footer v-if="slots.bar || planner.message" class="ody-foot">
-          <MessageStrip v-if="planner.message" :message="planner.message" @undo="answer('undo')" @retry="answer('retry')" />
+        <footer v-if="slots.bar || message" class="ody-foot">
+          <MessageStrip v-if="message" :message="message" @undo="answer('undo')" @retry="answer('retry')" />
           <slot name="bar" />
         </footer>
       </main>
@@ -323,6 +332,14 @@ defineExpose({ show, showMap })
 @media (max-width: 13.5em) {
   .is-sheet > .ody-column > .ody-panel, .is-sheet.is-map > .ody-column > .ody-panel { height: 100dvh; }
   .is-content > .ody-column > .ody-panel { max-height: none; }
+}
+/* A small window, or a page enlarged to twice its size: step bar, panel and button scroll away together. */
+@media (max-width: 699px) and (max-height: 400px) {
+  .ody-column { display: block; overflow-y: auto; }
+  .ody-column > .ody-top { margin-bottom: 8px; }
+  .ody-frame > .ody-column > .ody-panel, .is-sheet.is-map > .ody-column > .ody-panel, .is-sheet.is-full > .ody-column > .ody-panel { height: auto !important; max-height: none; }
+  .ody-body { overflow: visible; }
+  .ody-handle { display: none; }
 }
 @media (max-width: 380px) { .ody-h1:not(.is-small) { font-size: 1.3125rem; } }
 </style>

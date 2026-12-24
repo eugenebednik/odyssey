@@ -20,7 +20,7 @@ defineProps<{
   /** Its pin is pointed at. */
   hot?: boolean
 }>()
-defineEmits<{ open: []; stay: [by: number]; move: [by: 1 | -1]; first: []; remove: []; hot: [on: boolean] }>()
+defineEmits<{ open: []; stay: [by: number]; move: [by: 1 | -1]; first: []; time: []; remove: []; hot: [on: boolean] }>()
 </script>
 
 <template>
@@ -45,7 +45,9 @@ defineEmits<{ open: []; stay: [by: number]; move: [by: 1 | -1]; first: []; remov
       <div v-if="row.warning" class="ody-stop-warning" data-test="stop-warning">
         <p><AppIcon name="clock" small />{{ row.warning }}</p>
         <button v-if="editable && row.warningFix === 'goFirst'" type="button" class="ody-link" data-test="stop-fix" @click="$emit('first')">Go here first</button>
-        <button v-else-if="editable && row.warningFix === 'remove'" type="button" class="ody-link" data-test="stop-fix" @click="$emit('remove')">Remove it</button>
+        <button v-else-if="editable && row.warningFix === 'anotherTime'" type="button" class="ody-link" data-test="stop-fix" @click="$emit('time')">Choose another time</button>
+        <!-- Opened, it has "Remove" already. -->
+        <button v-else-if="editable && row.warningFix === 'remove' && !row.open" type="button" class="ody-link" data-test="stop-fix" @click="$emit('remove')">Remove it</button>
       </div>
       <div v-if="editable && row.open" class="ody-stop-edit" data-test="stop-edit">
         <p v-if="row.stop.note">{{ row.stop.note }}</p>
@@ -69,7 +71,7 @@ defineEmits<{ open: []; stay: [by: number]; move: [by: 1 | -1]; first: []; remov
 .ody-stop.is-open { margin: 4px 0; padding: 10px 10px 12px; background: #1b1d2d; box-shadow: inset 0 0 0 1px rgba(145, 132, 217, 0.6); }
 .ody-stop-main { display: flex; align-items: flex-start; gap: 0.875rem; width: 100%; min-height: 2.75rem; border-radius: 12px; }
 .ody-stop.is-open::before { display: none; }
-.ody-stop .ody-badge { position: relative; background: #191b29; box-shadow: 0 0 0 1px var(--ody-accent), 0 0 12px rgba(145, 132, 217, 0.35); }
+.ody-stop .ody-badge { position: relative; background: #191b29; box-shadow: 0 0 0 1px var(--ody-accent); }
 /* As its pin does. */
 .ody-stop.is-hot .ody-badge { background: var(--ody-accent); color: var(--ody-canvas); }
 .ody-stop-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }

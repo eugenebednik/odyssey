@@ -244,6 +244,13 @@ describe('the switch', () => {
     expect(read(page.find('switch'))).toBe('Show me on the map Off. The others see only your name.')
   })
 
+  it('after a reload it is off, and says how long the others still see the last place', async () => {
+    const page = await openTrip(on())
+    expect(read(page.find('switch'))).toBe('Show me on the map Off since this page was loaded again. The others see your last place until 12:45\u202fPM.'.replace(/\s/g, ' '))
+    expect(page.find('switch').attributes('aria-checked')).toBe('false')
+    expect(posts(page, `PUT ${PATH}/me/position`)).toHaveLength(0)
+  })
+
   it('a second press takes back the first while it is still looking', async () => {
     const page = await openTrip(asGuest(), { answers: { [`${PATH}/me/position`]: { trip: asGuest() } } })
     await page.press('switch')

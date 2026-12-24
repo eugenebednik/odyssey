@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { importLibrary, setOptions } from '@googlemaps/js-api-loader'
-import { h, onBeforeUnmount, onMounted, ref, render, watch, type VNode } from 'vue'
+import { computed, h, onBeforeUnmount, onMounted, ref, render, watch, type VNode } from 'vue'
 import MemberPin from '~/components/MemberPin.vue'
 import PlacePin from '~/components/PlacePin.vue'
 import RadarOverlay from '~/components/RadarOverlay.vue'
@@ -30,6 +30,11 @@ const ACCENT = '#9184d9'
 const CLOSEST_METERS = 300
 
 const el = ref<HTMLElement | null>(null)
+/**
+ * Google's logo and its line of text stand at the bottom of the map, and have to be seen. So the map
+ * ends where a phone's sheet begins, instead of going on behind it.
+ */
+const inside = computed<Padding>(() => ({ ...props.free, bottom: 0 }))
 const tracker = createCameraTracker()
 let map: google.maps.Map | null = null
 let Overlay: (new (position: google.maps.LatLngLiteral, el: HTMLElement) => HtmlOverlay) | null = null
@@ -121,7 +126,7 @@ function place() {
   if (!any) return
   const { scene } = props
   const pixel = (at: Coordinates | undefined) => (at ? any.containerPixel(toLiteral(at)) : null)
-  placed = layoutPins(scene, (i) => pixel(scene.pins[i]), pixel(scene.marks[0]?.at), mapSize(), props.free)
+  placed = layoutPins(scene, (i) => pixel(scene.pins[i]), pixel(scene.marks[0]?.at), mapSize(), inside.value)
   draw()
 }
 
@@ -151,7 +156,7 @@ function frame() {
   if (least) bounds.union(least)
   tracker.beginProgrammatic()
   tracker.reset()
-  map.fitBounds(bounds, fitPadding(props.free, mapSize()))
+  map.fitBounds(bounds, fitPadding(inside.value, mapSize()))
 }
 
 function zoomBy(levels: number) {
@@ -211,7 +216,7 @@ watch(() => props.scene.step, frame)
 watch(() => props.scene.focus, (focus) => {
   if (focus !== null || !tracker.panned.value) frame()
 })
-watch(() => props.free, () => (tracker.panned.value ? place() : frame()))
+watch(() => props.free, () => (tracker.panned.value ? place() : frame()), { flush: 'post' })
 watch(() => props.scene, (scene, before) => {
   if (scene.path !== before.path || scene.sketch !== before.sketch) drawPath()
   // What is new or more important than it was gets its place at once.
@@ -235,7 +240,7 @@ defineExpose({
 </script>
 
 <template>
-  <div ref="el" class="ody-live" data-test="google-map" />
+  <div ref="el" class="ody-live" :style="{ bottom: `${free.bottom}px` }" data-test="google-map" />
 </template>
 
 <style scoped>

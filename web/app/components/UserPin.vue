@@ -15,7 +15,7 @@ defineProps<{ label: string }>()
 .ody-mark { position: absolute; width: 0; height: 0; z-index: 4; pointer-events: none; }
 .ody-mark > b {
   position: absolute; left: -7px; top: -7px; width: 14px; height: 14px; border-radius: 50%; background: #fff;
-  box-shadow: 0 0 0 4px rgba(145, 132, 217, 0.45), 0 0 18px rgba(145, 132, 217, 0.9);
+  box-shadow: 0 0 0 4px rgba(145, 132, 217, 0.6);
 }
 .ody-mark > span {
   position: absolute; left: 0; top: 12px; transform: translateX(-50%); padding: 1px 7px; border-radius: 7px; background: var(--ody-text); color: var(--ody-canvas);

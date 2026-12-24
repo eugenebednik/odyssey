@@ -125,7 +125,7 @@ export interface Venue {
   ratingCount: number | null
   priceLevel: number | null
   hours: VenueHours
-  googleMapsUrl: string
+  googleMapsUrl: string | null
   websiteUrl: string | null
 }
 
@@ -332,6 +332,8 @@ export interface TripPlan {
   mode?: TravelMode | null
   /** The zone the times are in, from `POST /v1/context`. It decides which stop is next. */
   timeZone?: string | null
+  /** When the day sets off. A day that does so shortly before midnight has its first stop on the next morning. */
+  startTime?: string | null
   stops: TripStop[]
 }
 

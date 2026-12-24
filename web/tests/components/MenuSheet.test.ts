@@ -119,7 +119,7 @@ describe('the account', () => {
     const page = await open({ stored: SIGNED_IN })
     await page.press('delete-account')
     await focused('Delete your account?')
-    expect(words(page.find('sheet'))).toBe("Delete your account?Your account and the trips you started are deleted at once. This can't be undone.Keep my accountDelete it")
+    expect(words(page.find('sheet'))).toBe("Delete your account?Your account and the trips you started are deleted at once, and you leave the trips you joined. This can't be undone.Keep my accountDelete it")
     expect(glowing(page)).toEqual([])
     await page.press('keep-account')
     expect(page.asked.map((a) => a.what)).not.toContain('DELETE /v1/me')
@@ -176,14 +176,15 @@ describe('"Go together as a group"', () => {
     await page.press('sign-in-apple')
     await focused('What should we call the trip?')
     expect(words(page.find('sheet'))).toBe('What should we call the trip?Your friends see this name.Start the trip')
-    expect((page.find('trip-name').element as HTMLInputElement).value).toBe('SoHo, Dec 23')
+    expect((page.find('trip-name').element as HTMLInputElement).value).toBe('A day out, Dec 23')
     await page.view.get('#ody-trip-form').trigger('submit')
     await page.settle()
     expect(window.location.pathname).toBe(`/t/${CODE}`)
     const put = page.asked.find((a) => a.what === `PUT ${PATH}/plan`)!.body as { title: string; plan: { stops: { name: string }[] } }
     expect(put.plan.stops).toHaveLength(2)
-    // Where the day starts is nobody's business.
-    expect(JSON.stringify(put)).not.toContain('start')
+    // Where the day starts is nobody's business; when it does is a time and says no place.
+    expect(Object.keys(put.plan).sort()).toEqual(['date', 'mode', 'startTime', 'stops', 'timeZone'])
+    expect(JSON.stringify(put)).not.toContain('origin')
   })
 
   it('takes the suggested name when the field was emptied', async () => {
@@ -193,7 +194,7 @@ describe('"Go together as a group"', () => {
     await page.find('trip-name').setValue('  ')
     await page.view.get('#ody-trip-form').trigger('submit')
     await page.settle()
-    expect(page.asked.find((a) => a.what === 'POST /v1/trips')?.body).toEqual({ name: 'SoHo, Dec 23' })
+    expect(page.asked.find((a) => a.what === 'POST /v1/trips')?.body).toEqual({ name: 'A day out, Dec 23' })
   })
 
   it('stays, with the name as it was typed, when it did not work', async () => {

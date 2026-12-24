@@ -13,6 +13,7 @@ export function defaultUnits(locale: string | undefined | null): Units {
 export const METERS_PER_KM = 1000
 export const METERS_PER_MILE = 1609.344
 const FEET_PER_METER = 3.28084
+const FEET_PER_MILE = 5280
 
 /** "1 place", "4 places". */
 export function plural(n: number, one: string, many = `${one}s`): string {
@@ -24,14 +25,12 @@ export const yourPlaces = (count: number, one: string, many: string) => (count =
 
 const trimNumber = (n: number, digits = 1) => String(Number(n.toFixed(digits)))
 
+/** Rounded first, so that nothing is "1000 m" away. */
 export function formatDistance(meters: number, unit: DistanceUnit): string {
-  if (unit === 'km') {
-    if (meters < 1000) return `${Math.max(10, Math.round(meters / 10) * 10)} m`
-    return `${trimNumber(meters / METERS_PER_KM)} km`
-  }
-  const miles = meters / METERS_PER_MILE
-  if (miles < 0.1) return `${Math.max(10, Math.round((meters * FEET_PER_METER) / 10) * 10)} ft`
-  return `${trimNumber(miles)} mi`
+  const toTen = (n: number) => Math.max(10, Math.round(n / 10) * 10)
+  if (unit === 'km') return toTen(meters) < METERS_PER_KM ? `${toTen(meters)} m` : `${trimNumber(meters / METERS_PER_KM)} km`
+  const feet = toTen(meters * FEET_PER_METER)
+  return feet < FEET_PER_MILE / 10 ? `${feet} ft` : `${trimNumber(Math.max(0.1, meters / METERS_PER_MILE))} mi`
 }
 
 /** "45 min", "1 h", "1 h 15 min". */
@@ -57,6 +56,14 @@ export function whenText(chosen: LocalTime | null, now: LocalTime, format: TimeF
   const ahead = dayNumber(day) - dayNumber(datePart(now))
   const name = ahead === 0 ? 'Today' : ahead === 1 ? 'Tomorrow' : ahead > 1 && ahead < 7 ? weekdayName(day).slice(0, 3) : monthDay(day)
   return `${name}, ${formatClock(timePart(chosen), format)}`
+}
+
+/** When a day starts, which can be over: "Today, 3:25 PM", "Yesterday, 12:10 PM", "Sat, Dec 26, 9 AM". */
+export function startText(start: LocalTime, now: LocalTime, format: TimeFormat): string {
+  const day = datePart(start)
+  const ahead = dayNumber(day) - dayNumber(datePart(now))
+  const name = ahead === 0 ? 'Today' : ahead === 1 ? 'Tomorrow' : ahead === -1 ? 'Yesterday' : formatDate(day)
+  return `${name}, ${formatClock(timePart(start), format)}`
 }
 
 /** The same inside a sentence: "Hours are for tomorrow, 10 AM." */

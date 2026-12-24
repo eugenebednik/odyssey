@@ -123,7 +123,7 @@ const settings = computed<Setting[]>(() => [
   </ChoiceSheet>
 
   <ChoiceSheet v-else title="Delete your account?">
-    <p class="ody-sub">Your account and the trips you started are deleted at once. This can't be undone.</p>
+    <p class="ody-sub">Your account and the trips you started are deleted at once, and you leave the trips you joined. This can't be undone.</p>
     <p v-if="planner.keptUntil" class="ody-sub ody-menu-also">This also clears the day kept in this browser.</p>
     <p v-if="trips.error" class="ody-wrong" role="alert" data-test="delete-wrong">Your account is still there. {{ trips.error }}</p>
     <template #foot>

@@ -75,7 +75,7 @@ h1:focus, h2:focus { outline: none; }
 .ody-brand { display: flex; align-items: center; gap: 0.625rem; margin-bottom: 0.75rem; font-size: 1rem; font-weight: 500; }
 .ody-logo {
   flex: none; display: grid; place-items: center; width: 1.375rem; height: 1.375rem; border-radius: 50%;
-  border: 1.5px solid var(--ody-accent); box-shadow: 0 0 14px rgba(145, 132, 217, 0.5);
+  border: 1.5px solid var(--ody-accent);
 }
 .ody-logo::after { content: ""; width: 36%; height: 36%; border-radius: 50%; background: var(--ody-accent); }
 
@@ -127,7 +127,7 @@ h1:focus, h2:focus { outline: none; }
   background: rgba(35, 37, 50, 0.75); border: 1px solid rgba(145, 132, 217, 0.34); border-radius: 14px; outline: none;
 }
 .ody-input::placeholder { color: var(--ody-muted); opacity: 1; }
-.ody-input:focus { border-color: var(--ody-accent); box-shadow: 0 0 0 1px var(--ody-accent), 0 0 34px rgba(145, 132, 217, 0.22); }
+.ody-input:focus { border-color: var(--ody-accent); box-shadow: 0 0 0 1px var(--ody-accent); }
 /* A field with its button inside; from large text on the button stands under it. */
 .ody-field { position: relative; display: flex; align-items: center; }
 .ody-field > .ody-input { padding-right: var(--ody-field-button, 6.5rem); }
@@ -193,6 +193,16 @@ h1:focus, h2:focus { outline: none; }
   flex: none; display: grid; place-items: center; width: 1.875rem; height: 1.875rem; border-radius: 9px; background: #262837; color: var(--ody-text-2);
 }
 .ody-badge.is-on { background: transparent; box-shadow: inset 0 0 0 1.5px var(--ody-accent); color: var(--ody-accent-300); }
+
+/* Windows with high contrast draws no shadows and no tints. What is chosen, switched on, or a box of its own then has a border. */
+@media (forced-colors: active) {
+  .ody-glass, .ody-row, .ody-cells > div, .ody-stay, .ody-switch, .ody-either, .ody-stop.is-open, .ody-strip, .ody-problem, .ody-badge, .ody-step > i { border: 1px solid CanvasText; }
+  .ody-option[aria-pressed="true"], .ody-either > button[aria-pressed="true"], .ody-add[aria-pressed="true"], .ody-badge.is-on, .ody-step.is-now > i, .btn.glow { border: 3px solid Highlight; }
+  .ody-switch > i { border: 2px solid ButtonText; }
+  .ody-switch > i::after { left: 2px; top: 2px; background: ButtonText; forced-color-adjust: none; }
+  .ody-switch[aria-checked="true"] > i { border-color: Highlight; background: Highlight; forced-color-adjust: none; }
+  .ody-switch[aria-checked="true"] > i::after { left: 22px; background: Canvas; }
+}
 
 @keyframes ody-shimmer { from { background-position: 200% 0; } to { background-position: 0 0; } }
 @keyframes ody-up { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }

@@ -58,6 +58,7 @@ export function sharedDayFrom(response: PlanResponse, timeZone: string | null): 
     date: response.date,
     mode: response.mode,
     timeZone,
+    startTime: response.startTime,
     stops: response.stops.map((stop) => ({
       name: stop.name.slice(0, 120),
       kind: stop.kind.slice(0, 80),

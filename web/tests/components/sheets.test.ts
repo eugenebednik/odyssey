@@ -129,7 +129,7 @@ describe('a place far from what is picked', () => {
   it('is a question: nothing that was picked goes without one', async () => {
     const page = await far()
     expect(page.find('sheet').get('h2').text()).toBe('Start a new day in Alfama?')
-    expect(page.find('sheet').text()).toContain('Alfama is far from the 2 places you picked in New York. A day can only be in one area.')
+    expect(page.find('sheet').text()).toContain('Alfama is far from the 2 places you picked in New York. A day can only be in one area, so a new day there removes your 2 places.')
     await page.press('keep-day')
     expect(page.planner.picks).toHaveLength(2)
     expect(page.find('cell-where').text()).toBe('Where: SoHo')
@@ -142,6 +142,10 @@ describe('a place far from what is picked', () => {
     expect(page.planner.picks).toHaveLength(0)
     expect(page.view.get('h1').text()).toBe('3 places near Alfama')
     expect(searches(page)[1]!.body).toMatchObject({ query: 'museums' })
+    expect(words(page.find('message'))).toBe('New day in Alfama.Undo')
+    await page.press('undo')
+    expect(page.planner.picks).toHaveLength(2)
+    expect(page.view.get('h1').text()).toBe('3 places near SoHo')
   })
 })
 

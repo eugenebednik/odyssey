@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError } from '~/lib/apiClient'
-import { createGroupTrip, LOST_AFTER_MS, type TripDeps } from '~/lib/groupTrip'
+import { createGroupTrip, LOST_AFTER_MS, type KnownTrip, type TripDeps } from '~/lib/groupTrip'
 import type { Message, PermissionState } from '~/lib/planner'
 import type { Account, MemberRoute, SharedPlan, Trip, TripMember, TripPlan } from '~/types/api'
 import { ANA, DATE, makeMember, makeTrip, NEW_YORK_ZONE, SOHO } from '../fixtures'
@@ -92,7 +92,7 @@ function setup(options: Options = {}) {
       server.place(null)
       return answer()
     }),
-    leaveTrip: vi.fn(async () => ({ left: true })),
+    leaveTrip: vi.fn(async (..._: string[]) => ({ left: true })),
     endTrip: vi.fn(async () => ({ ended: true })),
     sharePlan: vi.fn(async (_code: string, _pass: string, title: string, plan: TripPlan) => {
       server.trip.sharedPlan = { title, setBy: 'Ana', setAt: new Date(now).toISOString(), plan }
@@ -114,6 +114,7 @@ function setup(options: Options = {}) {
 
   const passes = new Map<string, string>()
   let left: { code: string, name: string } | null = null
+  let last: KnownTrip | null = null
   const watches = new Set<{ onFix: (fix: typeof FIX) => void, onError: (err: unknown) => void }>()
   const timers = new Map<number, () => void>()
   const deadlines = new Map<number, () => void>()
@@ -131,9 +132,11 @@ function setup(options: Options = {}) {
     passes: {
       read: (code) => passes.get(code) ?? null,
       write: (code, pass) => void (pass === null ? passes.delete(code) : passes.set(code, pass)),
+      codes: () => [...passes.keys()],
       clear: () => passes.clear(),
     },
     leftTrips: { read: () => left, write: (trip) => void (left = trip) },
+    openTrip: { read: () => last, write: (trip) => void (last = trip) },
     here: () => where.here,
     travelMode: () => 'walk',
     timeFormat: () => '12h',
@@ -158,6 +161,7 @@ function setup(options: Options = {}) {
     trip, api, deps, server, passes, told, timers, deadlines, where,
     texts: () => told.map((m) => m.text),
     left: () => left,
+    last: () => last,
     watching: () => watches.size,
     fix: (fix = FIX) => watches.forEach((w) => w.onFix(fix)),
     lose: (code: number, message = 'x') => watches.forEach((w) => w.onError({ code, message })),
@@ -625,12 +629,29 @@ describe('the switch "Show me on the map"', () => {
     expect(t.trip.switchState.value).toBe('paused')
   })
 
+  // After a reload the server still has it for five minutes, and nobody sends a new one.
+  it('anOldPositionIsNotOn', async () => {
+    const t = setup()
+    t.server.place(FIX)
+    t.passes.set(CODE, 'pass-host')
+    await t.trip.open(CODE)
+    expect(t.trip.switchState.value).toBe('old')
+    expect(t.trip.seenUntil.value).toMatch(/^\d{1,2}:35\s[AP]M$/)
+    // Turned on, it is a new position again.
+    await t.trip.startSharing()
+    expect(t.trip.switchState.value).toBe('on')
+    t.fix()
+    await settle()
+    expect(t.api.putPosition).toHaveBeenCalledTimes(1)
+    await t.trip.stopSharing()
+    expect(t.trip.switchState.value).toBe('off')
+  })
+
   it('after a reload nothing starts by itself, and what the others still see can be erased', async () => {
     const t = setup()
     t.server.place(FIX)
     t.passes.set(CODE, 'pass-host')
     await t.trip.open(CODE)
-    expect(t.trip.switchState.value).toBe('on')
     t.trip.stopWatching()
     t.trip.resumeSharing()
     await t.tick()
@@ -1160,6 +1181,132 @@ describe('a message stays until it has been dealt with', () => {
   })
 })
 
+describe('after a reload', () => {
+  /** The same browser, and the page loaded again. */
+  async function again(before: ReturnType<typeof setup>, options: Options = {}, prepare: (t: ReturnType<typeof setup>) => void = () => {}) {
+    const t = setup({ ...options, trip: before.server.trip })
+    for (const [code, pass] of before.passes) t.passes.set(code, pass)
+    t.deps.openTrip.write(before.last())
+    prepare(t)
+    void t.trip.restore()
+    await settle()
+    return t
+  }
+
+  it('aTripIsFoundAgainAfterAReload', async () => {
+    for (const before of [await hosting(), await guest()]) {
+      const t = await again(before)
+      expect(t.trip.running.value).toEqual({ code: CODE, name: 'SoHo, Dec 23' })
+      expect(t.trip.trips.value.map((trip) => trip.code)).toEqual([CODE])
+      // Nobody asked for it: no page, no word, no way to pay for, and above all no position.
+      expect([t.trip.viewing.value, t.texts(), t.trip.error.value, t.watching()]).toEqual([false, [], null, 0])
+      expect(t.api.memberRoute).not.toHaveBeenCalled()
+      await t.trip.open(CODE)
+      expect([t.trip.trip.value?.code, t.trip.joining.value]).toEqual([CODE, null])
+    }
+    // Without a signal its name is known all the same, and the next look finds it.
+    const offlineNow = await again(await hosting(), {}, (t) => t.api.trip.mockImplementationOnce(offline))
+    expect([offlineNow.trip.running.value?.code, offlineNow.trip.trip.value, offlineNow.trip.error.value]).toEqual([CODE, null, null])
+    await offlineNow.trip.refresh()
+    expect(offlineNow.trip.trip.value?.code).toBe(CODE)
+    // Left, or over meanwhile: there is nothing to find.
+    const left = await hosting()
+    await left.trip.leave()
+    expect((await again(left)).trip.running.value).toBeNull()
+    for (const answer of [ended, gone]) {
+      const over = await again(await hosting(), {}, (t) => t.api.trip.mockImplementationOnce(answer))
+      expect([over.trip.running.value, over.last(), over.passes.size, over.texts()]).toEqual([null, null, 0, []])
+    }
+  })
+
+  it('aTripWhoseDayHasPassedIsNotRunning', async () => {
+    const t = await guest()
+    expect(t.trip.running.value?.code).toBe(CODE)
+    t.pass(11 * 3_600_000) // half past midnight at the place
+    await t.tick()
+    expect(t.trip.running.value).toBeNull()
+    // It is still in the list of trips, for somebody who wants to look.
+    expect(t.trip.trips.value.map((trip) => trip.code)).toEqual([CODE])
+    // After a reload it does not flash up either, before the server has said anything.
+    const later = await again(t, {}, (next) => {
+      next.pass(11 * 3_600_000)
+      next.api.trip.mockImplementationOnce(offline)
+    })
+    expect(later.trip.running.value).toBeNull()
+    // Another day for the group brings it back.
+    later.server.trip.sharedPlan = { ...PLAN, setAt: '2026-12-24T09:00:00Z', plan: { ...DAY, date: '2026-12-24' } }
+    await later.trip.refresh()
+    expect(later.trip.running.value?.code).toBe(CODE)
+
+    // A trip without a day has none that could pass.
+    const open = await hosting()
+    open.pass(48 * 3_600_000)
+    await open.tick()
+    expect(open.trip.running.value?.code).toBe(CODE)
+  })
+
+  it('the page of a trip asks for its own one only', async () => {
+    const t = setup()
+    t.passes.set('AAAA2222', 'pass-1').set(CODE, 'pass-2')
+    t.deps.openTrip.write({ code: 'AAAA2222', name: 'Porto' })
+    void t.trip.restore()
+    await t.trip.open(CODE)
+    await settle()
+    expect(t.api.trip.mock.calls.map(([code]) => code)).toEqual([CODE])
+    expect(t.last()?.code).toBe(CODE)
+  })
+})
+
+describe('two trips, one after the other', () => {
+  const PORTO = 'AAAA2222'
+  const porto = () => ({ trip: makeTrip({ code: PORTO, name: 'Porto' }) })
+
+  it('onlyTheTripOpenedLastCounts', async () => {
+    const t = setup()
+    t.passes.set(CODE, 'pass-1').set(PORTO, 'pass-2')
+    const slow = later<{ trip: Trip }>()
+    t.api.trip.mockImplementationOnce(() => slow.promise)
+    const first = t.trip.open(CODE)
+    t.api.trip.mockImplementation(async () => porto())
+    await t.trip.open(PORTO)
+    slow.resolve({ trip: makeTrip() })
+    await first
+    await settle()
+    expect([t.trip.trip.value?.code, t.trip.opening.value, t.last()?.code]).toEqual([PORTO, false, PORTO])
+  })
+
+  it('nor does what went wrong with the first', async () => {
+    for (const answer of [ended, gone, offline]) {
+      const t = setup()
+      t.passes.set(CODE, 'pass-1').set(PORTO, 'pass-2')
+      const slow = later<void>()
+      t.api.trip.mockImplementationOnce(() => slow.promise.then(answer))
+      const first = t.trip.open(CODE)
+      t.api.trip.mockImplementation(async () => porto())
+      await t.trip.open(PORTO)
+      slow.resolve()
+      await first
+      await settle()
+      expect([t.trip.trip.value?.code, t.trip.dead.value, t.trip.joining.value, t.trip.error.value, t.texts()]).toEqual([PORTO, false, null, null, []])
+      expect(t.passes.has(CODE)).toBe(answer === offline)
+    }
+  })
+
+  it('joined all the same, after they had gone on to another: the pass is kept', async () => {
+    const t = setup()
+    t.passes.set(PORTO, 'pass-2')
+    const slow = later<{ trip: Trip, tripToken: string }>()
+    t.api.joinTrip.mockImplementationOnce(() => slow.promise)
+    const first = t.trip.join(CODE, 'Ben')
+    t.api.trip.mockImplementation(async () => porto())
+    await t.trip.open(PORTO)
+    slow.resolve({ trip: makeTrip(), tripToken: 'pass-guest' })
+    await first
+    expect(t.trip.trip.value?.code).toBe(PORTO)
+    expect(t.passes.get(CODE)).toBe('pass-guest')
+  })
+})
+
 describe('the account', () => {
   it('is picked up from the last visit, with its trips', async () => {
     const t = setup({ signedIn: true, mine: [makeTrip()] })
@@ -1305,6 +1452,22 @@ describe('signing out leaves nothing behind for the next person', () => {
     t.trip.forgetPerson()
     expect([t.trip.account.value, t.trip.trip.value, t.passes.size]).toEqual([null, null, 0])
     expect(t.deps.forgetDay).not.toHaveBeenCalled()
+  })
+
+  it('deletingTheAccountLeavesEveryTrip', async () => {
+    const t = await signedInHost()
+    // Joined before signing in: the server does not know that this is the same person.
+    t.passes.set('AAAA2222', 'pass-old')
+    const order: string[] = []
+    t.api.deleteAccount.mockImplementationOnce(async () => void order.push('account'))
+    t.api.leaveTrip.mockImplementation(async (...[code, pass]: string[]) => {
+      order.push(`${code} ${pass}`)
+      if (code === CODE) await gone() // went with the account
+      return { left: true }
+    })
+    await t.trip.deleteAccount()
+    expect(order).toEqual(['account', `${CODE} pass-host`, 'AAAA2222 pass-old'])
+    expect([t.passes.size, t.last(), t.trip.running.value, t.texts()]).toEqual([0, null, null, []])
   })
 
   it('so does deleting the account, once it has really happened', async () => {

@@ -9,7 +9,7 @@ import { useTripStore } from '~/stores/trip'
 const planner = usePlannerStore()
 const trips = useTripStore()
 
-const STATES: Record<SwitchState, { title: string; line: string; on: boolean; waits?: boolean; warns?: boolean }> = {
+const STATES: Record<Exclude<SwitchState, 'old'>, { title: string; line: string; on: boolean; waits?: boolean; warns?: boolean }> = {
   off: { title: 'Show me on the map', line: 'Off. The others see only your name.', on: false },
   waiting: { title: 'Show me on the map', line: 'Finding you. Nobody sees you yet.', on: false, waits: true },
   on: { title: "You're on the map", line: 'The others see you while this page is open.', on: true },
@@ -20,7 +20,10 @@ const STATES: Record<SwitchState, { title: string; line: string; on: boolean; wa
   },
   stuck: { title: "You're still on the map", line: "I couldn't take you off. Trying again.", on: true, warns: true },
 }
-const now = computed(() => STATES[trips.switchState])
+const now = computed(() => {
+  if (trips.switchState !== 'old') return STATES[trips.switchState]
+  return { ...STATES.off, line: `Off since this page was loaded again. The others see your last place until ${trips.seenUntil}.` }
+})
 
 function press() {
   // While it is still looking, a second press takes back the first.

@@ -20,7 +20,7 @@ const making = computed(() => planner.dayWork === 'making')
 /** The times around the stops are those from before a change by hand. */
 const dim = computed(() => planner.draft !== null)
 /** "Share this day" glows at the bottom, or "Share" stands at the top. Never both. */
-const canShare = computed(() => ['directions', 'directionsBack', 'sendToGroup'].includes(planner.mainAction?.kind ?? ''))
+const canShare = computed(() => ['directions', 'directionsBack', 'sendToGroup', 'newDay'].includes(planner.mainAction?.kind ?? ''))
 
 /** What is shown is not what was asked for: said in words. */
 const old = computed(() => {
@@ -121,7 +121,7 @@ function remove(id: string) {
         <ol>
           <DayStop
             v-for="row in planner.stopRows" :key="row.stop.id" :row="row" :editable="planner.canEdit" :hot="hot === row.stop.id" @open="planner.openStop(row.stop.id)"
-            @stay="planner.changeStay(row.stop.id, $event)" @move="move(row.stop.id, $event)" @first="goFirst(row.stop.id)" @remove="remove(row.stop.id)"
+            @stay="planner.changeStay(row.stop.id, $event)" @move="move(row.stop.id, $event)" @first="goFirst(row.stop.id)" @time="planner.openSheet('when')" @remove="remove(row.stop.id)"
             @hot="$emit('hot', $event ? row.stop.id : null)"
           >
             <template #leg>

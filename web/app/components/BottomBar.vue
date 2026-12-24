@@ -1,11 +1,20 @@
+<script lang="ts">
+/** What the bar on screen does, and since when. "Plan my day" and "Stop" are two bars at the same place. */
+let shown = { action: '', since: -Infinity }
+/** So long a press still belongs to the button that was there before. */
+const DEAF_MS = 700
+</script>
+
 <script setup lang="ts">
-import { computed, onBeforeUpdate, onUpdated, ref } from 'vue'
+import { computed, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, ref, watch } from 'vue'
 import AppIcon, { type IconName } from '~/components/AppIcon.vue'
 
 // The bottom bar: the one next action, or one plain sentence that says what to do first. Every
 // screen with something to do next has it at the same place.
 const props = defineProps<{
   text: string
+  /** What a press does, in one word. When it becomes another one, a press meant for the old one does nothing. */
+  action?: string
   /** Under the text, smaller: the name of the stop. */
   detail?: string
   icon?: IconName
@@ -16,7 +25,7 @@ const props = defineProps<{
   /** No button but a sentence, with a circle for each place: so many are filled. */
   hint?: number
 }>()
-defineEmits<{ press: [] }>()
+const emit = defineEmits<{ press: [] }>()
 
 /** "Add 2 or more places", which is what to do; the rest says why. */
 const said = computed(() => {
@@ -24,6 +33,26 @@ const said = computed(() => {
   return at < 0 ? { first: '', rest: props.text } : { first: props.text.slice(0, at), rest: props.text.slice(at) }
 })
 const DOTS = [22, 48]
+
+// The second half of a double tap on "Plan my day" would press "Stop", and one on "Send the invite"
+// leave for Google Maps. A sentence is nothing to press, so after one the button hears at once.
+function note() {
+  const action = props.hint === undefined ? props.action ?? props.text : ''
+  if (action !== shown.action) shown = { action, since: shown.action === '' || action === '' ? -Infinity : performance.now() }
+}
+onMounted(note)
+watch(() => [props.action, props.text, props.hint], note, { flush: 'post' })
+onBeforeUnmount(() => {
+  // The next step has a bar of its own, or none.
+  const last = shown
+  setTimeout(() => {
+    if (shown === last) shown = { action: '', since: -Infinity }
+  }, DEAF_MS)
+})
+function press(event: MouseEvent) {
+  if (performance.now() - shown.since < DEAF_MS) return event.preventDefault()
+  emit('press')
+}
 
 // A button that has become a link, or the other way round, is another one to the browser, and the
 // focus would fall off it: after "Stop", say, when "Directions" is back.
@@ -48,10 +77,10 @@ onUpdated(() => {
     </svg>
     <span><b>{{ said.first }}</b>{{ said.rest }}</span>
   </p>
-  <a v-else-if="href" ref="el" class="btn" :class="{ glow }" :href="href" target="_blank" rel="noopener noreferrer" data-test="main" @click="$emit('press')">
+  <a v-else-if="href" ref="el" class="btn" :class="{ glow }" :href="href" target="_blank" rel="noopener noreferrer" data-test="main" @click="press">
     <AppIcon v-if="icon" :name="icon" /><span>{{ text }}<small v-if="detail">{{ detail }}</small></span>
   </a>
-  <button v-else ref="el" type="button" class="btn" :class="{ glow }" :disabled="disabled" data-test="main" @click="$emit('press')">
+  <button v-else ref="el" type="button" class="btn" :class="{ glow }" :disabled="disabled" data-test="main" @click="press">
     <AppIcon v-if="icon" :name="icon" /><span>{{ text }}<small v-if="detail">{{ detail }}</small></span>
   </button>
 </template>

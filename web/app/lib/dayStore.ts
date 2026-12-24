@@ -1,7 +1,7 @@
 import type { NamedLocation, PlanResponse, TravelMode, Venue } from '~/types/api'
 import { addDays, datePart, isLocalTime, isTimeZone, toLocalTime } from '~/utils/time'
 import { readReach, type Reach } from './reach'
-import type { Day, PlaceSource, When } from './planner'
+import type { Day, Draft, PlaceSource, When } from './planner'
 
 // The day somebody is putting together, kept on their own device so that a reload does not lose it.
 // It is never sent anywhere by being kept. What is NOT in it is as much the point: no words of a
@@ -17,6 +17,8 @@ export interface StoredDay {
   changedAt: string
   picks: Venue[]
   day: Day | null
+  /** Tapped on the day and not answered yet; picks and day are those from before it. Up to December 2026 there was none. */
+  draft?: Draft | null
   place: NamedLocation
   placeSource: PlaceSource
   zone: string | null
@@ -64,8 +66,9 @@ const listOf = (check: Check, max = 100): Check => (v) => Array.isArray(v) && v.
 const shaped = (shape: Shape): Check => (v) =>
   typeof v === 'object' && v !== null && !Array.isArray(v) && Object.entries(shape).every(([key, check]) => check((v as Record<string, unknown>)[key]))
 const matching = (pattern: RegExp): Check => (v) => typeof v === 'string' && pattern.test(v)
-/** It becomes a link's address: "javascript:" is not one. */
-const webAddress = matching(/^https?:\/\/[^\s"'<>]+$/)
+/** It becomes a link's address: "javascript:" is not one. An apostrophe is allowed there, and places have it. */
+const WEB_ADDRESS = /^https?:\/\/[^\s"<>]+$/i
+export const webAddress = (value: unknown): string | null => (typeof value === 'string' && WEB_ADDRESS.test(value) ? value : null)
 const date = matching(/^\d{4}-\d{2}-\d{2}$/)
 const clock = matching(/^\d{1,2}:\d{2}$/)
 
@@ -86,7 +89,7 @@ const isVenue = shaped({
     week: maybe(listOf(shaped({ date, windows }), 14)),
     usual: maybe(listOf(shaped({ weekday: number, windows }), 7)),
   }),
-  googleMapsUrl: maybe(webAddress), websiteUrl: maybe(webAddress),
+  googleMapsUrl: maybe(text), websiteUrl: maybe(text),
 })
 
 const isWhen: Check = (v) => {
@@ -119,12 +122,15 @@ const isDay = shaped({
   started: flag,
 })
 
+const isDraft = shaped({ order: listOf(text, 8), dwell: (v) => shaped({})(v) && Object.values(v as object).every(number) })
+
 const isStoredDay = shaped({
   version: oneOf(STORED_DAY_VERSION),
   changedAt: (v) => typeof v === 'string' && !Number.isNaN(Date.parse(v)),
   // Without a picked place there is no day: a place and settings alone are not kept.
   picks: (v) => listOf(isVenue, 8)(v) && (v as unknown[]).length > 0,
   day: (v) => v === null || isDay(v),
+  draft: maybe(isDraft),
   place: isPlace,
   placeSource: oneOf('device', 'typed'),
   zone: maybe(text),
@@ -136,8 +142,22 @@ const isStoredDay = shaped({
 export function parseStoredDay(raw: string): StoredDay | null {
   try {
     const value: unknown = JSON.parse(raw)
-    return isStoredDay(value) ? (value as StoredDay) : null
+    return isStoredDay(value) ? tidy(value as StoredDay) : null
   } catch {
     return null
   }
+}
+
+/** A link that is no web address goes, and a change that does not fit the day. Never the day with them. */
+function tidy(stored: StoredDay): StoredDay {
+  const { draft, day } = stored
+  const known = new Set(stored.picks.map((venue) => venue.id))
+  const fits = !!draft && draft.order.length > 0 && new Set(draft.order).size === draft.order.length
+    && draft.order.every((id) => known.has(id) && day?.response.stops.some((stop) => stop.id === id))
+  return { ...stored, draft: fits ? draft : null, picks: stored.picks.map(withWebAddresses) }
+}
+
+/** The addresses of a place come from its own entry with Google, so anything can stand there. */
+export function withWebAddresses(venue: Venue): Venue {
+  return { ...venue, googleMapsUrl: webAddress(venue.googleMapsUrl), websiteUrl: webAddress(venue.websiteUrl) }
 }

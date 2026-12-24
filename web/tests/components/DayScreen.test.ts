@@ -238,7 +238,7 @@ describe('what is in the way of a stop', () => {
     expect(page.find('stop-warning').exists()).toBe(false)
   })
 
-  it('a visit that is cut short can be taken out: going there first is no better', async () => {
+  it('a visit that is cut short needs nothing put right', async () => {
     const warning = 'Closes at 3:00 PM, only 15 min after you get there.'
     const page = await withDay({ answers: { [PLANS]: (body: PlanRequest) => {
       const answer = answerPlan(body)
@@ -246,10 +246,37 @@ describe('what is in the way of a stop', () => {
     } } })
     // The server's own sentence, as it was sent.
     expect(page.find('stop-warning').get('p').text()).toBe(warning)
+    expect(page.find('stop-fix').exists()).toBe(false)
+  })
+
+  it('a place that is closed all day can be taken out; opened, "Remove" is there once', async () => {
+    const page = await withDay()
+    // Closed today, though it said otherwise when it was picked.
+    const shut = { ...ART, hours: makeHours([]) }
+    page.planner.picks = page.planner.picks.map((venue) => (venue.id === ART.id ? shut : venue))
+    page.answers[PLANS] = (body: PlanRequest) => {
+      const answer = answerPlan(body)
+      return { ...answer, stops: answer.stops.map((stop) => (stop.id === ART.id ? { ...stop, warning: 'Closed today.' } : stop)) }
+    }
+    await page.press('cell-mode')
+    await page.press('mode-drive')
     expect(page.find('stop-fix').text()).toBe('Remove it')
+    await page.press('stop-open', names(page).indexOf(ART.name))
+    expect(page.find('stop-fix').exists()).toBe(false)
+    await page.press('stop-open', names(page).indexOf(ART.name))
     await page.press('stop-fix')
     expect(names(page)).toEqual([MARITIME.name, DESIGN.name])
     await vi.waitFor(() => expect(focusedStop()).toBe(DESIGN.id))
+  })
+
+  it('with every place closed, another time is what helps', async () => {
+    const page = await withDay()
+    await page.press('cell-when')
+    page.planner.setWhen({ kind: 'at', local: '2026-12-24T21:00' })
+    await page.settle()
+    expect(page.view.findAll('[data-test="stop-fix"]').map((el) => el.text())).toEqual(Array(3).fill('Choose another time'))
+    await page.press('stop-fix')
+    expect(page.find('sheet').get('h2').text()).toBe('When do you want to go?')
   })
 })
 
@@ -292,8 +319,26 @@ describe('a day that is worked out again', () => {
     expect(page.find('day-old').text()).toBe('Still working it out. This can take up to 20 seconds.')
   })
 
-  it('that failed is the old one still, with one way on', async () => {
+  it('that failed is the old one still, with all its buttons and one way on', async () => {
     const page = await byCar(new Error('offline'))
+    expect(page.find('problem').exists()).toBe(false)
+    expect(words(page.find('message'))).toBe("That change didn't work. You seem to be offline. Your day is as it was.Try again")
+    expect(page.find('cell-mode').text()).toBe('Getting around: On foot')
+    expect(names(page)).toHaveLength(3)
+    expect(page.find('share').exists()).toBe(true)
+    expect(glowing(page)).toEqual(['Directions to stop 1Maritime Museum'])
+    delete page.answers[PLANS]
+    await page.press('message-retry')
+    expect(plans(page).at(-1)).toMatchObject({ mode: 'drive' })
+    expect(words(page.find('leg'))).toContain('10 min drive')
+  })
+
+  it('that failed for other places is not the day that was asked for, and says so', async () => {
+    const page = await withDay()
+    await page.press('step-2')
+    await page.press('add', 0)
+    page.answers[PLANS] = new Error('offline')
+    await page.press('main')
     expect(page.find('problem').get('h2').text()).toBe("I couldn't plan your day.")
     expect(page.find('problem').get('p').text()).toBe('You seem to be offline. This is still the old day.')
     expect(page.find('day-old').exists()).toBe(false)
@@ -302,8 +347,7 @@ describe('a day that is worked out again', () => {
     delete page.answers[PLANS]
     await page.press('main')
     expect(page.find('problem').exists()).toBe(false)
-    expect(plans(page).at(-1)).toMatchObject({ mode: 'drive' })
-    expect(words(page.find('leg'))).toContain('10 min drive')
+    expect(names(page)).toHaveLength(2)
   })
 })
 

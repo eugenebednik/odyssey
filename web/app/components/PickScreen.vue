@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import AppIcon from '~/components/AppIcon.vue'
+import EarlierPlaces from '~/components/EarlierPlaces.vue'
 import IdeaTiles from '~/components/IdeaTiles.vue'
 import PlaceRow from '~/components/PlaceRow.vue'
 import SearchField from '~/components/SearchField.vue'
@@ -48,8 +48,6 @@ const line = computed<string | null>(() => {
   return planner.pickNote?.text ?? null
 })
 
-// Picked in another search: one line, with the rows behind it.
-const showEarlier = ref(false)
 const isEarlier = (id: string | null) => id !== null && planner.earlierPicks.some((venue) => venue.id === id)
 
 const glows = (row: Row) => row.open && row.canAdd && problem.value === null
@@ -57,7 +55,7 @@ const glows = (row: Row) => row.open && row.canAdd && problem.value === null
 // Opened or closed, by a press on the row, on its pin, by Escape or by Back: the focus is on the
 // row's own button, and an open row is in view as a whole.
 watch(() => planner.openVenueId, (id, before) => {
-  if (isEarlier(id)) showEarlier.value = true
+  if (isEarlier(id)) planner.earlierOpen = true
   if (planner.sheet !== null || planner.screen !== 'pick') return
   const row = `[data-row="${CSS.escape(id ?? before ?? '')}"]`
   void focusFirst(() => root.value, `${row} button`).then(() => {
@@ -90,20 +88,13 @@ watch(() => planner.openVenueId, (id, before) => {
     </template>
 
     <template v-if="!empty && !lost && listed">
-      <section v-if="planner.earlierRows.length > 0 && !planner.searching" class="ody-earlier" aria-label="Picked before">
-        <button type="button" :aria-expanded="showEarlier" data-test="earlier" @click="showEarlier = !showEarlier">
-          <AppIcon name="check" small />
-          <span v-if="planner.earlierRows.length === 1"><b>{{ planner.earlierRows[0]!.venue.name }}</b> is in your day</span>
-          <span v-else><b>{{ planner.earlierRows.length }} earlier places</b> are in your day</span>
-          <em>{{ showEarlier ? 'Hide' : 'Show' }}</em>
-        </button>
-        <ol v-if="showEarlier">
-          <PlaceRow
-            v-for="row in planner.earlierRows" :key="row.venue.id" :row="row" earlier :hot="hot === row.venue.id" :glow="glows(row)" @open="planner.openRow(row.venue.id)"
-            @toggle="planner.togglePick(row.venue)" @hot="$emit('hot', $event ? row.venue.id : null)"
-          />
-        </ol>
-      </section>
+      <EarlierPlaces v-if="planner.earlierRows.length > 0 && !planner.searching" :rows="planner.earlierRows" :hot="hot" @hot="$emit('hot', $event)">
+        <template v-if="planner.earlierRows.length === 1"><b>{{ planner.earlierRows[0]!.venue.name }}</b> is in your day</template>
+        <template v-else><b>{{ planner.earlierRows.length }} earlier places</b> are in your day</template>
+      </EarlierPlaces>
+      <p v-if="planner.closedPicks && !planner.searching" class="ody-pick-closed ody-warn" data-test="closed-picks">
+        {{ planner.closedPicks }} <button type="button" class="ody-inline" data-test="another-time" @click="planner.openSheet('when')">Choose another time</button>
+      </p>
       <ol class="ody-rows" :class="{ 'ody-old': planner.searching }" :inert="planner.searching" data-test="rows">
         <PlaceRow
           v-for="row in planner.rows" :key="row.venue.id" :row="row" :hot="hot === row.venue.id" :glow="glows(row)" @open="planner.openRow(row.venue.id)"
@@ -112,7 +103,7 @@ watch(() => planner.openVenueId, (id, before) => {
       </ol>
       <section v-if="!planner.searching" class="ody-else">
         <h2 class="ody-h2">Something else too?</h2>
-        <p class="ody-mut">Your places stay in your day.</p>
+        <p v-if="picked > 0" class="ody-mut">{{ stay('stays in your day.', 'stay in your day.') }}</p>
         <IdeaTiles :ideas="planner.ideas" @pick="planner.say" />
       </section>
     </template>
@@ -122,18 +113,10 @@ watch(() => planner.openVenueId, (id, before) => {
 <style>
 .ody-pick-cells { margin: 0.5625rem 0 0.875rem; }
 .ody-rows { margin-top: 0.5625rem; }
-.ody-earlier { margin-top: 0.625rem; }
-.ody-earlier > button {
-  display: flex; align-items: center; gap: 0.5625rem; width: 100%; min-height: 2.75rem; padding: 0.375rem 0.75rem; border-radius: 12px; background: rgba(145, 132, 217, 0.09);
-  font-size: 0.84375rem; color: var(--ody-text-2);
-}
-.ody-earlier > button > svg { color: var(--ody-accent-400); }
-.ody-earlier > button > span { flex: 1; min-width: 0; }
-.ody-earlier b { font-weight: 500; color: var(--ody-text); }
-.ody-earlier em { font-style: normal; font-weight: 500; color: var(--ody-accent-400); }
-.ody-earlier > ol { margin-top: 7px; }
+.ody-pick-closed { margin-top: 0.625rem; font-size: 0.84375rem; }
 .ody-else { margin-top: 1.125rem; }
-.ody-else > .ody-mut { margin: 0.125rem 0 0.5625rem; }
+.ody-else > .ody-h2 { margin-bottom: 0.5625rem; }
+.ody-else > .ody-mut { margin: -0.4375rem 0 0.5625rem; }
 .ody-bone {
   height: 4.75rem; margin-bottom: 7px; border-radius: 14px;
   background: linear-gradient(90deg, rgba(233, 233, 237, 0.03), rgba(233, 233, 237, 0.07), rgba(233, 233, 237, 0.03));

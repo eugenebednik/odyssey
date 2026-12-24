@@ -82,6 +82,9 @@ const listening: Parameters<typeof window.removeEventListener>[] = []
 const listen = window.addEventListener.bind(window)
 
 let visits = 0
+/** A person takes a moment before the next press; the button at the bottom counts on that. */
+let ahead = 0
+const clock = performance.now.bind(performance)
 let pinia: Pinia | null = null
 enableAutoUnmount(afterEach)
 afterEach(() => {
@@ -120,6 +123,7 @@ export async function openPage(component: Component, options: PageOptions = {}, 
   const apiBase = `http://api-${++visits}.test`
   vi.stubGlobal('useRuntimeConfig', () => ({ public: { apiBase, googleMapsKey: '', googleMapsMapId: '', googleClientId: '', appleServicesId: '' } }))
   vi.stubGlobal('useHead', () => {})
+  vi.spyOn(performance, 'now').mockImplementation(() => clock() + ahead)
   vi.stubGlobal('matchMedia', (query: string) => ({
     matches: query.includes('pointer: coarse') ? touch : query.includes('hover: hover') ? !touch : query.includes('max-height') || query.includes('reduced-motion') ? false : query.includes('min-width: 700px') && wide,
     addEventListener() {}, removeEventListener() {},
@@ -194,6 +198,7 @@ export async function openPage(component: Component, options: PageOptions = {}, 
     press: async (test, index = 0) => {
       const button = view.findAll(`[data-test="${test}"]`)[index]
       if (!button) throw new Error(`Nothing to press: ${test} ${index}`)
+      ahead += 1_000
       await button.trigger('click')
       await settle()
     },

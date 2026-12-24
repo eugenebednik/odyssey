@@ -1,9 +1,10 @@
+import { vi } from 'vitest'
 import type { Component } from 'vue'
 import PlanLinkView from '~/components/PlanLinkView.vue'
 import PlannerScreen from '~/components/PlannerScreen.vue'
 import TripScreen from '~/components/TripScreen.vue'
 import type { Trip } from '~/types/api'
-import { ANA, ART, DESIGN, KITCHEN, LISBON, makeHours, makeMember, makePlanLink, makeResponse, MARITIME, MARKET, SPRINGFIELDS } from '../fixtures'
+import { ANA, ART, DATE, DESIGN, KITCHEN, LISBON, makeHours, makeMember, makePlanLink, makeResponse, MARITIME, MARKET, onDates, SPRINGFIELDS } from '../fixtures'
 import { asGuest, asHost, CODE, PATH, routeTo } from './tripPage'
 import { failure, NEVER, say, withList, type Page, type PageOptions } from './page'
 
@@ -45,6 +46,8 @@ export const SCREENS: Screen[] = [
   { name: 'first visit, nothing typed', open: (p) => say(p, '  '), glow: 'Search' },
   { name: 'later', open: async (p) => p.planner.setPlace(LISBON), glow: 'Search' },
   { name: 'later, with places picked', open: async (p) => { await withList(p); await p.press('add'); p.planner.goTo('say') }, glow: 'Search' },
+  { name: 'later, with a day to plan', open: async (p) => { await withList(p); await p.press('add', 0); await p.press('add', 1); p.planner.goTo('say') }, glow: 'Plan my day' },
+  { name: 'later, with a day to plan and words typed', open: async (p) => { await withList(p); await p.press('add', 0); await p.press('add', 1); p.planner.goTo('say'); await p.settle(); await p.find('words').setValue('lunch') }, glow: 'Search' },
   // Where
   { name: 'where', open: (p) => say(p, 'museums'), glow: 'Use my location' },
   { name: 'where, a place typed', open: async (p) => { await say(p, 'museums'); await p.find('place').setValue('Lisbon') }, glow: 'Look here' },
@@ -63,6 +66,8 @@ export const SCREENS: Screen[] = [
   { name: 'list, two picked and a third open', open: async (p) => { await withList(p); await p.press('add', 0); await p.press('add', 1); await p.press('row-open', 2) }, glow: 'Add' },
   { name: 'list, one that is picked open', open: async (p) => { await withList(p); await p.press('add', 0); await p.press('add', 1); await p.press('row-open', 1) }, glow: 'Plan my day' },
   { name: 'list, a closed one open', open: async (p) => { await withList(p, [ART, { ...KITCHEN, hours: makeHours([]) }]); await p.press('row-open', 1) }, glow: null },
+  { name: 'list, everything closed', open: (p) => withList(p, [{ ...ART, hours: onDates(makeHours(), { [DATE]: [] }) }]), glow: 'See what' },
+  { name: 'list, never open', open: (p) => withList(p, [{ ...ART, hours: makeHours([]) }]), glow: null },
   { name: 'looking again', open: async (p) => { await withList(p); p.answers['/v1/venues/search'] = NEVER; await say(p, 'lunch') }, glow: null },
   { name: 'nothing found', open: async (p) => { p.answers['/v1/venues/search'] = makeResponse([]); p.planner.setPlace(LISBON); await say(p, 'pottery class') }, glow: 'Look within a 45 min walk' },
   { name: 'first search failed', open: async (p) => { p.answers['/v1/venues/search'] = new Error('offline'); p.planner.setPlace(LISBON); await say(p, 'museums') }, glow: 'Try again' },
@@ -86,7 +91,9 @@ export const SCREENS: Screen[] = [
   { name: 'day, a stop open, on a computer', open: async (p) => { await withDay(p); await p.press('stop-open', 1) }, glow: 'Share this day', options: { wide: true } },
   { name: 'day, a change just made', open: async (p) => { await withDay(p); await p.press('stop-open', 1); p.answers['/v1/plans'] = NEVER; await p.press('stay-longer') }, glow: 'Directions to stop 1' },
   { name: 'day, worked out again', open: async (p) => { await withDay(p); p.answers['/v1/plans'] = NEVER; await p.press('cell-mode'); await p.press('mode-drive') }, glow: null },
-  { name: 'day, not worked out again', open: async (p) => { await withDay(p); p.answers['/v1/plans'] = new Error('offline'); await p.press('cell-mode'); await p.press('mode-drive') }, glow: 'Try again' },
+  { name: 'day, not worked out again', open: async (p) => { await withDay(p); p.answers['/v1/plans'] = new Error('offline'); await p.press('cell-mode'); await p.press('mode-drive') }, glow: 'Directions to stop 1' },
+  { name: 'day, not worked out for other places', open: async (p) => { await withDay(p); await p.press('step-2'); await p.press('add', 2); p.answers['/v1/plans'] = new Error('offline'); await p.press('main') }, glow: 'Try again' },
+  { name: 'day, of yesterday', open: async (p) => { await withDay(p); vi.setSystemTime(new Date('2026-12-24T15:00:00Z')); p.planner.tick() }, glow: 'Plan a new day' },
   { name: 'how to get around', open: async (p) => { await withDay(p); await p.press('cell-mode') }, glow: null },
   { name: 'share', open: async (p) => { await withDay(p); await p.press('main') }, glow: 'Send a link', options: { wide: true } },
   { name: 'share, on a phone', open: async (p) => { await withDay(p); await p.press('share') }, glow: 'Send a link' },

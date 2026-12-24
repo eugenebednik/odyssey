@@ -6,7 +6,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { usePlannerStore } from '~/stores/planner'
 import { useTripStore } from '~/stores/trip'
 import type { PlanRequest, Trip } from '~/types/api'
-import { answerPlan, ANA, ART, DESIGN, makeContext, makeMember, makeResponse, makeTrip, MARKET, SOHO } from '../fixtures'
+import { answerPlan, ANA, ART, DESIGN, makeContext, makeMember, makeResponse, makeTrip, MARKET, NOW, SOHO } from '../fixtures'
 
 // The two stores as the page has them: one browser, one API, and what the wiring alone decides.
 
@@ -68,6 +68,8 @@ function closePage() {
 }
 
 beforeEach(() => {
+  // Wednesday, 12:40 PM in New York: these tests are not to depend on whether the museums are open right now.
+  vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
   calls = []
   position = []
   trip = makeTrip({ members: [makeMember()] })
@@ -93,6 +95,7 @@ beforeEach(() => {
 
 afterEach(() => {
   closePage()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   localStorage.clear()
 })
@@ -234,7 +237,7 @@ describe('sharing and the screen', () => {
   it('never starts by itself, and looks at once at what the others see', async () => {
     answer('PUT', '/me/position', null) // from before the reload
     const trips = await inTrip()
-    expect(trips.switchState).toBe('on')
+    expect(trips.switchState).toBe('old')
 
     show('hidden')
     answer('DELETE', '/me/position', null) // too old to be shown by now
@@ -287,10 +290,45 @@ describe('signing out', () => {
     expect(trips.isSignedIn).toBe(false)
   })
 
-  it('but another tab clearing its own day does not take this one\'s', async () => {
+  it('but a day that was only cleared in another tab takes nothing else with it', async () => {
     const planner = await planDay()
+    const trips = useTripStore()
+    await trips.start()
+    trips.account = ANA
     window.dispatchEvent(new StorageEvent('storage', { key: 'odyssey.day', newValue: null }))
     await flushPromises()
-    expect(planner.day).not.toBeNull()
+    // The same day in two tabs: cleared in one, it is gone in both, and does not come back.
+    expect([planner.day, planner.picks.length, planner.screen]).toEqual([null, 0, 'say'])
+    expect(planner.place).not.toBeNull()
+    expect(trips.isSignedIn).toBe(true)
+  })
+})
+
+describe('two tabs', () => {
+  it('a day that was changed in the other one is the day here, and nothing is written for that', async () => {
+    const planner = await planDay()
+    await flushPromises()
+    const other = JSON.parse(localStorage.getItem('odyssey.day')!) as { changedAt: string; picks: { id: string }[]; day: null }
+    const newer = JSON.stringify({ ...other, changedAt: '2026-12-23T18:00:00.000Z', picks: [other.picks[1]], day: null })
+    const write = vi.spyOn(Storage.prototype, 'setItem')
+    window.dispatchEvent(new StorageEvent('storage', { key: 'odyssey.day', newValue: newer }))
+    await flushPromises()
+    expect(planner.picks.map((venue) => venue.id)).toEqual([MARKET.id])
+    expect(planner.screen).toBe('say')
+    expect(write).not.toHaveBeenCalled()
+    // Something nobody can read is no reason to give it up.
+    window.dispatchEvent(new StorageEvent('storage', { key: 'odyssey.day', newValue: '{"version":9}' }))
+    expect(planner.picks).toHaveLength(1)
+    write.mockRestore()
+  })
+
+  it('a day that is over is gone when the page is looked at again', async () => {
+    const planner = await planDay()
+    show('hidden')
+    vi.setSystemTime(new Date('2026-12-25T15:00:00Z'))
+    show('visible')
+    await flushPromises()
+    expect([planner.day, planner.picks.length, planner.screen]).toEqual([null, 0, 'say'])
+    expect(localStorage.getItem('odyssey.day')).toBeNull()
   })
 })

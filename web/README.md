@@ -85,6 +85,6 @@ No cookies of ours, and nothing on the server for planning without an account. I
 | `odyssey.prefs` | How far and by what, units, clock, temperature |
 | `odyssey.legal` | The texts of Privacy, Cookies and Terms, to read without a signal |
 | `odyssey.auth` | The sign-in token |
-| `odyssey.trip.*`, `odyssey.left-trip` | One pass per group trip, and the last trip that was left |
+| `odyssey.trip.*`, `odyssey.open-trip`, `odyssey.left-trip` | One pass per group trip until it is over, the trip opened last, and the last trip that was left |
 
 Signing out removes everything but `odyssey.prefs` and `odyssey.legal`.

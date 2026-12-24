@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { getCurrentScope, onScopeDispose, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { browserApi, browserDayStore, leftTrips, onForgottenElsewhere, tripPasses, watchDevicePosition } from '~/lib/browserDeps'
+import { browserApi, browserDayStore, leftTrips, onForgottenElsewhere, openTrips, tripPasses, watchDevicePosition } from '~/lib/browserDeps'
 import { createGroupTrip } from '~/lib/groupTrip'
 import { usePlannerStore } from '~/stores/planner'
 import type { TripPlan } from '~/types/api'
@@ -32,6 +32,7 @@ export const useTripStore = defineStore('trip', () => {
     permission: () => planner.permission,
     passes: tripPasses,
     leftTrips,
+    openTrip: openTrips,
     here: () => planner.here,
     travelMode: () => planner.mode,
     timeFormat: () => planner.timeFormat,
@@ -58,7 +59,7 @@ export const useTripStore = defineStore('trip', () => {
   const scope = getCurrentScope()!
   let started = false
 
-  /** Once, when a page is mounted. Asks who is signed in; it opens no trip and shares nothing. */
+  /** Once, when a page is mounted. Asks who is signed in and finds the trip that was open; it shares nothing. */
   function start(): Promise<void> {
     if (!started) {
       started = true
@@ -77,9 +78,10 @@ export const useTripStore = defineStore('trip', () => {
     watch([trip.trip, trip.viewing, () => planner.permission], ([open, viewing, permission]) => {
       if (open && viewing && permission === 'granted') planner.follow()
     }, { immediate: true })
-    // What the group sees, for "Send the new day to the group". Only the host is asked to.
-    watch(trip.trip, (open) => {
-      planner.groupPlan = open?.youAreHost ? { plan: open.sharedPlan?.plan ?? null } : null
+    // What the group sees, for "Send the new day to the group". Only the host is asked to, and only
+    // until the day of the trip has passed.
+    watch([trip.trip, trip.running], ([open, running]) => {
+      planner.groupPlan = open?.youAreHost && running ? { plan: open.sharedPlan?.plan ?? null } : null
     }, { immediate: true })
 
     // What went wrong is said on the trip's page, or in the sheet it was asked in. Anywhere else (a day

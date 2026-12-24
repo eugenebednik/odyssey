@@ -1,7 +1,7 @@
 import { computed, ref, shallowRef } from 'vue'
 import type { Account, MemberRoute, TravelMode, Trip, TripMember, TripPlan, TripStop } from '~/types/api'
 import { directionsUrl, travelText } from '~/utils/format'
-import { formatClock, formatClockRange, isTimeZone, toLocalTime, type TimeFormat } from '~/utils/time'
+import { datePart, formatClock, formatClockRange, isTimeZone, timePart, toLocalTime, type TimeFormat } from '~/utils/time'
 import type { ApiClient } from './apiClient'
 import { ApiError, canRetry as canHelpToRepeat, describeError } from './apiClient'
 import { nextStopIndex } from './dayPlan'
@@ -27,6 +27,13 @@ import { distanceMeters } from './radar'
  */
 
 type Fix = { lat: number, lng: number, accuracyM?: number }
+/** A trip as this browser remembers it: enough for a line with its name, and nothing that opens it. */
+export interface KnownTrip {
+  code: string
+  name: string
+  /** Its day was over when this browser last heard of it. */
+  passed?: boolean
+}
 
 export interface TripDeps {
   api: Pick<ApiClient,
@@ -41,6 +48,8 @@ export interface TripDeps {
   passes: {
     read: (code: string) => string | null
     write: (code: string, pass: string | null) => void
+    /** The trips there is a pass for. */
+    codes: () => string[]
     /** Every pass on this device: the next person at this browser is not in any of these trips. */
     clear: () => void
   }
@@ -48,7 +57,9 @@ export interface TripDeps {
    * The last trip this browser left, so "you can join again" is a button rather than a hope
    * that somebody still has the link.
    */
-  leftTrips: { read: () => { code: string, name: string } | null, write: (trip: { code: string, name: string } | null) => void }
+  leftTrips: { read: () => KnownTrip | null, write: (trip: KnownTrip | null) => void }
+  /** The trip that was open last, so that a reload does not lose the way back to it. */
+  openTrip: { read: () => KnownTrip | null, write: (trip: KnownTrip | null) => void }
   /** Where this device is, for the way to the group. Null until there is a fix. */
   here: () => { lat: number, lng: number } | null
   /** Walk or drive, as the planner has it: what a member starts with. */
@@ -111,10 +122,11 @@ interface Trouble {
 }
 
 /**
- * The switch "Show me on the map". Off, waiting for the first position, on, on without a signal,
- * not allowed by the browser, and "I couldn't take you off".
+ * The switch "Show me on the map". Off, waiting for the first position, on, on without a signal, off
+ * while the others still see where this person was before the page was loaded, not allowed by the
+ * browser, and "I couldn't take you off".
  */
-export type SwitchState = 'off' | 'waiting' | 'on' | 'paused' | 'blocked' | 'stuck'
+export type SwitchState = 'off' | 'waiting' | 'on' | 'paused' | 'old' | 'blocked' | 'stuck'
 
 export interface TripStopRow {
   stop: TripStop
@@ -173,7 +185,9 @@ export function createGroupTrip(deps: TripDeps) {
   const picked = ref<number | null>(null)
   /** How this person gets there, once they have said so. */
   const ownMode = ref<TravelMode | null>(null)
-  const left = ref<{ code: string, name: string } | null>(null)
+  const left = ref<KnownTrip | null>(null)
+  /** The trip that was open last. It stays after a reload, until the trip is left or over. */
+  const last = ref<KnownTrip | null>(null)
 
   let pass: string | null = null
   let stopFix: (() => void) | null = null
@@ -185,6 +199,8 @@ export function createGroupTrip(deps: TripDeps) {
   let sending: Promise<void> | null = null
   /** Counts what this page changed in the trip: a picture asked for before that is out of date. */
   let changes = 0
+  /** Counts the trips that were asked for: only the answer for the last one may show itself. */
+  let opens = 0
   /** Counts the people at this browser: an answer meant for the one before is dropped. */
   let person = 0
   /** Only the last route asked for counts. */
@@ -208,13 +224,20 @@ export function createGroupTrip(deps: TripDeps) {
   /**
    * What the switch shows is what the server says, not what this page would like: "You're on the
    * map" only while its last answer has the position in it, and is not so old that it no longer has.
+   * One that this page does not send is from before it was loaded, and not where they are now.
    */
   const switchState = computed<SwitchState>(() => {
     if (stuck.value) return 'stuck'
     const onMap = you.value !== null && you.value.position !== null && clock.value.getTime() - heardAt.value < LOST_AFTER_MS
-    if (onMap) return 'on'
+    if (onMap && (wanted.value || switching.value)) return 'on'
     if (wanted.value) return reachedAt.value === null ? 'waiting' : 'paused'
-    return blocked.value ? 'blocked' : 'off'
+    if (blocked.value) return 'blocked'
+    return onMap ? 'old' : 'off'
+  })
+  /** "4:26 PM": how long the others go on seeing that old position, by the clock of this device. */
+  const seenUntil = computed(() => {
+    const at = Date.parse(you.value?.position?.at ?? '')
+    return Number.isNaN(at) ? null : formatClock(timePart(toLocalTime(new Date(at + LOST_AFTER_MS))), deps.timeFormat())
   })
 
   // ---- the plan, by the clock at its place ---------------------------------------
@@ -225,6 +248,18 @@ export function createGroupTrip(deps: TripDeps) {
   const nextIndex = computed(() => (plan.value ? nextStopIndex(plan.value, toLocalTime(clock.value, zoneOf(plan.value))) : null))
   const cardIndex = computed(() => (picked.value !== null && plan.value?.stops[picked.value] ? picked.value : nextIndex.value))
   const dayDone = computed(() => plan.value !== null && cardIndex.value === null)
+  /** Its day was yesterday, or before. Such a trip can still be opened, but nobody is in the middle of it. */
+  const dayHasPassed = computed(() => {
+    const day = plan.value
+    if (!day?.date || datePart(toLocalTime(clock.value, zoneOf(day))) <= day.date) return false
+    return nextIndex.value === null || !day.stops.some((stop) => stop.depart)
+  })
+  /** "You're in a group trip": the one that is open, or was before a reload. */
+  const running = computed<KnownTrip | null>(() => {
+    const known = trip.value ?? last.value
+    if (known === null || (trip.value ? dayHasPassed.value : last.value!.passed)) return null
+    return { code: known.code, name: known.name }
+  })
   const mode = computed<TravelMode>(() => ownMode.value ?? deps.travelMode())
   const isNextShown = computed(() => cardIndex.value !== null && cardIndex.value === nextIndex.value)
 
@@ -285,9 +320,9 @@ export function createGroupTrip(deps: TripDeps) {
   /**
    * Everything the person asks for goes through here. `again` is the whole of it, with what they
    * gave the first time; `code` is the trip it is about. Null means it did not happen, and that
-   * whatever there was to say about it has been said.
+   * whatever there was to say about it has been said. `counts` = nobody has opened another trip since.
    */
-  async function guard<T>(run: () => Promise<T>, again: () => Promise<void>, code: string | null = null): Promise<T | null> {
+  async function guard<T>(run: () => Promise<T>, again: () => Promise<void>, code: string | null = null, counts = () => true): Promise<T | null> {
     const asker = person
     busy.value = true
     trouble.value = null
@@ -299,9 +334,10 @@ export function createGroupTrip(deps: TripDeps) {
       // An ended trip is news, not a failed request, wherever it surfaces — reopening it from
       // the trip list, sending a position, or the five-second refresh.
       if (isEnded(err)) {
-        noteEnded(code ?? trip.value?.code ?? null)
+        noteEnded(code ?? trip.value?.code ?? null, counts())
         return null
       }
+      if (!counts()) return null
       // The client has let go of a sign-in the server no longer takes, so the screen does too.
       if (!deps.api.isSignedIn && err instanceof ApiError && err.code === 'sign_in_required') account.value = null
       fail(err, 'action', again)
@@ -327,6 +363,7 @@ export function createGroupTrip(deps: TripDeps) {
     if (sharing.value && you.value?.position == null) awaitingFix.value = true
     // It has gone by itself, or on another device: there is nothing left to take off.
     if (you.value?.position == null) stuck.value = false
+    keepLast()
 
     if (before !== null && !mine) {
       for (const member of next.members) {
@@ -367,10 +404,32 @@ export function createGroupTrip(deps: TripDeps) {
    */
   function restore(): Promise<void> {
     left.value ??= deps.leftTrips.read()
-    restoring ??= Promise.all([loadProviders(), loadAccount()]).then(() => {}).finally(() => {
+    last.value ??= deps.openTrip.read()
+    restoring ??= Promise.all([loadProviders(), loadAccount(), findAgain()]).then(() => {}).finally(() => {
       restoring = null
     })
     return restoring
+  }
+
+  /**
+   * The trip that was open before a reload is open again: quietly, for nobody has asked for it. It
+   * never starts sharing (`resumeSharing`), and a trip that is over is simply not there any more.
+   */
+  async function findAgain(): Promise<void> {
+    // The page of a trip asks for its own one, in the same moment.
+    await Promise.resolve()
+    const code = last.value?.code
+    if (code === undefined || trip.value !== null || viewing.value) return
+    const held = deps.passes.read(code)
+    if (held === null) return rememberLast(null)
+    const seq = ++opens
+    try {
+      const found = await deps.api.trip(code, held)
+      if (seq === opens) adopt(found.trip, held, true)
+    } catch (err) {
+      // No signal: its line stays, and says what is wrong once it is pressed.
+      if (seq === opens && (isEnded(err) || isOut(err))) forgetTrip(code)
+    }
   }
 
   /**
@@ -439,25 +498,33 @@ export function createGroupTrip(deps: TripDeps) {
     providers.value = deps.api.signInProviders
   }
 
+  /**
+   * The server takes the account out of every trip it is in. A trip that was joined before signing in
+   * does not know the account, only the pass this browser holds: that one is left here.
+   */
   async function deleteAccount(): Promise<void> {
     const deleted = await guard(async () => {
       await deps.api.deleteAccount()
       return true
     }, deleteAccount)
     if (deleted === null) return
+    const held = deps.passes.codes().map((code) => [code, deps.passes.read(code)] as const)
     forgetPerson()
     deps.forgetDay()
+    await Promise.allSettled(held.map(([code, own]) => (own === null ? null : deps.api.leaveTrip(code, own))))
   }
 
   /** Whoever was here is gone: also when they signed out in another tab of this browser. */
   function forgetPerson(): void {
     person++
+    opens++
     deps.api.signOut()
     account.value = null
     myTrips.value = []
     close()
     deps.passes.clear()
     remember(null)
+    rememberLast(null)
     trouble.value = null
     joining.value = null
     dead.value = false
@@ -478,10 +545,27 @@ export function createGroupTrip(deps: TripDeps) {
   // ---- hosting and joining ------------------------------------------------------
 
   async function create(name: string): Promise<void> {
-    const created = await guard(() => deps.api.createTrip(name), () => create(name))
-    if (created === null) return
-    adopt(created.trip, created.tripToken)
+    await started(name, () => create(name))
+  }
+
+  /** False = it could not be started, or another trip has been opened since. */
+  async function started(name: string, again: () => Promise<void>): Promise<boolean> {
+    const seq = ++opens
+    const created = await guard(() => deps.api.createTrip(name), again)
+    if (created === null) return false
+    const counts = take(seq, created)
     await loadMyTrips()
+    return counts
+  }
+
+  /** Opens the trip that was asked for. After another one was opened, only its pass is kept. */
+  function take(seq: number, { trip: next, tripToken }: { trip: Trip, tripToken: string }): boolean {
+    if (seq !== opens) {
+      deps.passes.write(next.code, tripToken)
+      return false
+    }
+    adopt(next, tripToken)
+    return true
   }
 
   /**
@@ -493,22 +577,25 @@ export function createGroupTrip(deps: TripDeps) {
    */
   async function open(code: string): Promise<void> {
     viewing.value = true
+    const seq = ++opens
     if (trip.value?.code === code) {
+      opening.value = false
       await refresh()
       return
     }
     opening.value = true
     try {
-      await enter(code)
+      await enter(code, seq)
     } finally {
-      opening.value = false
+      if (seq === opens) opening.value = false
     }
   }
 
-  async function enter(code: string): Promise<void> {
+  async function enter(code: string, seq: number): Promise<void> {
     joining.value = null
     dead.value = false
     const again = () => open(code)
+    const counts = () => seq === opens
     const existing = deps.passes.read(code)
 
     if (existing !== null) {
@@ -516,9 +603,9 @@ export function createGroupTrip(deps: TripDeps) {
         if (!isOut(err)) throw err
         deps.passes.write(code, null)
         return null
-      }).then((answer) => ({ answer })), again, code)
+      }).then((answer) => ({ answer })), again, code, counts)
       // Over, or not reachable: said, and nothing to be invited to.
-      if (opened === null) return
+      if (opened === null || !counts()) return
       if (opened.answer !== null) {
         adopt(opened.answer.trip, existing)
         return
@@ -532,8 +619,9 @@ export function createGroupTrip(deps: TripDeps) {
       if (account.value !== null && myTrips.value.length === 0) await loadMyTrips()
       if (account.value !== null && myTrips.value.some((t) => t.code === code)) return 'mine' as const
       return (await deps.api.tripIsOpen(code)) ? 'open' as const : 'dead' as const
-    }, again, code)
-    if (looked === 'mine') await join(code, account.value!.displayName)
+    }, again, code, counts)
+    if (!counts()) return
+    if (looked === 'mine') await join(code, account.value!.displayName, seq)
     else if (looked === 'open') joining.value = code
     else if (looked === 'dead') noteGone(code)
   }
@@ -542,7 +630,7 @@ export function createGroupTrip(deps: TripDeps) {
   const isOpen = (code: string) => deps.api.tripIsOpen(code)
 
   /** False = no name was given. */
-  async function join(code: string, displayName: string): Promise<boolean> {
+  async function join(code: string, displayName: string, seq = ++opens): Promise<boolean> {
     const name = displayName.trim()
     if (!name) {
       trouble.value = { message: 'Type a name first. A nickname is fine.', about: 'action' }
@@ -552,18 +640,15 @@ export function createGroupTrip(deps: TripDeps) {
       if (!isOut(err)) throw err
       // It ended while they were typing.
       return null
-    }).then((answer) => ({ answer })), () => join(code, name).then(() => {}), code)
+    }).then((answer) => ({ answer })), () => join(code, name).then(() => {}), code, () => seq === opens)
     if (joined === null) return true
-    joining.value = null
-    if (joined.answer === null) {
-      noteGone(code)
-      return true
-    }
-    adopt(joined.answer.trip, joined.answer.tripToken)
+    if (seq === opens) joining.value = null
+    if (joined.answer === null) noteGone(code, seq === opens)
+    else take(seq, joined.answer)
     return true
   }
 
-  function adopt(next: Trip, tripToken: string): void {
+  function adopt(next: Trip, tripToken: string, quietly = false): void {
     // Sharing was turned on for the people in the other trip, not for these.
     if (next.code !== trip.value?.code) {
       wanted.value = false
@@ -579,10 +664,11 @@ export function createGroupTrip(deps: TripDeps) {
     pass = tripToken
     deps.passes.write(next.code, tripToken)
     if (next.code === left.value?.code) remember(null)
+    keepLast()
     startRefreshing()
     // Opening somebody else's trip, the first question is "where am I supposed to be?" — so it
     // is answered without waiting for a refresh tick or a tap.
-    void askRoute()
+    if (!quietly) void askRoute()
   }
 
   /** Already out of it: what was asked for is so, whoever did it. */
@@ -603,6 +689,7 @@ export function createGroupTrip(deps: TripDeps) {
     // Remembered so leaving is reversible from the app rather than only from whoever still has
     // the link. The row and the position are gone from the server either way.
     remember({ code, name })
+    rememberLast(null)
     close()
     tell('You left the trip. The same link lets you back in.', { seconds: null, action: { label: 'Join again', run: () => void rejoin(me) } })
   }
@@ -624,10 +711,19 @@ export function createGroupTrip(deps: TripDeps) {
     deps.visit?.(code)
   }
 
-  function remember(next: { code: string, name: string } | null): void {
+  function remember(next: KnownTrip | null): void {
     left.value = next
     deps.leftTrips.write(next)
   }
+
+  function rememberLast(next: KnownTrip | null): void {
+    if (last.value?.code === next?.code && last.value?.passed === next?.passed) return
+    last.value = next
+    deps.openTrip.write(next)
+  }
+
+  /** The open trip is the one to come back to. */
+  const keepLast = () => rememberLast({ code: trip.value!.code, name: trip.value!.name, ...(dayHasPassed.value ? { passed: true } : {}) })
 
   async function end(): Promise<void> {
     const code = trip.value?.code
@@ -646,10 +742,7 @@ export function createGroupTrip(deps: TripDeps) {
    * back for the plan. True = the trip is there; its page is the next thing to show.
    */
   async function createAround(name: string, title: string, day: TripPlan): Promise<boolean> {
-    const created = await guard(() => deps.api.createTrip(name), () => createAround(name, title, day).then(() => {}))
-    if (created === null) return false
-    adopt(created.trip, created.tripToken)
-    await loadMyTrips()
+    if (!(await started(name, () => createAround(name, title, day).then(() => {})))) return false
     await sharePlan(title, day)
     return true
   }
@@ -809,14 +902,16 @@ export function createGroupTrip(deps: TripDeps) {
   function forgetTrip(code: string): void {
     deps.passes.write(code, null)
     if (left.value?.code === code) remember(null)
+    if (last.value?.code === code) rememberLast(null)
     myTrips.value = myTrips.value.filter((t) => t.code !== code)
     if (trip.value?.code === code) close()
   }
 
   /** The trip was ended while we were in it, or since we last looked. */
-  function noteEnded(code: string | null): void {
+  function noteEnded(code: string | null, counts = true): void {
     const wasOpen = trip.value !== null && trip.value.code === code
     if (code !== null) forgetTrip(code)
+    if (!counts) return
     trouble.value = null
     // Its page has nothing else to show; anywhere else the message is enough.
     dead.value = viewing.value
@@ -824,8 +919,9 @@ export function createGroupTrip(deps: TripDeps) {
   }
 
   /** The link leads nowhere any more, and nobody can say why. */
-  function noteGone(code: string): void {
+  function noteGone(code: string, counts = true): void {
     forgetTrip(code)
+    if (!counts) return
     dead.value = viewing.value
     if (!viewing.value) tell('Your group trip is over.')
   }
@@ -1054,7 +1150,8 @@ export function createGroupTrip(deps: TripDeps) {
   async function refresh(): Promise<void> {
     const code = trip.value?.code
     const held = pass
-    if (!code || !held) return
+    // Back on the page, and what a reload could not find for want of a signal may be found now.
+    if (!code || !held) return last.value === null ? undefined : findAgain()
     clock.value = deps.now()
     if (stuck.value) {
       await withdraw()
@@ -1083,7 +1180,7 @@ export function createGroupTrip(deps: TripDeps) {
 
   return {
     // state
-    account, trip, myTrips, trips, sharing, wanted, switching, switchState, busy, error, errorAbout, canRetry, joining, inviteName, dead, opening, viewing, providers,
+    account, trip, myTrips, trips, running, sharing, wanted, switching, switchState, seenUntil, busy, error, errorAbout, canRetry, joining, inviteName, dead, opening, viewing, providers,
     route, routing, mode, left,
     // derived
     isSignedIn, members, pins, you, plan, nextIndex, cardIndex, dayDone, card, stopRows, canTakeOff, routePath,

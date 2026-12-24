@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import PlannerScreen from '~/components/PlannerScreen.vue'
-import { ART, DESIGN, KITCHEN, LISBON, makeContext, makeHours, makeResponse, MARITIME, MARKET, MUSEUMS, PARK } from '../fixtures'
+import { ART, DATE, DESIGN, KITCHEN, LISBON, makeContext, makeHours, makeResponse, makeVenue, MARITIME, MARKET, MUSEUMS, onDates, PARK } from '../fixtures'
 import { failure, focused, glowing, NEVER, openPage, say, withList, words } from './page'
 
 const rows = (page: Awaited<ReturnType<typeof openPage>>) => page.view.findAll('[data-test="rows"] [data-test="row"]')
+const searches = (page: Awaited<ReturnType<typeof openPage>>) => page.asked.filter((a) => a.what === 'POST /v1/venues/search')
 const nameOf = (row: ReturnType<typeof rows>[number]) => row.get('.ody-row-name').text()
 
 describe('the list', () => {
@@ -13,7 +14,10 @@ describe('the list', () => {
     expect(words(page.find('announcement'))).toBe('3 places found. Pick the places you like.')
     expect(page.find('hint').text()).toBe('Add 2 or more places to plan your day.')
     expect(page.view.get('.ody-else h2').text()).toBe('Something else too?')
-    expect(page.view.get('.ody-else p').text()).toBe('Your places stay in your day.')
+    // With nothing picked there is nothing that could stay.
+    expect(page.view.find('.ody-else p').exists()).toBe(false)
+    await page.press('add')
+    expect(page.view.get('.ody-else p').text()).toBe('Your place stays in your day.')
     // Not the one that was just looked for.
     expect(page.view.findAll('.ody-else [data-test="idea"]').map((el) => el.text())).toEqual(['Food', 'A bike ride', 'Just explore'])
   })
@@ -77,6 +81,35 @@ describe('the list', () => {
     expect(page.find('main').text()).toBe('Plan my day · 8 places')
   })
 
+  it('a ninth place has a way to the others when they are not on screen', async () => {
+    const page = await withList(await openPage(PlannerScreen), Array.from({ length: 8 }, (_, i) => makeVenue({ id: `v${i}`, name: `Place ${i}` })))
+    for (let i = 0; i < 8; i++) await page.press('add', i)
+    await page.press('step-1')
+    page.answers['/v1/venues/search'] = makeResponse([ART])
+    await say(page, 'art')
+    await page.press('add')
+    expect(words(page.find('message'))).toContain('Show my places')
+    await page.press('message-action')
+    expect(page.find('earlier').attributes('aria-expanded')).toBe('true')
+    await focused('earlier')
+  })
+
+  it('a double tap on "Plan my day" plans, and does not stop at once', async () => {
+    const page = await withList(await openPage(PlannerScreen))
+    await page.press('add', 0)
+    await page.press('add', 1)
+    page.answers['/v1/plans'] = NEVER
+    await page.press('main')
+    expect(words(page.find('main'))).toBe('Stop')
+    // The second half of it, before anybody could have read the new word.
+    await page.find('main').trigger('click')
+    await page.settle()
+    expect(page.planner.screen).toBe('day')
+    expect(words(page.find('main'))).toBe('Stop')
+    await page.press('main')
+    expect(words(page.find('message'))).toContain('Stopped. Your 2 places are still here.')
+  })
+
   it('a pin opens the row of its place', async () => {
     const page = await withList(await openPage(PlannerScreen))
     const { id, name } = page.planner.rows[1]!.venue
@@ -97,6 +130,34 @@ describe('the list', () => {
     expect(words(page.find('line'))).toBe("It's 5:40 PM there now. Planning ahead? Choose a day")
     await page.press('choose-day')
     expect(words(page.find('zone'))).toBe("Times are Alfama time. It's 5:40 PM there now.")
+  })
+})
+
+describe('closed at that time', () => {
+  const shut = (id: string, name: string) => makeVenue({ id, name, hours: onDates(makeHours(), { [DATE]: [] }) })
+
+  it('all of them: the way out is the one thing to press', async () => {
+    const page = await withList(await openPage(PlannerScreen), [shut('a', 'A'), shut('b', 'B')])
+    expect(page.find('add').exists()).toBe(false)
+    expect(page.text()).toContain('These places are closed now.')
+    expect(glowing(page)).toEqual(["See what's open tomorrow, 10\u202fAM".replace(/\s/g, ' ')])
+    await page.press('main')
+    expect(searches(page)).toHaveLength(1)
+    expect(page.view.findAll('[data-test="add"]')).toHaveLength(2)
+    expect(words(page.find('cell-when'))).toContain('Tomorrow, 10')
+    await focused(page.view.get('h1').text())
+  })
+
+  it('some of what was picked: said before anything is planned, with the way to another time', async () => {
+    const page = await withList(await openPage(PlannerScreen))
+    expect(page.find('closed-picks').exists()).toBe(false)
+    await page.press('add', 0)
+    await page.press('add', 1)
+    page.planner.setWhen({ kind: 'at', local: `${DATE}T21:00` })
+    await page.settle()
+    expect(words(page.find('closed-picks'))).toBe('Your 2 places are closed then. Choose another time')
+    await page.press('another-time')
+    expect(page.planner.sheet).toBe('when')
   })
 })
 

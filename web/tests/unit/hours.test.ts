@@ -42,7 +42,11 @@ describe('statusOf', () => {
   })
 
   it('always open, and open around the clock from one day to the next', () => {
-    expect(says(makeHours([], { alwaysOpen: true }), at(3))).toBe('Open 24 hours')
+    const everyDay = makeHours([{ open: '00:00', close: '24:00' }], { alwaysOpen: true })
+    expect(says(everyDay, at(3))).toBe('Open 24 hours')
+    expect(says({ ...everyDay, week: null, usual: null }, at(3))).toBe('Open 24 hours')
+    // Shut for Christmas all the same, as its own list of dates says.
+    expect(says(onDates(everyDay, { [DATE]: [] }), at(3))).toBe('Closed today')
     expect(says(makeHours([{ open: '00:00', close: '24:00' }]), at(23, 30))).toBe('Open 24 hours')
   })
 

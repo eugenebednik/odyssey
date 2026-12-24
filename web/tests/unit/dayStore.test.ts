@@ -43,7 +43,9 @@ describe('how long a day is kept', () => {
 
 describe('what comes out of storage', () => {
   it('is what went in', () => {
-    expect(read(makeStored())).toEqual(makeStored())
+    expect(read(makeStored())).toEqual(makeStored({ draft: null }))
+    const draft = { order: [PARK.id, ART.id], dwell: { [ART.id]: 45 } }
+    expect(read(makeStored({ draft }))!.draft).toEqual(draft)
     expect(read(makeStored({ day: null, placeSource: 'device', dayMode: null }))).not.toBeNull()
   })
 
@@ -60,12 +62,22 @@ describe('what comes out of storage', () => {
       'a date that is none': makeStored({ changedAt: 'recently' }),
       'a day without stops': makeStored({ day: { ...day, response: { ...day.response, stops: [] } } }),
       'a stay in words': makeStored({ day: { ...day, dwell: { [ART.id]: 'long' as never } } }),
-      'a link that runs code': makeStored({ picks: [{ ...ART, googleMapsUrl: 'javascript:alert(1)' }] }),
+      'a change that is none': makeStored({ draft: { order: 'first' as never, dwell: {} } }),
       'a list': [],
       'null': null,
     }
     for (const [what, value] of Object.entries(wrong)) expect(read(value), what).toBeNull()
     expect(parseStoredDay('{"version":1,')).toBeNull()
     expect(parseStoredDay('')).toBeNull()
+  })
+
+  it('a link that is no web address goes, the place stays', () => {
+    const { picks } = read(makeStored({ picks: [{ ...ART, googleMapsUrl: 'javascript:alert(1)', websiteUrl: 'https://example.com/"><script>' }, KITCHEN] }))!
+    expect(picks[0]).toEqual({ ...ART, googleMapsUrl: null, websiteUrl: null })
+    expect(picks[1]).toEqual(KITCHEN)
+  })
+
+  it('a change that does not fit the day goes, the day stays', () => {
+    for (const order of [[], ['somewhere-else'], [ART.id, ART.id]]) expect(read(makeStored({ draft: { order, dwell: {} } }))).toEqual(makeStored({ draft: null }))
   })
 })

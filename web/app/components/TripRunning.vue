@@ -10,12 +10,14 @@ onMounted(() => void trips.start())
 </script>
 
 <template>
-  <div v-if="trips.trip" class="ody-strip ody-running" data-test="trip-running">
-    <span>Your group trip is running</span>
-    <RouterLink :to="`/t/${encodeURIComponent(trips.trip.code)}`" class="ody-link">Open it</RouterLink>
+  <div v-if="trips.running" class="ody-strip ody-running" data-test="trip-running">
+    <span>You're in a group trip: <b>{{ trips.running.name }}</b></span>
+    <RouterLink :to="`/t/${encodeURIComponent(trips.running.code)}`" class="ody-link">Open it</RouterLink>
   </div>
 </template>
 
 <style>
 .ody-running { margin-bottom: 0.75rem; }
+.ody-running > span { min-width: 0; overflow-wrap: break-word; }
+.ody-running b { font-weight: 500; }
 </style>

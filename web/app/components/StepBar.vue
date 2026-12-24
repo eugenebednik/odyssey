@@ -44,8 +44,8 @@ const ownDay = computed(() => props.trip !== undefined && !props.noDay && (plann
             v-on="step.opens ? { click: () => go(i) } : {}"
           >
             <AppIcon v-if="step.done" name="check" small />
-            <i v-else>{{ step.number }}</i>
-            <span class="ody-sr">{{ step.done ? `Step ${step.number}, done: ` : `Step: ` }}</span>{{ step.label }}
+            <i v-else aria-hidden="true">{{ step.number }}</i>
+            <span class="ody-sr">Step {{ step.number }}{{ step.done ? ', done' : '' }}: </span>{{ step.label }}
           </component>
         </li>
       </ol>
@@ -77,7 +77,7 @@ const ownDay = computed(() => props.trip !== undefined && !props.noDay && (plann
 .ody-step.is-done > svg { color: var(--ody-accent-400); }
 button.ody-step:hover { background: rgba(145, 132, 217, 0.12); color: #fff; }
 .ody-step.is-now { color: var(--ody-accent-300); font-weight: 500; }
-.ody-step.is-now > i { box-shadow: inset 0 0 0 1.4px var(--ody-accent-400), 0 0 12px rgba(145, 132, 217, 0.8); }
+.ody-step.is-now > i { box-shadow: inset 0 0 0 1.5px var(--ody-accent-300); }
 .ody-menu {
   flex: none; min-width: 3.5rem; min-height: 44px; padding: 0 0.5rem; border-left: 1px solid var(--ody-hair); border-radius: 0 12px 12px 0; color: var(--ody-text-2);
   text-align: center;
@@ -89,7 +89,12 @@ button.ody-step:hover { background: rgba(145, 132, 217, 0.12); color: #fff; }
 .ody-steps-trip { flex: 1; display: flex; align-items: center; gap: 0.5rem; min-width: 0; padding: 0 0.375rem; }
 .ody-steps-trip > .ody-link { flex: none; }
 .ody-steps-trip > .ody-logo { margin-left: 0.25rem; }
-.ody-steps-trip > b { min-width: 0; font-weight: 500; line-height: 1.2; overflow-wrap: anywhere; }
+.ody-steps-trip > b { min-width: 0; font-weight: 500; line-height: 1.2; overflow-wrap: break-word; }
+/* Large text: the name has a line of its own, under the way back and the menu. */
+@container (max-width: 15rem) {
+  .ody-steps-trip { flex-wrap: wrap; padding-bottom: 0.375rem; }
+  .ody-steps-trip > b { flex: 1 0 100%; }
+}
 @container (max-width: 21.5rem) {
   .ody-step { gap: 0.25rem; padding: 0 0.125rem; font-size: 0.8125rem; }
   .ody-step > i { width: 1.125rem; height: 1.125rem; }

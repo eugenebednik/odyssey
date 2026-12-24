@@ -49,7 +49,9 @@ export async function focusFirst(root: () => HTMLElement | null, ...wanted: (HTM
  * `spare`: so much is to stay free under it.
  */
 export function reveal(el: HTMLElement | null, smooth = true, spare = 10): void {
-  const box = el?.closest<HTMLElement>('[data-scroll]')
+  const part = el?.closest<HTMLElement>('[data-scroll]')
+  // In a very low window all of the column scrolls instead.
+  const box = part && window.getComputedStyle(part).overflowY === 'visible' ? part.closest<HTMLElement>('.ody-column') : part
   if (!el || !box) return
   const row = el.getBoundingClientRect()
   const view = box.getBoundingClientRect()

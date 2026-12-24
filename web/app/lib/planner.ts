@@ -3,13 +3,13 @@ import type {
   ContextResponse, Coordinates, NamedLocation, PlanResponse, PlanStop, PlanStopRequest, TravelMode, TravelTimeResult, TripPlan, Venue,
 } from '~/types/api'
 import {
-  defaultTemperatureUnit, defaultUnits, directionsUrl, formatDistance, formatMinutes, plural, ratingText, travelText, unitFor, weatherText, whenInSentence,
-  whenText, type TemperatureUnit, type Units,
+  defaultTemperatureUnit, defaultUnits, directionsUrl, formatDistance, formatMinutes, plural, ratingText, startText, travelText, unitFor, weatherText,
+  whenInSentence, whenText, yourPlaces, type TemperatureUnit, type Units,
 } from '~/utils/format'
 import { sortVenues, statusOf, statusText, windowsOn, type PlaceStatus } from '~/utils/hours'
 import {
-  addDays, datePart, defaultTimeFormat, formatClock, formatClockRange, formatDate, hasPassed, hhmmToMinutes, isLocalTime, isTimeZone, minutesOfDay, monthDay,
-  timePart, toLocalTime, type LocalTime, type TimeFormat,
+  addDays, datePart, defaultTimeFormat, formatClock, formatClockRange, formatDate, hasPassed, hhmmToMinutes, isLocalTime, isTimeZone, joinLocalTime, minutesOfDay,
+  monthDay, timePart, toLocalTime, type LocalTime, type TimeFormat,
 } from '~/utils/time'
 import { ApiError, type ApiClient } from './apiClient'
 import { isSameDay, legBetween, minutesInto, nextStopIndex, sharedDayFrom, stopRequest, timeline, withNotes } from './dayPlan'
@@ -80,6 +80,19 @@ export interface Day {
   started: boolean
 }
 
+interface PlanHow {
+  /** Also the stops that are over: somebody wants them again. */
+  all?: boolean
+  /** "Start from now": all of it, from the beginning. */
+  anew?: boolean
+}
+
+/** The order and the stays as they were tapped, until the server has answered. */
+export interface Draft {
+  order: string[]
+  dwell: Record<string, number>
+}
+
 export interface PlaceError {
   kind: 'empty' | 'missing' | 'noFix' | 'failed'
   typed: string
@@ -96,6 +109,8 @@ export interface Message {
   seconds: number | null
   /** The stop it is about: the focus goes there after Undo. */
   stopId?: string
+  /** About the person's own day: only the three steps show it, not a sent day or a group trip. */
+  own?: boolean
 }
 
 export interface Prefs {
@@ -156,8 +171,9 @@ export interface StopRow {
   number: number
   /** The way to it. Null right after a change by hand, when nobody has measured it yet. */
   leg: { minutes: number; meters: number; text: string } | null
-  /** "12:51 – 1:36 PM" */
+  /** "12:51 – 1:36 PM", and ", done" once it is over. */
   time: string
+  done: boolean
   /** The times are those from before a change that is still being worked out. */
   dim: boolean
   /** Minutes. */
@@ -168,9 +184,9 @@ export interface StopRow {
   canStayShorter: boolean
   canGoEarlier: boolean
   canGoLater: boolean
-  /** The server's sentence, and the one thing that puts it right. */
+  /** The server's sentence, and the one thing that puts it right, if there is one. */
   warning: string | null
-  warningFix: 'goFirst' | 'remove' | null
+  warningFix: 'goFirst' | 'anotherTime' | 'remove' | null
   open: boolean
   /** From the stop before it, or from the start. */
   directions: string
@@ -178,7 +194,7 @@ export interface StopRow {
 
 export type BarKind =
   | 'none' // only words: too few places, or nothing further to try
-  | 'stop' | 'retry' | 'widen' | 'plan' | 'back' | 'update'
+  | 'stop' | 'retry' | 'widen' | 'anotherDay' | 'plan' | 'back' | 'update'
 
 export interface Bar {
   kind: BarKind
@@ -188,7 +204,7 @@ export interface Bar {
 }
 
 export type MainAction =
-  | { kind: 'stop' | 'retry' | 'update' | 'sendToGroup' | 'share'; text: string }
+  | { kind: 'stop' | 'retry' | 'update' | 'newDay' | 'sendToGroup' | 'share'; text: string }
   | { kind: 'directions'; text: string; number: number; name: string; url: string }
   | { kind: 'directionsBack'; text: string; url: string }
 
@@ -218,8 +234,13 @@ const MIN_MOVE_METERS = 15
 const STAY_STEP = 15
 const STAY_MIN = 15
 const STAY_MAX = 480
-/** This long after "Leave", a day for now that nobody has started is late. */
+/** This long after "Leave", a day for now that nobody has started is late. A chosen time this long ago is over. */
 const LATE_MINUTES = 20
+/** How long a search waits for the device, when it is allowed to look and the last position is from an earlier visit. */
+export const FRESH_FIX_MS = 5_000
+/** When everything is closed: so many days ahead are looked at, each at this time. */
+const DAYS_AHEAD = 6
+const MORNING = '10:00'
 /** From this long before leaving, the way to the first stop is what a person on the street wants. */
 const SOON_MINUTES = 120
 /** Longer after the last stop than this, nobody is still on the way back. */
@@ -299,14 +320,18 @@ export function createPlanner(deps: PlannerDeps) {
   const n = ref(-1)
   /** The last words said. In memory only. */
   const lastWords = ref('')
+  /** What was typed on "Say it" and not searched for yet; null = nothing was. In memory only. */
+  const typedWords = ref<string | null>(null)
   /** Whole places, in the order they were added. */
   const picks = shallowRef<Venue[]>([])
   const openVenueId = ref<string | null>(null)
   const editStopId = ref<string | null>(null)
+  /** The places picked in another search are listed. */
+  const earlierOpen = ref(false)
 
   const day = shallowRef<Day | null>(null)
   /** Taps on the day that the server has not answered yet. */
-  const draft = shallowRef<{ order: string[]; dwell: Record<string, number> } | null>(null)
+  const draft = shallowRef<Draft | null>(null)
   const dayWork = ref<'none' | 'making' | 'measuring'>('none')
   const dayError = shallowRef<ApiFailure | null>(null)
   /** The trip this person hosts, and the day its group sees. Told by the trip store. */
@@ -321,6 +346,8 @@ export function createPlanner(deps: PlannerDeps) {
   const linking = ref(false)
   const exporting = ref(false)
   const kept = shallowRef<StoredDay | null>(null)
+  /** How many days were worked out. A new one is read from its top; one that was changed by hand stays where it is. */
+  const plans = ref(0)
 
   const context = shallowRef<ContextResponse | null>(null)
   const units = ref<Units>('metric')
@@ -340,6 +367,7 @@ export function createPlanner(deps: PlannerDeps) {
   let searchAbort: AbortController | null = null
   let planAbort: AbortController | null = null
   let planFrom: 'list' | 'day' = 'day'
+  let planHow: PlanHow = {}
   let editAbort: AbortController | null = null
   let editTimer: ReturnType<typeof setTimeout> | undefined
   /** The day and the picks before the first tap that is not answered yet. */
@@ -350,7 +378,8 @@ export function createPlanner(deps: PlannerDeps) {
   let messageTimer: ReturnType<typeof setTimeout> | undefined
   let countdownTimer: ReturnType<typeof setInterval> | undefined
   let stopWatchingPosition: (() => void) | null = null
-  let onPage = false
+  /** One of the three steps is on screen, and not a trip or a text. */
+  const onSteps = ref(false)
   /** Another page was on screen since. The step a person comes back to is then no repeat. */
   let away = false
   /** Which row and which stop were open, for Forward. */
@@ -378,6 +407,13 @@ export function createPlanner(deps: PlannerDeps) {
     /** Shown in amber; the words say it too. */
     planned: when.value.kind === 'at',
   }))
+  /** On "Your day" it says when that day starts, until another time has been chosen for it. */
+  const dayCell = computed(() => {
+    const of = day.value
+    if (!of || !sameWhen(when.value, of.basis.when)) return whenCell.value
+    const { date, startTime } = of.response
+    return { text: startText(joinLocalTime(date, startTime), localNow.value, timeFormat.value), planned: of.basis.when.kind === 'at' || date !== today.value }
+  })
   const howFarText = computed(() => reachText(reach.value))
   const mode = computed<TravelMode>(() => dayMode.value ?? reach.value.mode)
 
@@ -396,7 +432,7 @@ export function createPlanner(deps: PlannerDeps) {
   /** The words in the field above the list. */
   const wordsOnScreen = computed(() => current.value?.words ?? pendingWords.value ?? '')
   /** What the field of "Say it" starts with. */
-  const fieldWords = computed(() => (picks.value.length > 0 ? '' : lastWords.value))
+  const fieldWords = computed(() => typedWords.value ?? (picks.value.length > 0 ? '' : lastWords.value))
   const ideas = computed(() => IDEAS.filter((idea) => !sameWords(idea, wordsOnScreen.value)))
 
   const sortedVenues = computed(() => (shown.value ? sortVenues(shown.value.venues, orderAt.value) : []))
@@ -427,10 +463,37 @@ export function createPlanner(deps: PlannerDeps) {
   const rows = computed(() => sortedVenues.value.map((venue, i) => rowOf(venue, i + 1, shown.value)))
   const earlierRows = computed(() => earlierPicks.value.map((venue, i) =>
     rowOf(venue, i + 1, searches.value.find((s) => s.place === place.value && s.venues.some((v) => v.id === venue.id)) ?? null)))
-  /** Under the heading of the list, when the hours are not about right now or right here. */
+  /** All that is picked, for "Say it", where no list is on screen. */
+  const pickedRows = computed(() => picks.value.map((venue, i) => rowOf(venue, i + 1, searches.value.find((s) => s.venues.some((v) => v.id === venue.id)) ?? null)))
+  /** Nothing on the list can be visited then, and what is picked makes no day either. */
+  const allClosed = computed(() => rows.value.length > 0 && picks.value.length < MIN_STOPS && day.value === null && rows.value.every((row) => !row.canAdd))
+  /** Under the heading of the list, when the hours are not about right now or right here, or when most is closed. */
   const pickNote = computed<{ text: string; link: string | null } | null>(() => {
-    if (when.value.kind === 'at') return { text: `Hours are for ${whenInSentence(when.value.local, localNow.value, timeFormat.value)}.`, link: null }
-    return zoneDiffers.value ? { text: `It's ${show12(timePart(localNow.value))} there now. Planning ahead?`, link: 'Choose a day' } : null
+    const link = 'Choose a day'
+    if (when.value.kind === 'at') {
+      const text = `Hours are for ${whenInSentence(when.value.local, localNow.value, timeFormat.value)}.`
+      return allClosed.value ? { text: `${text} These places are closed then.`, link } : { text, link: null }
+    }
+    if (allClosed.value) return { text: 'These places are closed now.', link }
+    const closed = rows.value.filter((row) => !row.canAdd).length
+    if (closed > 0 && closed * 2 >= rows.value.length) return { text: 'Most of these are closed now. Planning ahead?', link }
+    return zoneDiffers.value ? { text: `It's ${show12(timePart(localNow.value))} there now. Planning ahead?`, link } : null
+  })
+  /** With everything closed: the first day after this one on which, in the morning, two of these can be visited, or at least one. */
+  const openAgain = computed<LocalTime | null>(() => {
+    if (!allClosed.value) return null
+    const mornings = Array.from({ length: DAYS_AHEAD }, (_, i) => addDays(datePart(chosen.value), i + 1))
+    const openOn = (date: string) => rows.value.filter((row) => statusOf(row.venue, date, hhmmToMinutes(MORNING)).kind !== 'closed').length
+    const date = mornings.find((d) => openOn(d) >= MIN_STOPS) ?? mornings.find((d) => openOn(d) > 0)
+    return date ? joinLocalTime(date, MORNING) : null
+  })
+  /** Said before a day is planned with them: picked for another time than the one chosen now. */
+  const closedPicks = computed<string | null>(() => {
+    const closed = picks.value.filter((venue) => statusNow(venue).kind === 'closed')
+    if (closed.length === 0) return null
+    const then = when.value.kind === 'at' ? 'then' : 'now'
+    if (closed.length === 1) return `${closed[0]!.name} is closed ${then}.`
+    return closed.length === picks.value.length ? `Your ${closed.length} places are closed ${then}.` : `${closed.length} of your ${picks.value.length} places are closed ${then}.`
   })
   const wider = computed(() => nextReach(reach.value))
 
@@ -462,11 +525,41 @@ export function createPlanner(deps: PlannerDeps) {
     if (!of) return null
     return place.value && sameSpot(place.value, of.basis.place) ? place.value : of.place
   })
-  /** Made for now, not started, and "Leave" is well over. It never moves by itself. */
-  const startLate = computed(() => {
+  /** Where a link for directions begins. Null = where the device is: Google finds that out for itself, and it stays out of the link. */
+  const linkStart = computed(() => {
+    const at = dayPlace.value
+    const source = at === place.value ? placeSource.value : at && sources.get(at)
+    return source === 'typed' ? at : null
+  })
+  /** Its date has passed, and one would be back by now. */
+  const dayOver = computed(() => {
     const of = day.value
-    return of !== null && of.basis.when.kind === 'now' && !of.started && dayWork.value === 'none'
+    if (!of || of.response.date >= today.value) return false
+    const last = timeline([...of.response.stops, { arrive: of.response.endTime, depart: of.response.endTime }]).at(-1)!
+    return minutesInto(of.response.date, localNow.value) >= last.arrive
+  })
+  /** Made for now, not started, and "Leave" is well over. */
+  const notSetOff = computed(() => {
+    const of = day.value
+    return of !== null && of.basis.when.kind === 'now' && !of.started
       && minutesInto(of.response.date, localNow.value) > hhmmToMinutes(of.response.startTime) + LATE_MINUTES
+  })
+  /** The same, to be said. The day never moves by itself. */
+  const startLate = computed(() => notSetOff.value && !dayOver.value && dayWork.value === 'none')
+  /** The stops whose end has passed. A day that nobody has set off for has none. */
+  const doneStops = computed<string[]>(() => {
+    const of = day.value
+    if (!of || notSetOff.value) return []
+    const now = minutesInto(of.response.date, localNow.value)
+    const times = timeline(of.response.stops)
+    return of.response.stops.filter((_, i) => times[i]!.depart <= now).map((stop) => stop.id)
+  })
+  /** Not one of them can be visited when one would get there. */
+  const nothingOpen = computed(() => {
+    const of = day.value
+    if (!of) return false
+    const times = timeline(of.response.stops)
+    return of.response.stops.every((stop, i) => statusAt(picks.value.find((v) => v.id === stop.id), of.response.date, times[i]!.arrive)?.kind === 'closed')
   })
 
   /** The stops as they were tapped, with the times the server last gave: it alone reckons times. */
@@ -492,19 +585,20 @@ export function createPlanner(deps: PlannerDeps) {
       const dim = firstChange >= 0 && i >= firstChange
       const stay = changedStay(id) ? draft.value!.dwell[id]! : stop.dwellMinutes
       const warning = dim ? null : stop.warning
+      const done = !dim && doneStops.value.includes(id)
       return {
-        stop, number: i + 1, dim, stay, warning,
+        stop, number: i + 1, dim, stay, warning, done,
         leg: leg && { ...leg, text: `${travelText(leg.minutes, response.mode)}, ${formatDistance(leg.meters, unitFor(units.value))}` },
-        time: formatClockRange(stop.arrive, stop.depart, timeFormat.value),
+        time: `${formatClockRange(stop.arrive, stop.depart, timeFormat.value)}${done ? ', done' : ''}`,
         stayText: `${formatMinutes(stay)} here${openText(at)}`,
         // Cut short because the place closes: a longer wish would change nothing.
         canStayLonger: stay < STAY_MAX && (changedStay(id) || stop.dwellMinutes >= stop.intendedMinutes),
         canStayShorter: stay > STAY_MIN,
         canGoEarlier: i > 0,
         canGoLater: i < order.length - 1,
-        warningFix: warning === null ? null : i > 0 && helpsToGoFirst(venue, response, at) ? 'goFirst' as const : 'remove' as const,
+        warningFix: warning === null ? null : fixFor(venue, response, at, i),
         open: id === editStopId.value,
-        directions: directionsUrl({ ...stop.location, id }, response.mode, previous ? { ...previous.location, id: previous.id } : start),
+        directions: directionsUrl({ ...stop.location, id }, response.mode, previous ? { ...previous.location, id: previous.id } : linkStart.value),
       }
     })
   })
@@ -516,6 +610,13 @@ export function createPlanner(deps: PlannerDeps) {
     if (status === null || status.kind === 'closed' || status.kind === 'later') return ''
     if (status.kind === 'unknown') return ', hours unknown'
     return status.closes ? `, open until ${show12(status.closes)}` : ', open 24 hours'
+  }
+
+  /** Open when one gets there: the visit is only cut short, and nothing has to be put right. */
+  function fixFor(venue: Venue | undefined, response: PlanResponse, onArrival: PlaceStatus | null, index: number): StopRow['warningFix'] {
+    if (onArrival !== null && onArrival.kind !== 'closed' && onArrival.kind !== 'later') return null
+    if (index > 0 && helpsToGoFirst(venue, response, onArrival)) return 'goFirst'
+    return nothingOpen.value ? 'anotherTime' : 'remove'
   }
 
   /** It is over by the time one gets there, but was not when the day began. */
@@ -546,9 +647,11 @@ export function createPlanner(deps: PlannerDeps) {
       back: `Back ${name ? `in ${name}` : 'at the start'} at ${show12(response.endTime)}`,
       /** The way back, when it has been measured. */
       backLeg: legBetween(response, (draft.value?.order ?? response.stops.map((s) => s.id)).at(-1) ?? null, null),
-      late: startLate.value ? `This day was to start at ${show12(response.startTime)}.` : null,
-      /** What a trip, a link or a file is called: "SoHo, Dec 23". */
-      title: `${name ?? 'My day'}, ${monthDay(response.date)}`.slice(0, 80),
+      late: dayOver.value
+        ? `This day was ${response.date === addDays(today.value, -1) ? 'yesterday' : `on ${formatDate(response.date)}`}.`
+        : startLate.value ? `This day was to start at ${show12(response.startTime)}.` : null,
+      /** What a trip or a link is called: "A day out, Dec 23". Never the place it starts from, which can be where somebody lives. */
+      title: `A day out, ${monthDay(response.date)}`,
     }
   })
 
@@ -624,13 +727,20 @@ export function createPlanner(deps: PlannerDeps) {
     const places = plural(count, 'place')
     const quiet = (text: string): Bar => ({ kind: 'none', text, glows: false })
     const button = (kind: BarKind, text: string): Bar => ({ kind, text, glows: true })
+    const listed = screen.value === 'say' ? null : current.value
     if (searching.value) return button('stop', 'Stop')
-    if (current.value?.state === 'failed' && !shown.value) return button('retry', 'Try again')
-    if (current.value?.state === 'empty') {
+    if (listed?.state === 'failed' && !shown.value) return button('retry', 'Try again')
+    if (listed?.state === 'empty') {
       return wider.value ? button('widen', `Look within a ${reachText(wider.value)}`) : quiet('Try other words above, or another place.')
     }
+    // On "Say it" there is only the day that can be planned already. Once somebody types, "Search" is the next thing.
+    if (screen.value === 'say' && !day.value && count < MIN_STOPS) return quiet('')
     // Something else glows already: "Add" of the open row, or "Try again".
-    const glows = problem.value === null && (openVenueId.value === null || isPicked(openVenueId.value))
+    const glows = screen.value === 'say' ? !typedWords.value?.trim() : problem.value === null && !rows.value.some((row) => row.open && row.canAdd && !row.picked)
+    if (allClosed.value) {
+      const text = openAgain.value && `See what's open ${whenInSentence(openAgain.value, localNow.value, timeFormat.value)}`
+      return text ? { kind: 'anotherDay', text, glows } : quiet('Choose another day, or try other words.')
+    }
     if (count === 0) return quiet('Add 2 or more places to plan your day.')
     if (day.value) return dayChanged.value ? { kind: 'update', text: `Update my day · ${places}`, glows } : { kind: 'back', text: 'Back to my day', glows }
     if (count === 1) return quiet('1 place added. Add 1 more to plan your day.')
@@ -645,6 +755,7 @@ export function createPlanner(deps: PlannerDeps) {
     if (dayError.value) return { kind: 'retry', text: 'Try again' }
     // Reached by Back: it is still the old day, and nothing is worked out without being asked.
     if (dayChanged.value) return { kind: 'update', text: `Update my day · ${plural(picks.value.length, 'place')}` }
+    if (dayOver.value) return { kind: 'newDay', text: 'Plan a new day' }
     if (groupPlan.value && dayWork.value === 'none' && !isSameDay(of.response, groupPlan.value.plan)) {
       return { kind: 'sendToGroup', text: 'Send the new day to the group' }
     }
@@ -660,10 +771,9 @@ export function createPlanner(deps: PlannerDeps) {
         const row = stopRows.value[number - 1]
         if (row) {
           // On the way the phone knows best where from. Before setting off from a typed place, the place does.
-          const from = number === 1 && placeSource.value === 'typed' ? start : null
           return {
             kind: 'directions', text: `Directions to stop ${number}`, number, name: row.stop.name,
-            url: directionsUrl({ ...row.stop.location, id: row.stop.id }, of.response.mode, from),
+            url: directionsUrl({ ...row.stop.location, id: row.stop.id }, of.response.mode, number === 1 ? linkStart.value : null),
           }
         }
       }
@@ -690,7 +800,9 @@ export function createPlanner(deps: PlannerDeps) {
       }, next.seconds * 1000)
     }
   }
-  const tellPlain = (text: string) => tell({ text, seconds: PLAIN_MESSAGE_SECONDS })
+  /** About the person's own day. */
+  const tellOwn = (next: Message) => tell({ ...next, own: true })
+  const tellPlain = (text: string) => tellOwn({ text, seconds: PLAIN_MESSAGE_SECONDS })
 
   function dismissMessage() {
     clearTimeout(messageTimer)
@@ -743,7 +855,7 @@ export function createPlanner(deps: PlannerDeps) {
 
   /** Whatever lies over the screen: an open row, an open stop or a sheet. One at a time. */
   function closeLayers() {
-    if (sheet.value === 'where') leavePlaceForm()
+    if (sheet.value === 'where') leavePlaceForm(findingOnTheWay.value)
     if (sheet.value === 'newDay') {
       pendingPlace.value = null
       pendingWords.value = null
@@ -781,19 +893,31 @@ export function createPlanner(deps: PlannerDeps) {
     step.then?.()
   }
 
-  /** Closes what lies over the screen, at once. */
+  /** Closes what lies over the screen, at once. What is under way there goes on. */
   function closeLayer(then?: () => void) {
     if (!hasLayer()) {
       then?.()
       return
     }
     closeLayers()
+    findOn()
     goBack({ applied: true, then })
   }
+
+  /** "Type a place instead", and then nothing typed: the search on screen still needs a place. */
+  function findOn() {
+    if (findingOnTheWay.value && locating.value === 'no') useDevice()
+  }
+
+  /** It is the step on screen, whatever lies over it. A day that did not come about is none. */
+  const isHere = (e: Entry) => e.screen === screen.value
+    && (e.screen !== 'pick' || e.n === (current.value?.id ?? 0))
+    && (e.screen !== 'day' || day.value !== null || dayWork.value === 'making')
 
   /** An entry of an earlier load, a list that is not kept any more, the question about a place that is known by now. */
   function canShow(e: Entry): boolean {
     if (e.run !== run) return false
+    if (isHere(e)) return true
     switch (e.screen) {
       case 'say': return true
       case 'where': return place.value === null
@@ -803,8 +927,7 @@ export function createPlanner(deps: PlannerDeps) {
   }
 
   /** It is what is on screen already: going there would look as if Back did nothing. */
-  const isRepeat = (e: Entry) => !away && !hasLayer() && !e.open && !e.edit && e.sheet === null && e.screen === screen.value
-    && (e.screen !== 'pick' || e.n === current.value?.id)
+  const isRepeat = (e: Entry) => !away && !hasLayer() && !e.open && !e.edit && e.sheet === null && isHere(e)
 
   /** The trail has arrived somewhere. Null = a page that is not ours to show. */
   function show(e: Entry | null) {
@@ -823,7 +946,7 @@ export function createPlanner(deps: PlannerDeps) {
     }
     // A browser may tell of the step before the page is there again (`enter`), or after it. One
     // without a sheet is always the planner's own page.
-    if (onPage || e?.sheet === null) away = false
+    if (onSteps.value || e?.sheet === null) away = false
     backs.shift()
     if (!own?.applied) apply(e)
     own?.then?.()
@@ -836,7 +959,8 @@ export function createPlanner(deps: PlannerDeps) {
       closeLayers()
       return
     }
-    const moved = e.screen !== screen.value || (e.screen === 'pick' && e.n !== current.value?.id) || isBusy()
+    // Something that only lay over the step was closed or opened: neither stops what is under way.
+    const moved = !isHere(e) || (isBusy() && isRepeat(e))
     if (moved) {
       cancelWork()
       dismissMessage()
@@ -854,8 +978,9 @@ export function createPlanner(deps: PlannerDeps) {
         orderAt.value = chosen.value
       }
     }
+    else findOn()
     // Forward: open again what was open, as far as it is still there.
-    if (e.open && lastRow && rows.value.some((row) => row.venue.id === lastRow)) openVenueId.value = lastRow
+    if (e.open && lastRow && (isPicked(lastRow) || rows.value.some((row) => row.venue.id === lastRow))) openVenueId.value = lastRow
     if (e.edit && lastStop && day.value?.response.stops.some((stop) => stop.id === lastStop)) editStopId.value = lastStop
     if (e.sheet && REOPENED.has(e.sheet)) sheet.value = e.sheet
   }
@@ -914,11 +1039,17 @@ export function createPlanner(deps: PlannerDeps) {
   }
 
   // — the place —
+  /** What stands in the field of "Say it", before it is searched for. */
+  function typeWords(text: string) {
+    typedWords.value = text
+  }
+
   /** Somebody said what they feel like. False = there was nothing in it. */
   function say(words: string): boolean {
     const query = words.trim().slice(0, 200)
     if (!query) return false
     lastWords.value = query
+    typedWords.value = null
     dismissMessage()
     if (place.value) {
       search(query)
@@ -995,8 +1126,8 @@ export function createPlanner(deps: PlannerDeps) {
     locating.value = 'no'
   }
 
-  function leavePlaceForm() {
-    stopFinding()
+  function leavePlaceForm(findOn = false) {
+    if (!findOn) stopFinding()
     placeAbort?.abort()
     placeAbort = null
     placeBusy.value = false
@@ -1104,6 +1235,11 @@ export function createPlanner(deps: PlannerDeps) {
     const next = pendingPlace.value
     if (!next) return
     const words = pendingWords.value ?? current.value?.words ?? null
+    const base = editBase ?? { day: day.value, picks: picks.value }
+    cancelSearch()
+    const before = {
+      ...base, place: place.value, source: placeSource.value, zone: zone.value, screen: screen.value, searches: searches.value, n: n.value, dayMode: dayMode.value, when: when.value,
+    }
     stopRequests()
     picks.value = []
     day.value = null
@@ -1112,6 +1248,23 @@ export function createPlanner(deps: PlannerDeps) {
     n.value = -1
     pendingWords.value = words
     usePlace(next, pendingSource)
+    const name = shortName(next)
+    tellOwn({
+      text: name ? `New day in ${name}.` : 'New day where you are.',
+      undo: () => {
+        cancelWork()
+        when.value = before.when
+        dayMode.value = before.dayMode
+        searches.value = before.searches
+        n.value = before.n
+        if (before.place) changePlace(before.place, before.source)
+        zone.value ??= before.zone
+        orderAt.value = chosen.value
+        putBack(before, false)
+        go(before.screen, { replace: true })
+      },
+      seconds: null,
+    })
   }
 
   function keepDay() {
@@ -1178,9 +1331,13 @@ export function createPlanner(deps: PlannerDeps) {
     clearTimeout(timer)
   }
 
-  /** A chosen day that is over: what is asked for next is asked for now. */
-  function dropPastTime() {
-    if (when.value.kind === 'at' && datePart(when.value.local) < today.value) when.value = { kind: 'now' }
+  /** A chosen time that is over: what is asked for next is asked for now, and that is said. */
+  function dropPastTime(): string | null {
+    if (when.value.kind !== 'at') return null
+    const { local } = when.value
+    if (minutesInto(datePart(local), localNow.value) - minutesOfDay(local) <= LATE_MINUTES) return null
+    when.value = { kind: 'now' }
+    return `${show12(timePart(local))} has passed, so this is for now.`
   }
 
   // — searching —
@@ -1238,15 +1395,45 @@ export function createPlanner(deps: PlannerDeps) {
     searches.value = searches.value.map((s) => (s.id === id ? { ...s, ...patch } : s))
   }
 
+  /**
+   * "Where I am", kept since an earlier visit: allowed already, the device is asked once where that is
+   * today. The list on its way begins there, unless that is another area: then there is a question first.
+   */
+  async function lookAfresh(asked: Search, abort: AbortController): Promise<void> {
+    if (placeSource.value !== 'device' || here.value || permission.value !== 'granted') return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const patience = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), FRESH_FIX_MS)))
+    const at = await Promise.race([deps.getPosition().catch(() => null), patience])
+    clearTimeout(timer)
+    if (!at || abort.signal.aborted) return
+    here.value = { lat: at.lat, lng: at.lng }
+    const now: NamedLocation = { lat: at.lat, lng: at.lng, label: coordsLabel(at), city: null }
+    if (distanceMeters(asked.place, now) <= MOVED_ON_METERS) return follow()
+    if (isNear(now)) {
+      patchSearch(asked.id, { place: now })
+      return changePlace(now, 'device')
+    }
+    abort.abort()
+    goBack({
+      applied: false,
+      then: () => {
+        pendingWords.value = asked.words
+        setPlace(now, 'device')
+      },
+    })
+  }
+
   /** A place with no name is sent without one: the label is read by the language model, and coordinates are not a name. */
   const labelled = (at: NamedLocation) => ({ lat: at.lat, lng: at.lng, ...(isCoordinateLabel(at.label) ? {} : { label: at.label.slice(0, 120) }) })
 
   async function runSearch(asked: Search) {
     const abort = (searchAbort = new AbortController())
     startSlow()
-    await zoneReady()
+    await lookAfresh(asked, abort)
+    if (!abort.signal.aborted) await zoneReady()
     if (abort.signal.aborted) return
-    dropPastTime()
+    const passed = dropPastTime()
+    if (passed && !message.value) tellPlain(passed)
     try {
       const { venues } = await deps.api.searchVenues({
         location: labelled(place.value!),
@@ -1306,7 +1493,7 @@ export function createPlanner(deps: PlannerDeps) {
   function retry() {
     if (retryIn.value > 0) return
     if (dayError.value) {
-      if (screen.value === 'day') void plan('day')
+      if (screen.value === 'day') void plan('day', planHow)
       else openDay()
     } else if (current.value?.state === 'failed') {
       startSearch(current.value.words, { replace: true, before: current.value.before })
@@ -1323,11 +1510,13 @@ export function createPlanner(deps: PlannerDeps) {
       cancelPlan()
       tellPlain('Nothing changed.')
     } else if (isBusy()) {
+      if (hasLayer()) return closeLayer(stop)
       // The step back puts everything in its place (`apply`). Until it has arrived, no answer counts.
+      const text = dayWork.value === 'making' && day.value === null ? `Stopped. ${yourPlaces(picks.value.length, 'is', 'are')} still here.` : null
       searchAbort?.abort()
       planAbort?.abort()
       stopFinding()
-      goBack({ applied: false })
+      goBack({ applied: false, then: text ? () => tellPlain(text) : undefined })
     } else if (locating.value !== 'no') {
       stopFinding()
     }
@@ -1363,11 +1552,14 @@ export function createPlanner(deps: PlannerDeps) {
     dayWork.value = 'none'
     endSlow()
     dropDraft()
-    // Asked for by a new time or another way to get around: the old day is the day again.
-    if (planFrom === 'day' && day.value) {
-      when.value = day.value.basis.when
-      dayMode.value = day.value.basis.mode === reach.value.mode ? null : day.value.basis.mode
-    }
+    if (planFrom === 'day') settingsOfTheDay()
+  }
+
+  /** Asked for by a new time or another way to get around, and nothing came of it: the old day is the day again. */
+  function settingsOfTheDay() {
+    if (!day.value) return
+    when.value = day.value.basis.when
+    dayMode.value = day.value.basis.mode === reach.value.mode ? null : day.value.basis.mode
   }
 
   // — the choices behind the cells —
@@ -1378,6 +1570,10 @@ export function createPlanner(deps: PlannerDeps) {
     when.value = next
     orderAt.value = chosen.value
     closeLayer()
+    // On the list only the hours change, which nobody hears.
+    if (screen.value === 'pick') {
+      announcement.value = `Hours are now for ${next.kind === 'at' ? whenInSentence(next.local, localNow.value, timeFormat.value) : 'this moment'}.`
+    }
     if (screen.value === 'day' && day.value && (!again || dayChanged.value)) void plan('day')
     return true
   }
@@ -1404,14 +1600,39 @@ export function createPlanner(deps: PlannerDeps) {
   function togglePick(venue: Venue) {
     dismissMessage()
     if (isPicked(venue.id)) {
-      picks.value = picks.value.filter((v) => v.id !== venue.id)
+      const before = picks.value
+      picks.value = before.filter((v) => v.id !== venue.id)
+      // Its row goes with it, when it is in no list on screen: nothing but this brings it back.
+      if (screen.value !== 'pick' || !rows.value.some((row) => row.venue.id === venue.id)) {
+        tellOwn({
+          text: `${venue.name} taken out.`,
+          undo: () => {
+            picks.value = before
+            dismissMessage()
+            announcement.value = `${venue.name} is back in your day.`
+          },
+          seconds: null,
+          stopId: venue.id,
+        })
+      }
       announcement.value = `${venue.name} taken out. ${plural(picks.value.length, 'place')} in your day.`
       return
     }
     if (statusNow(venue).kind === 'closed') return
     if (picks.value.length >= MAX_STOPS) {
-      tellPlain(`A day holds ${MAX_STOPS} places. Take one out first.`)
-      return
+      const text = `A day holds ${MAX_STOPS} places. Take one out first.`
+      if (earlierPicks.value.length === 0) return tellPlain(text)
+      return tellOwn({
+        text,
+        action: {
+          label: 'Show my places',
+          run: () => {
+            earlierOpen.value = true
+            dismissMessage()
+          },
+        },
+        seconds: null,
+      })
     }
     picks.value = [...picks.value, venue]
     announcement.value = `${venue.name} added. ${plural(picks.value.length, 'place')} in your day.`
@@ -1438,8 +1659,9 @@ export function createPlanner(deps: PlannerDeps) {
     return plan(screen.value === 'day' ? 'day' : 'list')
   }
 
-  async function plan(from: 'list' | 'day') {
+  async function plan(from: 'list' | 'day', how: PlanHow = {}) {
     if (!place.value || !canPlan.value) return
+    planHow = how
     cancelEditRequest()
     planAbort?.abort()
     const abort = (planAbort = new AbortController())
@@ -1448,25 +1670,31 @@ export function createPlanner(deps: PlannerDeps) {
     dayError.value = null
     dismissMessage()
     startSlow()
-    dropPastTime()
+    const wanted = { when: when.value, dayMode: dayMode.value }
+    const passed = dropPastTime()
     const old = day.value
+    // Who is under way goes on from here: what is over is not planned a second time.
+    const over = how.all || how.anew || when.value.kind !== 'now' ? [] : doneStops.value.filter(isPicked)
+    const left = over.length < picks.value.length ? picks.value.filter((v) => over.includes(v.id)) : []
+    const places = picks.value.filter((v) => !left.includes(v))
     /** The order the person made, with what they tapped a moment ago in it. */
     const order = draft.value?.order ?? old?.response.stops.map((stop) => stop.id) ?? []
     const own = draft.value !== null || old?.own === true
     const stays = draft.value?.dwell ?? old?.dwell ?? {}
-    announcement.value = `Putting your ${plural(picks.value.length, 'place')} in order`
+    announcement.value = `Putting your ${plural(places.length, 'place')} in order`
 
     await zoneReady()
     if (abort.signal.aborted) return
     const at = place.value
     const asked = chosen.value
-    const basis = basisNow(at)
-    const dwell = without(stays, isPicked)
+    const basis = { ...basisNow(at), ids: idsOf(places).sort() }
+    const dwell = without(stays, (id) => basis.ids.includes(id))
     // The person's order stands as long as the places are the same. One place has only one order.
-    const asBefore = own && sameList([...order].sort(), basis.ids)
-    const keepOrder = asBefore || picks.value.length === 1
+    const rest = order.filter((id) => !left.some((v) => v.id === id))
+    const asBefore = own && sameList([...rest].sort(), basis.ids)
+    const keepOrder = asBefore || places.length === 1
     const intended = new Map(old?.response.stops.map((stop) => [stop.id, stop.intendedMinutes]))
-    const stops = asBefore ? order.map((id) => picks.value.find((v) => v.id === id)!) : picks.value
+    const stops = asBefore ? rest.map((id) => places.find((v) => v.id === id)!) : places
     try {
       const response = await deps.api.planDay({
         origin: labelled(at),
@@ -1480,14 +1708,42 @@ export function createPlanner(deps: PlannerDeps) {
       if (abort.signal.aborted) return
       draft.value = null
       editBase = null
-      day.value = { response: withNotes(response, old?.response), basis, place: at, dwell, own: asBefore, asked, started: false }
+      const allPicks = picks.value
+      if (left.length > 0) picks.value = places
+      day.value = {
+        response: withNotes(response, old?.response), basis, place: at, dwell, own: asBefore, asked, started: !how.anew && basis.when.kind === 'now' && old?.started === true,
+      }
       dayWork.value = 'none'
-      announcement.value = `Your day is ready. ${plural(response.stops.length, 'stop')}, back at ${show12(response.endTime)}.`
+      plans.value++
+      const said = [passed, left.length === 1 ? `${left[0]!.name} is done, so I left it out.` : left.length > 1 ? `${left.length} stops are done, so I left them out.` : null]
+        .filter(Boolean).join(' ')
+      if (left.length > 0) {
+        const again = () => {
+          picks.value = allPicks
+          void plan('day', { all: true })
+        }
+        tellOwn({ text: said, action: { label: left.length === 1 ? 'Put it back' : 'Put them back', run: again }, seconds: null })
+      } else if (said) tellPlain(said)
+      const ready = nothingOpen.value
+        ? `${response.stops.length === 1 ? 'Your place is' : `Your ${response.stops.length} places are`} closed then. You can choose another time.`
+        : `Your day is ready. ${plural(response.stops.length, 'stop')}, back at ${show12(response.endTime)}.`
+      announcement.value = [said, ready].filter(Boolean).join(' ')
     } catch (err) {
       if (abort.signal.aborted) return
       const failure = failureOf(err)
       dayWork.value = 'none'
       dropDraft()
+      // Another time, or another way to get around: the day that is there is the day again, with all its buttons.
+      if (from === 'day') settingsOfTheDay()
+      if (from === 'day' && day.value && !dayChanged.value) {
+        const again = () => {
+          when.value = wanted.when
+          dayMode.value = wanted.dayMode
+          void plan('day', how)
+        }
+        tellOwn({ text: `That change didn't work. ${reasonText(failure)} Your day is as it was.`, retry: again, seconds: null })
+        return
+      }
       // Without an old day there is nothing to show here: back to the list, and said there.
       if (day.value === null && screen.value === 'day') goBack({ applied: false, then: () => (dayError.value = failure) })
       else dayError.value = failure
@@ -1519,7 +1775,7 @@ export function createPlanner(deps: PlannerDeps) {
    * Drawn at once from what is known; sent when no more taps come for half a second. `change` gets
    * the order and the stays as they are on screen and says how they are to be, or null for "not possible".
    */
-  function edit(id: string, change: (order: string[], dwell: Record<string, number>) => { order: string[]; dwell: Record<string, number> } | null, text: (order: string[]) => string) {
+  function edit(id: string, change: (order: string[], dwell: Record<string, number>) => Draft | null, text: (order: string[]) => string) {
     const of = day.value
     if (!of || !canEdit.value) return
     const next = change(draft.value?.order ?? of.response.stops.map((stop) => stop.id), draft.value?.dwell ?? of.dwell)
@@ -1537,18 +1793,19 @@ export function createPlanner(deps: PlannerDeps) {
       // The step before: the list it came from, or the question when there is none.
       if (shown.value) orderAt.value = chosen.value
       go(shown.value ? 'pick' : 'say', { replace: true })
-      tell({ text: `${said} Your day is empty.`, undo: () => putBack(base, true), seconds: null })
+      tellOwn({ text: `${said} Your day is empty.`, undo: () => putBack(base, true), seconds: null })
       return
     }
     send(base, next, after, said, id, EDIT_WAIT_MS)
   }
 
-  function send(base: { day: Day; picks: Venue[] }, next: { order: string[]; dwell: Record<string, number> }, after: Venue[], said: string, id: string, wait: number) {
+  /** `said` null: made before the page was loaded again, and finished without a word. */
+  function send(base: { day: Day; picks: Venue[] }, next: Draft, after: Venue[], said: string | null, id: string | undefined, wait: number) {
     editBase = base
     draft.value = next
     picks.value = after
     dayWork.value = 'measuring'
-    tell({ text: said, undo: () => putBack(base, false), seconds: null, stopId: id })
+    if (said) tellOwn({ text: said, undo: () => putBack(base, false), seconds: null, stopId: id })
     editTimer = setTimeout(async () => {
       const abort = (editAbort = new AbortController())
       const { response: old, basis, asked } = base.day
@@ -1571,13 +1828,13 @@ export function createPlanner(deps: PlannerDeps) {
         editBase = null
         dayWork.value = 'none'
         // Gone by now, when the person went on to something else.
-        if (message.value === saying && saying) tell({ ...saying, text: `${said} Back at ${show12(response.endTime)}.` })
+        if (said && saying && message.value === saying) tellOwn({ ...saying, text: `${said} Back at ${show12(response.endTime)}.` })
       } catch (err) {
         if (abort.signal.aborted) return
         failureOf(err)
         dayWork.value = 'none'
         dropDraft()
-        tell({
+        tellOwn({
           text: "That change didn't work. Your day is as it was.",
           retry: () => {
             if (day.value === base.day && dayWork.value === 'none') send(base, next, after, said, id, 0)
@@ -1640,7 +1897,7 @@ export function createPlanner(deps: PlannerDeps) {
   /** "Start from now", for a day that was to start a while ago. */
   function startFromNow() {
     when.value = { kind: 'now' }
-    void plan('day')
+    void plan('day', { anew: true })
   }
 
   /** Somebody asked for the way: this day is under way, whatever the clock says. */
@@ -1661,7 +1918,7 @@ export function createPlanner(deps: PlannerDeps) {
       link.value = { url: sharedPlan.shareUrl, until: monthDay(datePart(toLocalTime(new Date(sharedPlan.expiresAt)))), of: of.response }
       return link.value
     } catch (err) {
-      tell({ text: `I couldn't make the link. ${reasonText(failureOf(err))}`, retry: () => void makeLink(), seconds: null })
+      tellOwn({ text: `I couldn't make the link. ${reasonText(failureOf(err))}`, retry: () => void makeLink(), seconds: null })
       return null
     } finally {
       linking.value = false
@@ -1679,7 +1936,7 @@ export function createPlanner(deps: PlannerDeps) {
       })
       deps.saveFile?.(file.blob, file.filename ?? `odyssey-day-${of.response.date}.pdf`)
     } catch (err) {
-      tell({ text: `I couldn't make the PDF. ${reasonText(failureOf(err))}`, retry: () => void savePdf(), seconds: null })
+      tellOwn({ text: `I couldn't make the PDF. ${reasonText(failureOf(err))}`, retry: () => void savePdf(), seconds: null })
     } finally {
       exporting.value = false
     }
@@ -1687,20 +1944,22 @@ export function createPlanner(deps: PlannerDeps) {
 
   // — the day kept on this device —
   function keep() {
-    // Only what is certain: a search or a plan under way, or a tap that is not confirmed, is not.
-    if (!ready.value || searching.value || dayWork.value !== 'none') return
-    if (!place.value || picks.value.length === 0) {
+    // Only what is certain: a search or a plan under way is not. What was tapped on the day is kept beside it.
+    if (!ready.value || searching.value || dayWork.value === 'making') return
+    if (!place.value || (editBase?.picks ?? picks.value).length === 0) {
       // Quietly, and only what this page put there: another tab may hold a day of its own.
       if (kept.value) deps.dayStore.clear()
       kept.value = null
       return
     }
-    const stored: StoredDay = {
-      version: STORED_DAY_VERSION,
-      changedAt: deps.now().toISOString(),
-      picks: picks.value, day: day.value, place: place.value, placeSource: placeSource.value, zone: zone.value,
+    const now = {
+      picks: editBase?.picks ?? picks.value, day: day.value, draft: draft.value, place: place.value, placeSource: placeSource.value, zone: zone.value,
       when: when.value, reach: reach.value, dayMode: dayMode.value,
     }
+    // Taken over from another tab as it is: written once more, the two would go on telling each other.
+    const last = kept.value
+    if (last && (Object.keys(now) as (keyof typeof now)[]).every((key) => now[key] === last[key])) return
+    const stored: StoredDay = { version: STORED_DAY_VERSION, changedAt: deps.now().toISOString(), ...now }
     kept.value = deps.dayStore.save(stored) ? stored : null
   }
 
@@ -1714,8 +1973,73 @@ export function createPlanner(deps: PlannerDeps) {
     dayMode.value = stored.dayMode
     picks.value = stored.picks
     day.value = stored.day
-    kept.value = stored
+    // As it stands here, so that nothing counts as changed by having been read.
+    kept.value = { ...stored, draft: stored.draft ?? null, zone: zone.value, reach: reach.value }
     screen.value = stored.day && !dayChanged.value ? 'day' : 'say'
+  }
+
+  /** Tapped just before the page went away, and not answered. It is worked out now. */
+  function finishDraft({ day: of, draft: next, picks: from }: StoredDay) {
+    if (of && next) send({ day: of, picks: from }, next, from.filter((v) => next.order.includes(v.id)), null, undefined, 0)
+  }
+
+  /** Nothing of a day is left, and nobody is asked: it is over, or was cleared in another tab. */
+  function dropDay() {
+    stopRequests()
+    dismissMessage()
+    picks.value = []
+    day.value = null
+    dayMode.value = null
+    when.value = { kind: 'now' }
+    orderAt.value = chosen.value
+    dayError.value = null
+    link.value = null
+    kept.value = null
+    leaveEmptyStep()
+  }
+
+  /** The step on screen has nothing to show any more. On another page only what is under it changes. */
+  function leaveEmptyStep() {
+    const gone = screen.value === 'day' ? day.value === null : screen.value === 'pick' && !(current.value && isNear(current.value.place))
+    if (!gone) return
+    if (onSteps.value) go('say', { replace: true })
+    else screen.value = 'say'
+  }
+
+  /**
+   * The day was changed in another tab, or cleared there (null). This one follows, unless something is
+   * under way here: that is what the person is doing now.
+   */
+  function changedElsewhere(stored: StoredDay | null) {
+    if (!ready.value || isBusy() || dayWork.value !== 'none') return
+    if (stored === null) {
+      if (kept.value) dropDay()
+      return
+    }
+    if (isOver(stored, deps.now()) || (kept.value && stored.changedAt <= kept.value.changedAt)) return
+    const at = screen.value
+    const moved = !place.value || !sameSpot(place.value, stored.place)
+    dismissMessage()
+    dayError.value = null
+    link.value = null
+    restore(stored)
+    orderAt.value = chosen.value
+    screen.value = at
+    if (moved) {
+      placeSeq++
+      context.value = null
+      void loadContext()
+    }
+    leaveEmptyStep()
+  }
+
+  /** Odyssey is on screen again, maybe days later: a day that is over by now is gone, as when it is opened anew. */
+  function backOnScreen() {
+    tick()
+    if (kept.value && !isBusy() && dayWork.value === 'none' && isOver(kept.value, deps.now())) {
+      deps.dayStore.clear()
+      dropDay()
+    }
   }
 
   /** "Clear my day". Undo brings it back as long as the message is there. */
@@ -1731,7 +2055,7 @@ export function createPlanner(deps: PlannerDeps) {
     dayError.value = null
     link.value = null
     go('say', { replace: true })
-    tell({
+    tellOwn({
       text: 'Your day is cleared.',
       undo: () => {
         when.value = before.when
@@ -1762,6 +2086,7 @@ export function createPlanner(deps: PlannerDeps) {
     searches.value = []
     n.value = -1
     lastWords.value = ''
+    typedWords.value = null
     typed.value = ''
     pendingWords.value = null
     pendingPlace.value = null
@@ -1771,11 +2096,11 @@ export function createPlanner(deps: PlannerDeps) {
     deps.dayStore.clear()
     kept.value = null
     // On a trip's page the address is not ours to change; only a sheet over it can be.
-    if (onPage || hasLayer()) {
+    if (onSteps.value || hasLayer()) {
       const layered = hasLayer()
       closeLayers()
       screen.value = 'say'
-      if (onPage) trail.replace(entry())
+      if (onSteps.value) trail.replace(entry())
       else if (layered) goBack({ applied: true })
     } else {
       screen.value = 'say'
@@ -1854,11 +2179,12 @@ export function createPlanner(deps: PlannerDeps) {
     else if (stored) restore(stored)
     orderAt.value = chosen.value
     ready.value = true
+    if (stored && place.value) finishDraft(stored)
 
     trail.listen(show)
     deps.watchPermission?.(onPermission)
     // Gathered: one event can change several of these.
-    watch([picks, day, place, when, reach, dayMode, zone, searching, dayWork], keep)
+    watch([picks, day, draft, place, when, reach, dayMode, zone, searching, dayWork], keep)
     void deps.api.warmUp()
     if (place.value) {
       if (isCoordinateLabel(place.value.label)) void askName(place.value)
@@ -1868,7 +2194,7 @@ export function createPlanner(deps: PlannerDeps) {
 
   /** The page with the three steps is on screen: from here on Back has somewhere to go. */
   function enter() {
-    onPage = true
+    onSteps.value = true
     const at = trail.current()
     // Reached by Back or Forward: `show` tells of it, before or after this.
     if (at?.run === run) return
@@ -1883,21 +2209,21 @@ export function createPlanner(deps: PlannerDeps) {
 
   /** Another page took over (a trip, the privacy text). What is under way goes on. */
   function leave() {
-    onPage = false
+    onSteps.value = false
     away = true
   }
 
   return {
     // state
-    ready, screen, sheet, place, placeSource, zone, locating, locationBlocked, permission, choices, placeError, placeBusy, typed, pendingWords, pendingPlace,
-    here, when, reach, dayMode, searches, n, picks, openVenueId, editStopId, day, draft, dayWork, dayError, groupPlan, message, announcement, slow, link,
+    ready, onSteps, screen, sheet, place, placeSource, zone, locating, locationBlocked, permission, choices, placeError, placeBusy, typed, pendingWords, pendingPlace,
+    here, when, reach, dayMode, searches, n, picks, openVenueId, editStopId, earlierOpen, day, plans, draft, dayWork, dayError, groupPlan, message, announcement, slow, link,
     linking, exporting, context, units, timeFormat, temperatureUnit,
     // derived
-    localNow, today, chosen, zoneDiffers, placeName, whereText, nearText, whenCell, howFarText, mode, current, shown, searching, wordsOnScreen, fieldWords,
-    ideas, sortedVenues, earlierPicks, rows, earlierRows, pickNote, wider, canPlan, canEdit, canOpen, dayChanged, nextStop, startLate, stopRows, dayTexts,
+    localNow, today, chosen, zoneDiffers, placeName, whereText, nearText, whenCell, dayCell, howFarText, mode, current, shown, searching, wordsOnScreen, fieldWords,
+    ideas, sortedVenues, earlierPicks, rows, earlierRows, pickedRows, pickNote, openAgain, closedPicks, wider, canPlan, canEdit, canOpen, dayChanged, nextStop, startLate, dayOver, stopRows, dayTexts,
     dayPlace, weatherLine, path, mapPoints, retryIn, problem, placeErrorText, bar, barKind, mainAction, keptUntil,
     // events
-    start, enter, leave, tick, show, goTo, openSheet, closeSheet, escape, say, search, stop, widen, retry, useDevice, stopFinding, typePlace, typeAnother,
+    start, enter, leave, tick, backOnScreen, changedElsewhere, show, goTo, openSheet, closeSheet, escape, typeWords, say, search, stop, widen, retry, useDevice, stopFinding, typePlace, typeAnother,
     setPlace, namePlace, startNewDay, keepDay, setWhen, setReach, setDayMode, togglePick, openRow, openStop, openDay, makeDay, changeStay, moveStop, goFirst,
     removeStop, undo, startFromNow, setOff, makeLink, savePdf, clearDay, forgetDay, tell, dismissMessage, setUnits, setTimeFormat, setTemperatureUnit, follow,
     unfollow,

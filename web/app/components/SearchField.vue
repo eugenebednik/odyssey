@@ -4,7 +4,7 @@ import { nextTick, ref, watch } from 'vue'
 // "What do you feel like doing?", with its button inside. The words of last time are selected when
 // the field gets the focus, so that typing replaces them and a small change is still possible.
 const props = defineProps<{ words: string; glow?: boolean }>()
-const emit = defineEmits<{ search: [words: string]; begin: [] }>()
+const emit = defineEmits<{ search: [words: string]; begin: []; type: [text: string] }>()
 
 const text = ref(props.words)
 const blank = ref(false)
@@ -28,7 +28,7 @@ function submit() {
       <input
         ref="input" v-model="text" class="ody-input" type="text" name="q" placeholder="Museums, lunch, a park" autocomplete="off" enterkeyhint="search" maxlength="200"
         aria-label="What do you feel like doing?" :aria-invalid="blank || undefined" :aria-describedby="blank ? 'ody-ask-wrong' : undefined" data-test="words"
-        @focus="input?.select(); $emit('begin')" @input="blank = false"
+        @focus="input?.select(); $emit('begin')" @input="blank = false; $emit('type', text)"
       >
       <button type="submit" class="btn" :class="{ glow }" data-test="search">Search</button>
     </div>

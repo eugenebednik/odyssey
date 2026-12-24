@@ -14,8 +14,8 @@ const root = ref<HTMLElement | null>(null)
 const input = ref<HTMLInputElement | null>(null)
 
 const blocked = computed(() => planner.locationBlocked || planner.permission === 'denied')
-/** The place is where the device is: there is nothing to ask it a second time. */
-const here = computed(() => planner.place !== null && planner.placeSource === 'device')
+/** The place is where the device is: there is nothing to ask it a second time. After a reload it may be somewhere else by now. */
+const here = computed(() => planner.place !== null && planner.placeSource === 'device' && planner.here !== null)
 const noFix = computed(() => planner.placeError?.kind === 'noFix')
 /** The field comes first when the device cannot tell, or has told. */
 const fieldOnly = computed(() => blocked.value || here.value || noFix.value)
@@ -30,7 +30,8 @@ watch(() => planner.placeError, (error) => {
 })
 /** What was asked is answered, or asked in another way: the page has changed under the focus. */
 watch([() => planner.choices, () => planner.locating], ([choices, locating], [, before]) => {
-  if (choices) void nextTick(() => root.value?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true }))
+  // On the new question, "Which Springfield?", so that it is heard before the answers.
+  if (choices) void nextTick(() => root.value?.closest('[data-test=where], [role=dialog]')?.querySelector<HTMLElement>('h1, h2')?.focus({ preventScroll: true }))
   // The button that was pressed is gone; what is read out instead says what to do.
   else if (before === 'no' && locating !== 'no') void nextTick(() => root.value?.querySelector<HTMLElement>('[role=status]')?.focus({ preventScroll: true }))
   else if (before !== 'no' && locating === 'no' && !planner.placeError) void nextTick(() => input.value?.focus({ preventScroll: true }))
@@ -70,7 +71,7 @@ function nameOf(place: NamedLocation): { name: string; region: string } {
     <template v-else>
       <template v-if="!fieldOnly">
         <button type="button" class="btn" :class="{ glow: !fieldGlows }" data-test="use-location" @click="planner.useDevice()"><AppIcon name="target" />Use my location</button>
-        <p class="ody-mut ody-where-why">Your browser asks first. I use it to search and don't keep it.</p>
+        <p class="ody-mut ody-where-why">Your browser asks first. I use it to search. If you make a day, its start stays only in this browser.</p>
       </template>
       <form @submit.prevent="submit">
         <label class="ody-label" for="ody-place">{{ fieldOnly ? 'City, area or address' : 'Or type a place' }}</label>

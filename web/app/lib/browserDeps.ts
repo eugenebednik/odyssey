@@ -1,7 +1,8 @@
 import type { Coordinates, TravelMode } from '~/types/api'
 import { METERS_PER_KM, METERS_PER_MILE } from '~/utils/format'
 import { ApiClient } from './apiClient'
-import { parseStoredDay, type DayStore } from './dayStore'
+import { isOver, parseStoredDay, type DayStore, type StoredDay } from './dayStore'
+import type { KnownTrip } from './groupTrip'
 import type { PermissionState, PlannerDeps, Prefs } from './planner'
 import { nearestReach, readReach } from './reach'
 import type { Trail } from './trail'
@@ -147,9 +148,25 @@ export const browserDayStore: DayStore & { clearEverywhere(): void } = {
 
 /** Somebody signed out in another tab: what this one still holds in memory is theirs too. */
 export function onForgottenElsewhere(forget: () => void): () => void {
+  return onDayElsewhere((value) => {
+    if (value === FORGET) forget()
+  })
+}
+
+/** The day was changed in another tab, or cleared there (null). */
+export function onChangedElsewhere(change: (day: StoredDay | null) => void): () => void {
+  return onDayElsewhere((value) => {
+    const day = value === null ? null : parseStoredDay(value)
+    // What cannot be read is no reason to give up a day.
+    if (value === null || day !== null) change(day)
+  })
+}
+
+function onDayElsewhere(tell: (value: string | null) => void): () => void {
   if (typeof window === 'undefined') return () => {}
   const onStorage = (event: StorageEvent) => {
-    if (event.key === DAY_KEY && event.newValue === FORGET) forget()
+    // Without a key: all of the storage was emptied.
+    if (event.key === DAY_KEY || event.key === null) tell(event.newValue)
   }
   window.addEventListener('storage', onStorage)
   return () => window.removeEventListener('storage', onStorage)
@@ -284,34 +301,36 @@ function endDeviceWatch(watch: DeviceWatch): void {
   navigator.geolocation.clearWatch(watch.id)
 }
 
-/**
- * The last trip this browser left, so "you can rejoin later" is a button rather than a hope
- * that somebody still has the link. Only a code and a name — nothing that grants access.
- */
-const LEFT_TRIP_KEY = 'odyssey.left-trip'
-
-export const leftTrips = {
-  read(): { code: string, name: string } | null {
-    try {
-      const raw = localStorage.getItem(LEFT_TRIP_KEY)
-      if (raw === null) return null
-      const parsed: unknown = JSON.parse(raw)
-      if (typeof parsed !== 'object' || parsed === null) return null
-      const { code, name } = parsed as Record<string, unknown>
-      return typeof code === 'string' && typeof name === 'string' ? { code, name } : null
-    } catch {
-      return null
-    }
-  },
-  write(trip: { code: string, name: string } | null): void {
-    try {
-      if (trip === null) localStorage.removeItem(LEFT_TRIP_KEY)
-      else localStorage.setItem(LEFT_TRIP_KEY, JSON.stringify(trip))
-    } catch {
-      // Storage blocked: the invite link is still the way back, as it always was.
-    }
-  },
+/** One trip by code and name, under a key of its own: nothing that grants access. */
+function oneTrip(key: string) {
+  return {
+    read(): KnownTrip | null {
+      try {
+        const raw = localStorage.getItem(key)
+        if (raw === null) return null
+        const parsed: unknown = JSON.parse(raw)
+        if (typeof parsed !== 'object' || parsed === null) return null
+        const { code, name, passed } = parsed as Record<string, unknown>
+        return typeof code === 'string' && typeof name === 'string' ? { code, name, ...(passed === true ? { passed } : {}) } : null
+      } catch {
+        return null
+      }
+    },
+    write(trip: KnownTrip | null): void {
+      try {
+        if (trip === null) localStorage.removeItem(key)
+        else localStorage.setItem(key, JSON.stringify(trip))
+      } catch {
+        // Storage blocked: the invite link is still the way back, as it always was.
+      }
+    },
+  }
 }
+
+/** The last trip this browser left, so "you can join again" is a button rather than a hope that somebody still has the link. */
+export const leftTrips = oneTrip('odyssey.left-trip')
+/** The trip that was open last, for the way back to it after a reload. */
+export const openTrips = oneTrip('odyssey.open-trip')
 
 /**
  * One trip pass per trip, kept so that reloading the page does not add you to the map a second
@@ -333,14 +352,43 @@ export const tripPasses = {
       // Storage blocked: the person is asked for a name again next time, which is survivable.
     }
   },
-  clear(): void {
+  codes(): string[] {
     try {
-      const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
-      for (const key of keys) if (key?.startsWith(TRIP_PASS_PREFIX)) localStorage.removeItem(key)
+      const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '')
+      return keys.filter((key) => key.startsWith(TRIP_PASS_PREFIX)).map((key) => key.slice(TRIP_PASS_PREFIX.length))
     } catch {
       // Storage blocked: then there is none in it either.
+      return []
     }
   },
+  clear(): void {
+    for (const code of tripPasses.codes()) tripPasses.write(code, null)
+  },
+}
+
+/** A pass says itself until when it is good, as every token of this kind does: in its middle part. */
+function endOfPass(pass: string): number | null {
+  try {
+    const { exp } = JSON.parse(atob(pass.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/'))) as { exp?: unknown }
+    return typeof exp === 'number' ? exp * 1000 : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * At every start, whatever page it is: what the privacy page says is gone by then goes. That is the
+ * day once it is over, and the pass of a trip that is.
+ */
+export function tidyUp(now: Date): void {
+  for (const code of tripPasses.codes()) {
+    const end = endOfPass(tripPasses.read(code) ?? '')
+    if (end !== null && end <= now.getTime()) tripPasses.write(code, null)
+  }
+  const open = openTrips.read()
+  if (open && tripPasses.read(open.code) === null) openTrips.write(null)
+  const day = browserDayStore.load()
+  if (day && isOver(day, now)) browserDayStore.clear()
 }
 
 const clients = new Map<string, ApiClient>()

@@ -52,9 +52,12 @@ const shape = computed(() => {
     case 'day': return 'sheet'
   }
 })
+/** "Say it" has one only once there is something to plan. */
+const hasBar = computed(() => planner.screen === 'pick' || planner.screen === 'day' || (planner.screen === 'say' && planner.bar.kind !== 'none'))
 /** Each search is a step of its own. */
 const step = computed(() => (planner.screen === 'pick' ? `pick ${planner.current?.id ?? 0}` : planner.screen))
-const scrollKey = computed(() => (planner.screen === 'pick' ? `${step.value} ${planner.searching}` : step.value))
+/** Another list, or a day that was worked out anew, begins at its top. */
+const scrollKey = computed(() => (planner.screen === 'pick' ? `${step.value} ${planner.searching}` : planner.screen === 'day' ? `day ${planner.plans}` : step.value))
 const share = computed<[number, number]>(() => (planner.screen === 'day' ? [0.67, 0.72] : [0.67, 0.69]))
 const focus = computed(() => {
   if (planner.screen === 'say' && !touch.value) return ['[name=q]']
@@ -67,7 +70,10 @@ function press(id: string) {
   if (planner.screen === 'day') planner.openStop(id)
   // A list that is about to be replaced cannot be opened, on the map as little as in the panel.
   else if (planner.screen === 'pick' && !planner.searching && planner.current?.state !== 'empty') planner.openRow(id)
-  else return
+  else if (planner.screen === 'say') {
+    planner.earlierOpen = true
+    planner.openRow(id)
+  } else return
   frame.value?.show()
 }
 </script>
@@ -80,13 +86,13 @@ function press(id: string) {
   >
     <template #top><StepBar /></template>
     <TripRunning v-if="later" />
-    <SayScreen v-if="planner.screen === 'say'" />
+    <SayScreen v-if="planner.screen === 'say'" :hot="hot" @hot="hot = $event" />
     <WhereScreen v-else-if="planner.screen === 'where'" />
     <PickScreen v-else-if="planner.screen === 'pick'" :hot="hot" @hot="hot = $event" />
     <DayScreen v-else :hot="hot" @hot="hot = $event" />
-    <template v-if="planner.screen === 'pick' || planner.screen === 'day'" #bar>
-      <PickBar v-if="planner.screen === 'pick'" />
-      <DayBar v-else />
+    <template v-if="hasBar" #bar>
+      <DayBar v-if="planner.screen === 'day'" />
+      <PickBar v-else />
     </template>
   </AppFrame>
 </template>

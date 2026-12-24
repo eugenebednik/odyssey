@@ -224,6 +224,15 @@ describe("Google's map", () => {
     expect(FakeMap.last.options).toMatchObject({ disableDefaultUI: true, gestureHandling: 'greedy', keyboardShortcuts: false })
   })
 
+  it("ends where the sheet of a phone begins, so that Google's logo can be seen", async () => {
+    const map = await open({ free: { top: 62, right: 0, bottom: 480, left: 0 } })
+    expect(FakeMap.last.el.style.bottom).toBe('480px')
+    // The sheet is not on this map, so no room is kept for it a second time.
+    expect(FakeMap.last.fits.at(-1)!.padding.bottom).toBeLessThan(60)
+    await map.setProps({ free: { top: 62, right: 0, bottom: 230, left: 0 } })
+    expect(FakeMap.last.el.style.bottom).toBe('230px')
+  })
+
   it('stays where somebody moved it, until something is opened', async () => {
     const map = await open()
     FakeMap.last.drag()

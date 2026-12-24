@@ -15,7 +15,7 @@ describe('where to look', () => {
     await say(page, 'museums')
     expect(page.view.get('h1').text()).toBe('Where should I look?')
     expect(page.text()).toContain('I\'ll look for "museums" around there.')
-    expect(page.text()).toContain("Your browser asks first. I use it to search and don't keep it.")
+    expect(page.text()).toContain("Your browser asks first. I use it to search. If you make a day, its start stays only in this browser.")
     expect(page.asked.map((a) => a.what)).toEqual(['POST /v1/session'])
     expect(glowing(page)).toEqual(['Use my location'])
   })
@@ -99,6 +99,21 @@ describe('where to look', () => {
     expect(page.find('place-wrong').text()).toBe(words)
     expect((page.find('place').element as HTMLInputElement).value).toBe(typed)
     await focused('place')
+  })
+
+  it('afterAReloadTheLocationCanBeUsedAgain', async () => {
+    const first = await withList(await openPage(PlannerScreen))
+    first.planner.useDevice()
+    first.device.found()
+    await first.settle()
+    await first.press('add', 0)
+    const kept = JSON.parse(localStorage.getItem('odyssey.day')!) as Record<string, unknown>
+    first.view.unmount()
+    const page = await openPage(PlannerScreen, { stored: { 'odyssey.day': JSON.stringify({ ...kept, placeSource: 'device' }) } })
+    await page.press('cell-where')
+    // It was where they were. Whether they still are, only the device can say.
+    expect(page.find('use-location').exists()).toBe(true)
+    expect(page.find('sheet').text()).not.toContain('That is where you are')
   })
 
   it('several of that name: one question more, one tap to answer it', async () => {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import AppIcon from '~/components/AppIcon.vue'
+import { webAddress } from '~/lib/dayStore'
 import type { PlaceRow } from '~/lib/planner'
 import { tryText } from '~/utils/format'
 
@@ -22,8 +23,8 @@ const name = computed(() => {
   const words = props.row.venue.name.split(' ')
   return { last: words.pop()!, rest: words.length > 0 ? `${words.join(' ')} ` : '' }
 })
-/** It comes from a place's own entry, so it is a web address only if it looks like one. */
-const website = computed(() => (/^https?:\/\//i.test(props.row.venue.websiteUrl ?? '') ? props.row.venue.websiteUrl! : null))
+/** It comes from a place's own entry, where anything can stand. */
+const website = computed(() => webAddress(props.row.venue.websiteUrl))
 </script>
 
 <template>

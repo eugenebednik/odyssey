@@ -1,7 +1,10 @@
+import { mount } from '@vue/test-utils'
+import { getActivePinia } from 'pinia'
 import { describe, expect, it } from 'vitest'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import PlannerScreen from '~/components/PlannerScreen.vue'
-import { LISBON } from '../fixtures'
-import { focused, openPage, say, withList } from './page'
+import { ART, LISBON, MARITIME } from '../fixtures'
+import { focused, glowing, openPage, say, withList, words } from './page'
 
 describe('the first question', () => {
   it('is all there is on a first visit: no map, no settings, and nothing is asked of the device', async () => {
@@ -53,5 +56,39 @@ describe('the first question', () => {
     expect(page.view.get('h1').text()).toBe('What else do you feel like?')
     expect(page.text()).toContain(line)
     expect((page.find('words').element as HTMLInputElement).value).toBe('')
+  })
+
+  it('theFirstStepCanPlanWhatIsPicked', async () => {
+    const page = await withList(await openPage(PlannerScreen))
+    await page.press('add', 0)
+    await page.press('step-1')
+    // One place is no day yet: nothing here that cannot be pressed.
+    expect(page.find('main').exists()).toBe(false)
+    page.planner.togglePick(ART)
+    await page.settle()
+    expect(glowing(page)).toEqual(['Plan my day · 2 places'])
+
+    // They can be looked at and taken out here, too, and put back.
+    await page.press('earlier')
+    expect(page.view.findAll('[data-test="row"] .ody-row-name').map((el) => el.text())).toEqual([MARITIME.name, ART.name])
+    await page.press('add', 0)
+    expect(words(page.find('message'))).toBe(`${MARITIME.name} taken out.Undo`)
+    await page.press('undo')
+
+    // Somebody who types wants to look for more first.
+    await page.find('words').setValue('lunch')
+    expect(glowing(page)).toEqual(['Search'])
+    await page.find('words').setValue('')
+    await page.press('main')
+    expect(page.planner.screen).toBe('day')
+  })
+
+  it('what was typed is still there after a look at another page', async () => {
+    const page = await openPage(PlannerScreen)
+    await page.find('words').setValue('quiet gardens')
+    page.view.unmount()
+    const again = mount(PlannerScreen, { attachTo: document.body, global: { plugins: [getActivePinia()!, createRouter({ history: createMemoryHistory(), routes: [{ path: '/:all(.*)*', component: { render: () => null } }] })] } })
+    await page.settle()
+    expect((again.get('[data-test="words"]').element as HTMLInputElement).value).toBe('quiet gardens')
   })
 })

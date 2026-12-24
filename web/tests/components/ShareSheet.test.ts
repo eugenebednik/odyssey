@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import PlannerScreen from '~/components/PlannerScreen.vue'
 import type { TripPlan } from '~/types/api'
-import { ART, makeTrip, MARITIME, SOHO } from '../fixtures'
+import { ART, DATE, makeTrip, MARITIME, SOHO } from '../fixtures'
 import { failure, focused, glowing, NEVER, openPage, withList, words, type Page, type PageOptions } from './page'
 
 const LINKS = '/v1/plans/shared'
@@ -41,12 +41,22 @@ describe('what can become of a day', () => {
     expect(page.planner.sheet).toBe('signIn')
   })
 
-  it('whoever has a trip already is not asked to start another', async () => {
+  it('whoever has a trip already opens that one, and is not asked to start another', async () => {
     const page = await hosting()
     await page.press('share')
     expect(title(page)).toBe('Share this day')
     expect(page.find('go-together').exists()).toBe(false)
+    expect(words(page.find('open-trip'))).toBe('Open your group tripSoHo, Dec 23')
     expect(page.find('save-pdf').exists()).toBe(true)
+    await page.press('open-trip')
+    await vi.waitFor(() => expect(window.location.pathname).toBe('/t/K7M2PQ4T'))
+  })
+
+  it('a trip whose day has passed is not the one for a new day', async () => {
+    const page = await hosting({ ...OLD_DAY, setAt: '2026-12-22T13:41:00Z', plan: { ...OLD_DAY.plan, date: '2026-12-22' } })
+    expect(glowing(page)).toEqual(['Share this day'])
+    await page.press('main')
+    expect(page.find('go-together').exists()).toBe(true)
   })
 })
 
@@ -58,14 +68,14 @@ async function hosting(shared: unknown = null) {
     '/v1/trips': (body: unknown) => (body ? { trip: makeTrip({ sharedPlan: shared as null }), tripToken: 'pass' } : { trips: [] }),
     [TRIP_DAY]: (body: { title: string; plan: TripPlan }) => ({ trip: makeTrip({ sharedPlan: { title: body.title, plan: body.plan, setBy: 'Ana', setAt: '2026-12-23T17:41:00Z' } }) }),
   } }))
-  await page.trips.create('SoHo, Dec 23')
+  await page.trips.create('A day out, Dec 23')
   await page.press('add', 0)
   await page.press('add', 1)
   await page.press('main')
   return page
 }
 const TRIP_DAY = '/v1/trips/K7M2PQ4T/plan'
-const OLD_DAY = { title: 'SoHo, Dec 22', setBy: 'Ana', setAt: '2026-12-22T17:41:00Z', plan: { date: '2026-12-22', mode: 'walk', stops: [{ name: ART.name, ...ART.location }] } }
+const OLD_DAY = { title: 'A day out, Dec 23', setBy: 'Ana', setAt: '2026-12-23T13:41:00Z', plan: { date: DATE, mode: 'walk', stops: [{ name: ART.name, ...ART.location }] } }
 
 describe('a day the group does not have yet', () => {
   it.each([['the first of the trip', null], ['another than before', OLD_DAY]])('is sent by the one thing that glows, and that is said once: %s', async (_, before) => {
@@ -74,7 +84,7 @@ describe('a day the group does not have yet', () => {
     await page.press('main')
     expect(words(page.find('message'))).toBe('The group sees this day now.')
     const { body } = page.asked.find((a) => a.what.endsWith(TRIP_DAY))!
-    expect(body).toMatchObject({ title: 'SoHo, Dec 23', plan: { stops: [{ name: MARITIME.name }, { name: ART.name }] } })
+    expect(body).toMatchObject({ title: 'A day out, Dec 23', plan: { stops: [{ name: MARITIME.name }, { name: ART.name }] } })
     expect(JSON.stringify(body)).not.toContain(String(SOHO.lat))
     expect(glowing(page)).toEqual(['Share this day'])
   })
@@ -118,7 +128,7 @@ describe('a link, on a computer', () => {
     const page = await withSheet({ wide: true }, { copy: async () => {} })
     await page.press('send-link')
     const { body } = links(page)[0]!
-    expect(body).toMatchObject({ title: 'SoHo, Dec 23', plan: { date: '2026-12-23', mode: 'walk', stops: [{ name: MARITIME.name, arrive: '12:50' }, { name: ART.name }] } })
+    expect(body).toMatchObject({ title: 'A day out, Dec 23', plan: { date: '2026-12-23', mode: 'walk', stops: [{ name: MARITIME.name, arrive: '12:50' }, { name: ART.name }] } })
     expect(JSON.stringify(body)).not.toContain(String(SOHO.lat))
     expect(JSON.stringify(body)).not.toContain('returnLeg')
   })
@@ -177,7 +187,7 @@ describe('a link, on a phone', () => {
     const share = vi.fn(async () => {})
     const page = await withSheet({}, { share })
     await page.press('send-link')
-    expect(share).toHaveBeenCalledWith({ title: 'SoHo, Dec 23', url: URL_OF_LINK })
+    expect(share).toHaveBeenCalledWith({ title: 'A day out, Dec 23', url: URL_OF_LINK })
     expect(page.find('sheet').exists()).toBe(false)
     expect(words(page.find('message'))).toBe('Anyone with the link can see it until Jan 22.')
     await focused('share')

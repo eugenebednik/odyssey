@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { getCurrentScope, onScopeDispose } from 'vue'
 import { useRouter } from 'vue-router'
-import { browserDeps, onForgottenElsewhere } from '~/lib/browserDeps'
+import { browserDeps, onChangedElsewhere, onForgottenElsewhere } from '~/lib/browserDeps'
 import { createPlanner } from '~/lib/planner'
 import { browserTrail } from '~/lib/trail'
 
@@ -28,7 +28,7 @@ export const usePlannerStore = defineStore('planner', () => {
 
     let clock: number | undefined
     const visible = () => {
-      planner.tick()
+      planner.backOnScreen()
       clearInterval(clock)
       clock = window.setInterval(() => planner.tick(), TICK_MS)
       if (planner.placeSource.value === 'device' && planner.here.value) planner.follow()
@@ -45,14 +45,14 @@ export const usePlannerStore = defineStore('planner', () => {
     window.addEventListener('pagehide', hidden)
     window.addEventListener('pageshow', visible)
     // Somebody signed out in another tab. What this one has in memory was theirs too.
-    const stopListening = onForgottenElsewhere(planner.forgetDay)
+    const stops = [onForgottenElsewhere(planner.forgetDay), onChangedElsewhere(planner.changedElsewhere)]
     onVisibility()
     onScopeDispose(() => {
       hidden()
       document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('pagehide', hidden)
       window.removeEventListener('pageshow', visible)
-      stopListening()
+      for (const stop of stops) stop()
     })
   }
 

@@ -52,7 +52,11 @@ test('nothing of one visitor is in the page of another', async () => {
     const path = [`/?q=${mark}`, `/t/${mark}`, `/p/${mark}`, `/privacy?from=${mark}`, `/${mark}`][i % 5]
     return { mark, path, headers: { cookie: `a=${mark}`, 'user-agent': mark, authorization: `Bearer ${mark}`, referer: `https://example.com/${mark}`, 'accept-language': mark, 'x-forwarded-for': mark, 'x-trip-token': mark } }
   })
-  const pages = await Promise.all(visitors.map(({ path, headers }) => page(path, headers)))
+  // 50 at a time: 200 connections at once are sometimes reset on a Mac (ECONNRESET), which says nothing about the site.
+  const pages = []
+  for (let i = 0; i < visitors.length; i += 50) {
+    pages.push(...await Promise.all(visitors.slice(i, i + 50).map(({ path, headers }) => page(path, headers))))
+  }
   pages.forEach((html, i) => {
     const strangers = (html.match(/visitor\d{3}x/g) ?? []).filter((mark) => mark !== visitors[i].mark)
     assert.deepEqual(strangers, [], `in the page of ${visitors[i].path}`)
