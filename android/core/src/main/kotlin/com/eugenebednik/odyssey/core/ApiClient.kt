@@ -238,6 +238,19 @@ interface TripApi {
     suspend fun sharePlan(code: String, pass: String, title: String, plan: TripPlan): TripAnswer
     suspend fun unsharePlan(code: String, pass: String): TripAnswer
     suspend fun memberRoute(code: String, pass: String, origin: Coordinate, mode: TravelMode, localTime: String, stopIndex: Int? = null): MemberRoute
+
+    /** To the person who started the trip. Null [memberId] = the day on it. */
+    suspend fun report(code: String, pass: String, memberId: String?, reason: ReportReason): TripAnswer
+
+    /** The host has looked at it, and everything is fine. */
+    suspend fun dismissReports(code: String, pass: String, memberId: String?): TripAnswer
+    suspend fun setBlocked(code: String, pass: String, memberId: String, blocked: Boolean): TripAnswer
+
+    /** The host only. It closes the invite as well. */
+    suspend fun removeMember(code: String, pass: String, memberId: String): TripAnswer
+
+    /** The host only. */
+    suspend fun openInvite(code: String, pass: String): TripAnswer
 }
 
 // endregion
@@ -430,6 +443,28 @@ class ApiClient(
         TripAnswer.serializer(),
         send("v1/trips/${Url.pathSegment(code)}/plan", null, method = "DELETE", headers = pass(pass)),
     )
+
+    override suspend fun report(code: String, pass: String, memberId: String?, reason: ReportReason): TripAnswer =
+        decode(TripAnswer.serializer(), send(reportsOf(code, memberId), encode(buildJsonObject { put("reason", reason.wire) }), headers = pass(pass)))
+
+    override suspend fun dismissReports(code: String, pass: String, memberId: String?): TripAnswer =
+        decode(TripAnswer.serializer(), send(reportsOf(code, memberId), null, method = "DELETE", headers = pass(pass)))
+
+    override suspend fun setBlocked(code: String, pass: String, memberId: String, blocked: Boolean): TripAnswer =
+        decode(TripAnswer.serializer(), send("${memberOf(code, memberId)}/block", null, method = if (blocked) "PUT" else "DELETE", headers = pass(pass)))
+
+    override suspend fun removeMember(code: String, pass: String, memberId: String): TripAnswer =
+        decode(TripAnswer.serializer(), send(memberOf(code, memberId), null, method = "DELETE", headers = pass(pass)))
+
+    override suspend fun openInvite(code: String, pass: String): TripAnswer = decode(
+        TripAnswer.serializer(),
+        send("v1/trips/${Url.pathSegment(code)}", encode(buildJsonObject { put("inviteOpen", true) }), method = "PATCH", headers = pass(pass)),
+    )
+
+    private fun memberOf(code: String, id: String) = "v1/trips/${Url.pathSegment(code)}/members/${Url.pathSegment(id)}"
+
+    /** Null [id] = those about the day on the trip. */
+    private fun reportsOf(code: String, id: String?) = if (id == null) "v1/trips/${Url.pathSegment(code)}/plan/reports" else "${memberOf(code, id)}/reports"
 
     private fun pass(token: String) = mapOf("X-Trip-Token" to token)
 

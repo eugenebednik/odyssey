@@ -90,6 +90,7 @@ import com.eugenebednik.odyssey.core.MapCameraModel
 import com.eugenebednik.odyssey.core.MapPadding
 import com.eugenebednik.odyssey.core.MapRect
 import com.eugenebednik.odyssey.core.MapScene
+import com.eugenebednik.odyssey.core.MapSize
 import com.eugenebednik.odyssey.map.MapCanvas
 import com.eugenebednik.odyssey.theme.AccentHairline
 import com.eugenebednik.odyssey.theme.Nocturne
@@ -200,11 +201,13 @@ fun AppFrame(
     LaunchedEffect(lying, all, held) {
         if (held || all.isEmpty) return@LaunchedEffect
         if (padding != null) delay(80)
-        val next = freePadding(all, lying, density.density) ?: return@LaunchedEffect
-        if (next == padding) return@LaunchedEffect
+        val next = freePadding(all, lying, density.density)
+        val hasRoom = next.hasRoom(with(density) { MapSize(all.width.toDp().value.toDouble(), all.height.toDp().value.toDouble()) })
+        // Without room for a map it stays as it was, for when there is again.
+        if (next == padding || (padding != null && !hasRoom)) return@LaunchedEffect
         val first = padding == null
         padding = next
-        if (!first) camera.freeAreaChanged()
+        if (!first || !hasRoom) camera.freeAreaChanged(hasRoom)
     }
 
     val heading = remember { FocusRequester() }
@@ -252,14 +255,9 @@ fun AppFrame(
     }
 }
 
-/** With less than this left over there is no map to speak of; it stays as it was, for when it is back. */
-private const val LEAST_FREE = 90.0
-
-private fun freePadding(all: Rect, covers: List<Rect>, density: Float): MapPadding? {
+private fun freePadding(all: Rect, covers: List<Rect>, density: Float): MapPadding {
     fun Rect.inDp() = MapRect((left / density).toDouble(), (top / density).toDouble(), (right / density).toDouble(), (bottom / density).toDouble())
-    val map = all.inDp()
-    val next = MapPadding.beside(covers.filter { !it.isEmpty }.map { it.inDp() }, map, margin = 0.0)
-    return next.takeIf { map.bottom - map.top - it.top - it.bottom >= LEAST_FREE }
+    return MapPadding.beside(covers.filter { !it.isEmpty }.map { it.inDp() }, all.inDp(), margin = 0.0)
 }
 
 // region The panels

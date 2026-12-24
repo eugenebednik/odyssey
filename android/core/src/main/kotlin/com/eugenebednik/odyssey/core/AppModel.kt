@@ -45,6 +45,7 @@ class AppModel<Api>(
         units = { planner.units },
         tell = planner::tell,
         forgetDay = planner::forgetDay,
+        lookInto = ::lookInto,
         now = now,
         deviceZone = deviceZone,
     )
@@ -133,6 +134,31 @@ class AppModel<Api>(
             if (planner.permission == PermissionState.Granted) planner.follow()
         } else if (planner.place == null || planner.placeSource != PlaceSource.Device) {
             planner.unfollow()
+        }
+    }
+
+    // endregion
+
+    // region The people in a trip
+
+    private var personId: String? by mutableStateOf(null)
+
+    /** Whose sheet is open: what can be done when somebody should not be in the trip. Null = they have left. */
+    val person: TripMember? get() = trips.members.firstOrNull { it.id == personId }
+
+    fun openPerson(id: String) {
+        personId = id
+        if (person != null) planner.openSheet(Sheet.Person)
+    }
+
+    /** "Look", beside "Somebody reported Sam.": the trip, and what can be done about them. With null it is the day, which the trip shows. */
+    private fun lookInto(code: String, id: String?) {
+        planner.dismissMessage()
+        links.close()
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            if (!trips.isOnScreen || trips.trip?.code != code) trips.open(code)
+            // They may have gone somewhere else while it was opened.
+            if (id != null && trips.isOnScreen && trips.trip?.code == code) openPerson(id)
         }
     }
 

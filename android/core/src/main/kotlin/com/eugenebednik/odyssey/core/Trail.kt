@@ -21,7 +21,7 @@ enum class Screen(val wire: String) {
 enum class Sheet(val wire: String) {
     Where("where"), When("when"), Reach("reach"), Mode("mode"), NewDay("newDay"), Share("share"), Sent("sent"),
     SignIn("signIn"), TripName("tripName"), LastDay("lastDay"), Menu("menu"), DeleteAccount("deleteAccount"), LeaveTrip("leaveTrip"),
-    EndTrip("endTrip"), RemovePlan("removePlan");
+    EndTrip("endTrip"), RemovePlan("removePlan"), Person("person"), Report("report"), ReportDay("reportDay"), RemovePerson("removePerson");
 
     object Serializer : WireEnumSerializer<Sheet>("Sheet", entries, { it.wire })
 }

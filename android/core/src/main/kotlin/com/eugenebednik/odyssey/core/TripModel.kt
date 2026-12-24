@@ -93,6 +93,8 @@ class TripModel(
     private val tell: (Message) -> Unit,
     /** Signing out hands the phone to whoever is next: the day on it goes too. */
     private val forgetDay: () -> Unit,
+    /** Shows what was reported in that trip: a person, or with null the day. */
+    private val lookInto: (code: String, memberId: String?) -> Unit,
     private val now: () -> Instant = Instant::now,
     private val deviceZone: () -> ZoneId = ZoneId::systemDefault,
 ) {
@@ -132,8 +134,8 @@ class TripModel(
         enum class About { Action, Position, Route }
     }
 
-    /** What there is to say about something this person did, and the way to take it back. */
-    private class Said(val text: String, val undo: (() -> Unit)? = null)
+    /** What there is to say about something this person did, and the way to take it back, or on from it. */
+    private class Said(val text: String, val action: Message.Action? = null, val undo: (() -> Unit)? = null)
 
     // region State
 
@@ -209,6 +211,10 @@ class TripModel(
     var endedByHost: Boolean by mutableStateOf(false)
         private set
 
+    /** The trip goes on, without this person: the host has removed them, or they have left it on another device. */
+    var removed: Boolean by mutableStateOf(false)
+        private set
+
     /** A link is being looked into: who this is, and whether they are in the trip already. */
     var opening: Boolean by mutableStateOf(false)
         private set
@@ -260,6 +266,9 @@ class TripModel(
     private var pingTimer: Job? = null
     private var fixDeadline: Job? = null
     private var latest: Fix? by mutableStateOf(null)
+
+    /** What the host has been told of already ("code id reason"), so that each report is said once. */
+    private val toldReports = mutableSetOf<String>()
 
     /** Counts what this app changed in the trip: a picture asked for before that is out of date. */
     private var changes = 0
@@ -314,6 +323,12 @@ class TripModel(
     /** Everyone with something worth drawing: the map shows nothing for the rest. */
     val pins: List<TripMember> get() = members.filter { it.position != null }
     val you: TripMember? get() = trip?.you
+
+    /** Whoever started the trip, and reads what is reported. */
+    val host: TripMember? get() = trip?.members?.firstOrNull { it.isHost }
+
+    /** After somebody was removed the link lets nobody new in, until the host opens it again. */
+    val inviteOpen: Boolean get() = trip?.inviteOpen != false
 
     /** What the name field of an invite starts with. */
     val inviteName: String get() = account?.displayName ?: ""
@@ -501,6 +516,12 @@ class TripModel(
             return open.youAreHost || shared.setBy == open.you?.displayName
         }
 
+    /** The host reads the reports, so there is nobody to report them to: the way is to write to us. */
+    fun canReport(member: TripMember): Boolean = trip?.youAreHost == false && !member.isHost && !member.isYou
+
+    /** Whoever may take it off does that instead. */
+    val canReportDay: Boolean get() = trip?.youAreHost == false && plan != null && !canTakeOff && !over
+
     private val hereNow: Coordinate? get() = latest?.at ?: here()
 
     /**
@@ -525,11 +546,14 @@ class TripModel(
     /** The pass opens nothing any more: the trip is gone, or this person is no longer in it. */
     private fun isOut(error: Exception) = (error as? ApiError)?.code.let { it == "trip_not_found" || it == "not_a_member" }
 
+    /** The pass is good and the trip goes on, but they are not in it. With a 401 it is the pass that is bad. */
+    private fun isRemoved(error: Exception) = error is ApiError && error.code == "not_a_member" && error.status == 404
+
     /** That the trip is gone, or over, is news and not a failed request, whatever was asked. False = it is something else. */
     private fun isNews(error: Exception, code: String): Boolean {
         when {
             isEnded(error) -> noteEnded(code)
-            isOut(error) -> noteGone(code)
+            isOut(error) -> noteGone(code, isRemoved(error))
             (error as? ApiError)?.code == "trip_over" -> if (trip?.code == code) scope.launch(start = CoroutineStart.UNDISPATCHED) { atTheEnd() }
             else -> return false
         }
@@ -686,12 +710,26 @@ class TripModel(
             }
             val lastDayNews = next.lastDay?.takeIf { it != before.lastDay }?.let { "The last day is now ${CalendarDay.text(it)}." }
             val news = listOfNotNull(offNews, dayNews, lastDayNews).joinToString(" ")
-            val undo = said?.undo
             // Gone as soon as it is pressed.
-            if (undo != null) tell(Message(news, undo = undo, seconds = UNDO_SECONDS, holds = { isFree(held) })) else if (news.isNotEmpty()) say(news)
+            if (said?.undo != null || said?.action != null) tell(Message(news, undo = said.undo, action = said.action, seconds = UNDO_SECONDS, holds = { isFree(held) }))
+            else if (news.isNotEmpty()) say(news)
         }
         if (ended && wasOnMap && !isOnScreen) say(OFF_AT_THE_END)
+        tellReports(next)
         keepRoute()
+    }
+
+    /** What was reported, and never by whom. For the host, on any screen, until it has been looked at. */
+    private fun tellReports(of: Trip) {
+        if (!of.youAreHost) return
+        fun tellOf(id: String?, name: String, reasons: (Trip) -> List<String>) {
+            // All of them are noted, not only the first new one.
+            if (reasons(of).filter { toldReports.add("${of.code} $id $it") }.isEmpty()) return
+            val look = Message.Action("Look") { lookInto(of.code, id) }
+            tell(Message("Somebody reported $name.", action = look, holds = { tripOf(of.code)?.let(reasons).orEmpty().isNotEmpty() }))
+        }
+        tellOf(null, "the day") { it.sharedPlan?.reports.orEmpty() }
+        for (member in of.members) tellOf(member.id, member.displayName) { trip -> trip.members.firstOrNull { it.id == member.id }?.reports.orEmpty() }
     }
 
     /** A new pass is kept however late it comes, but not for a trip that this phone has left, or somebody who signed out. */
@@ -795,6 +833,7 @@ class TripModel(
             resting = found.trip
             myTrips = myTrips.map { if (it.code == code) found.trip else it }
             keepOpened()
+            tellReports(found.trip)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -923,6 +962,7 @@ class TripModel(
         joining = null
         dead = false
         ownMode = null
+        toldReports.clear()
     }
 
     private suspend fun loadMyTrips() {
@@ -986,6 +1026,7 @@ class TripModel(
         dead = false
         ended = false
         endedByHost = false
+        removed = false
         if (trip?.code == code) {
             opening = false
             busy = false
@@ -1115,6 +1156,7 @@ class TripModel(
         // Opening somebody else's trip, the first question is "where am I supposed to be?", so it is
         // answered without waiting for a refresh or a tap.
         keepRoute()
+        tellReports(next)
     }
 
     /**
@@ -1154,7 +1196,7 @@ class TripModel(
         // the link. The row and the position are gone from the server either way.
         remember(KnownTrip(open.code, open.name, open.endsAt ?: open.expiresAt))
         val again = Message.Action("Join again") { scope.launch(start = CoroutineStart.UNDISPATCHED) { rejoin(me) } }
-        tell(Message("You left the trip. The same link lets you back in.", action = again))
+        tell(Message("You left the trip. The same link lets you back in.", action = again, holds = { left?.code == open.code }))
     }
 
     /**
@@ -1207,7 +1249,7 @@ class TripModel(
     }
 
     private suspend fun moveLastDay(lastDay: String, held: Seat, said: Said? = null) {
-        val zone = tripOf(held)?.let { it.timeZone ?: it.sharedPlan?.plan?.timeZone } ?: deviceZone().id
+        val zone = tripOf(held.code)?.let { it.timeZone ?: it.sharedPlan?.plan?.timeZone } ?: deviceZone().id
         change(held, said, again = { moveLastDay(lastDay, held, said) }) { api.changeLastDay(it.code, it.pass, lastDay, zone) }
     }
 
@@ -1224,11 +1266,12 @@ class TripModel(
     private suspend fun putDay(title: String, day: TripPlan, held: Seat, said: Said?, again: suspend () -> Unit = { putDay(title, day, held, said) }): Boolean {
         // Its clock is what "today" and the end of the trip are read by, so there is always one. One that is not
         // known never takes the place of the trip's.
-        val sent = day.copy(timeZone = day.timeZone ?: tripOf(held)?.timeZone ?: deviceZone().id)
+        val sent = day.copy(timeZone = day.timeZone ?: tripOf(held.code)?.timeZone ?: deviceZone().id)
         return change(held, said, again) { api.sharePlan(it.code, it.pass, title, sent) }
     }
 
-    private fun tripOf(held: Seat): Trip? = (listOfNotNull(trip, resting) + myTrips).firstOrNull { it.code == held.code }
+    /** As the server told it last, whether it is open or not. */
+    private fun tripOf(code: String): Trip? = (listOfNotNull(trip, resting) + myTrips).firstOrNull { it.code == code }
 
     /**
      * The group sees one day at a time, and nobody else has the one that goes: so it is said which one that was, and
@@ -1279,6 +1322,30 @@ class TripModel(
     suspend fun unsharePlan() {
         change(seat ?: return, Said("The day was taken off the trip."), again = ::unsharePlan) { api.unsharePlan(it.code, it.pass) }
     }
+
+    /** To the person who started the trip. Null = the day on it. False = it did not get there. */
+    suspend fun report(member: TripMember?, reason: ReportReason): Boolean {
+        val held = seat ?: return false
+        val block = member?.takeUnless { it.blocked }?.let { Message.Action("Block ${it.displayName}") { onStrip(held) { setBlocked(it, true) } } }
+        val said = Said("${host?.displayName ?: "Whoever started the trip"} sees this now.", block)
+        return change(held, said, again = { report(member, reason) }) { api.report(it.code, it.pass, member?.id, reason) }
+    }
+
+    /** The host has looked at it, and everything is fine. Null = the day. */
+    suspend fun dismissReports(member: TripMember?): Boolean =
+        change(seat ?: return false, said = null, again = { dismissReports(member) }) { api.dismissReports(it.code, it.pass, member?.id) }
+
+    suspend fun setBlocked(member: TripMember, blocked: Boolean): Boolean {
+        val said = if (blocked) "You and ${member.displayName} don't see each other on the map any more." else "You and ${member.displayName} see each other on the map again."
+        return change(seat ?: return false, Said(said), again = { setBlocked(member, blocked) }) { api.setBlocked(it.code, it.pass, member.id, blocked) }
+    }
+
+    /** The host only. The link lets nobody new in after that ([inviteOpen]). */
+    suspend fun removeMember(member: TripMember): Boolean =
+        change(seat ?: return false, Said("${member.displayName} is out of the trip."), again = { removeMember(member) }) { api.removeMember(it.code, it.pass, member.id) }
+
+    suspend fun openInvite(): Boolean =
+        change(seat ?: return false, Said("The link lets people in again."), again = { openInvite() }) { api.openInvite(it.code, it.pass) }
 
     /** Something the person changes in a trip, as a rule the open one. The answer is the trip as it is now. False = it did not work. */
     private suspend fun change(held: Seat, said: Said?, again: suspend () -> Unit, ask: suspend (Seat) -> TripAnswer): Boolean {
@@ -1478,27 +1545,32 @@ class TripModel(
     private fun noteEnded(code: String) {
         val wasOpen = trip?.code == code
         // Of one that was over, or that nothing is known of, nobody can say that it was the host.
-        val byHost = (listOfNotNull(trip, resting) + myTrips).firstOrNull { it.code == code }?.let { !isOver(it) } == true
+        val byHost = tripOf(code)?.let { !isOver(it) } == true
         forgetTrip(code)
-        // Its screen has nothing else to show; anywhere else the message is enough.
+        // Its screen has nothing else to show, and on that of another trip nobody would know what the message
+        // means; anywhere else the message is enough.
         if (page == code) dead = true
         if (page == null || page == code) {
             ended = true
             endedByHost = byHost
+            removed = false
             trouble = null
         }
-        if (wasOpen || page != code) tell(Message(if (byHost) "The host ended this trip." else "This trip has ended."))
+        if (wasOpen || page == null) tell(Message(if (byHost) "The host ended this trip." else "This trip has ended."))
     }
 
-    /** The link leads nowhere any more, and nobody can say why. */
-    private fun noteGone(code: String) {
+    /** The link leads nowhere any more, and nobody can say why; or the trip [goesOnWithoutThem]. */
+    private fun noteGone(code: String, goesOnWithoutThem: Boolean = false) {
         val wasOpen = trip?.code == code
         forgetTrip(code)
-        if (page == code) dead = true else say("Your group trip is over.")
         if (page != null && page != code) return
+        if (page == code) dead = true
+        else if (goesOnWithoutThem) tell(Message("You're not in the group trip any more."))
+        else say("Your group trip is over.")
         // For whoever was in it a moment ago it is no invite that does not work.
         ended = wasOpen
         endedByHost = false
+        removed = goesOnWithoutThem
     }
 
     /**
@@ -1928,7 +2000,7 @@ class TripModel(
         private const val NEW_ROUTE_METERS = 100.0
         private const val MESSAGE_SECONDS = 6
 
-        /** Long enough to read which day took the place of which, and to take it back. */
+        /** Long enough to read which day took the place of which, and to take it back; or to block who was reported. */
         private const val UNDO_SECONDS = 12
 
         /** Longer than this, a time says less than how far away somebody is. */

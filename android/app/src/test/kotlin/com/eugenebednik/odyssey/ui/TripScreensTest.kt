@@ -1,8 +1,14 @@
 package com.eugenebednik.odyssey.ui
 
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performFirstLinkClick
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import com.eugenebednik.odyssey.RecordedServer
 import com.eugenebednik.odyssey.RecordedServer.Companion.LINK
 import com.eugenebednik.odyssey.RecordedServer.Companion.TRIP
@@ -39,13 +45,15 @@ class TripScreensTest {
     private fun Screens.join() {
         tap("https://odyssey.eugenebednik.com/t/$TRIP")
         compose.onNode(hasSetTextAction()).performTextInput("Ben")
-        press("Join the trip")
+        press("Agree and join")
     }
 
     /** The trip as its other member sees it: the recording is Ana's. */
+    private fun seenByBen() = RecordedServer.recorded("trip").replace("\"youAreHost\": true", "\"youAreHost\": false")
+        .replace("\"isYou\": true", "\"isYou\": me").replaceFirst("\"isYou\": false", "\"isYou\": true").replace("\"isYou\": me", "\"isYou\": false")
+
     private fun Screens.asBen() {
-        val seen = RecordedServer.recorded("trip").replace("\"youAreHost\": true", "\"youAreHost\": false")
-            .replace("\"isYou\": true", "\"isYou\": me").replaceFirst("\"isYou\": false", "\"isYou\": true").replace("\"isYou\": me", "\"isYou\": false")
+        val seen = seenByBen()
         for (what in listOf("GET /v1/trips/$TRIP", "PUT /v1/trips/$TRIP/me/position", "DELETE /v1/trips/$TRIP/me/position")) server.answer(what, 200, seen)
         server.answer("POST /v1/trips/$TRIP/join", 201, seen.trimEnd().removeSuffix("}") + ""","tripToken":"pass-of-ben"}""")
     }
@@ -60,15 +68,15 @@ class TripScreensTest {
         shows("A friend invited you to a group trip", "You'll see the plan for the day and where to meet the others. No account needed.", "Your name, so the others know who joined")
         shows("Nobody sees where you are unless you turn that on inside.")
         assertFalse(has("Sign in", substring = true))
-        assertEquals(listOf("Join the trip"), glowing())
+        assertEquals(listOf("Agree and join"), glowing())
 
-        press("Join the trip")
+        press("Agree and join")
         shows("Type a name first. A nickname is fine.")
 
         compose.onNode(hasSetTextAction()).performTextInput("Ben")
         settle()
         assertFalse(has("Type a name first. A nickname is fine."))
-        press("Join the trip")
+        press("Agree and join")
         shows("Next stop for everyone", "3 people")
         assertFalse(app.trips.isSignedIn)
     }
@@ -104,7 +112,7 @@ class TripScreensTest {
         fun assertInvited() {
             shows("A friend invited you to a group trip")
             assertFalse(has("Next stop for everyone") || has("Show me on the map"))
-            assertEquals(listOf("Join the trip"), glowing())
+            assertEquals(listOf("Agree and join"), glowing())
         }
         fun assertInFirst() {
             shows("Next stop for everyone", "Show me on the map")
@@ -161,7 +169,7 @@ class TripScreensTest {
         server.answer("POST /v1/trips/$OTHER/join", 201, RecordedServer.recorded("trip").asPorto().trimEnd().removeSuffix("}") + ""","tripToken":"pass-of-porto"}""")
         server.answer("POST /v1/trips/$OTHER/me/route", 200, RecordedServer.recorded("trip-route"))
         compose.onNode(hasSetTextAction()).performTextInput("Ben")
-        press("Join the trip")
+        press("Agree and join")
         shows("Porto", "Next stop for everyone")
         assertEquals(OTHER, app.trips.trip?.code)
     }
@@ -177,7 +185,7 @@ class TripScreensTest {
         server.answer("POST /v1/trips/$OTHER/join", 201, over.trimEnd().removeSuffix("}") + ""","tripToken":"pass-of-porto"}""")
         tap("https://odyssey.eugenebednik.com/t/$OTHER")
         compose.onNode(hasSetTextAction()).performTextInput("Ben")
-        press("Join the trip")
+        press("Agree and join")
         shows("Porto", "The trip is over.")
         app.back()
         settle()
@@ -201,7 +209,7 @@ class TripScreensTest {
         planDay()
         planner.openSheet(Sheet.TripName)
         settle()
-        press("Start the trip")
+        press("Agree and start the trip")
         shows("Next stop for everyone", "Maritime Museum", "The group is there 12:54 – 2:24 PM.", "14 min walk for you.", "Go by car", "3 people")
         shows("Ana, started the trip (you)", "Ben", "Cleo", "On the map", "Not on the map", "Show everyone")
         assertEquals(1, glowing().size)
@@ -221,7 +229,7 @@ class TripScreensTest {
         planDay()
         planner.openSheet(Sheet.TripName)
         settle()
-        press("Start the trip")
+        press("Agree and start the trip")
         shows("Your trip is ready", "Send the link to the people coming with you. They only type a name.", "1 person")
         assertFalse(has("Invite more people"))
         assertEquals(listOf("Send the invite"), glowing())
@@ -322,7 +330,7 @@ class TripScreensTest {
         planDay()
         planner.openSheet(Sheet.TripName)
         settle()
-        press("Start the trip")
+        press("Agree and start the trip")
         press("End the trip for everyone")
         shows("End the trip for everyone?", "The link stops working, and everyone's place on the map is deleted. This can't be undone.", "Keep the trip")
         server.offline = true
@@ -364,7 +372,7 @@ class TripScreensTest {
         tripIs(RecordedServer.tripThatIsOver())
         join()
         shows("The trip is over.", "Nobody is on the map any more.", "3 people")
-        for (gone in listOf("Show me on the map", "Next stop for everyone", "The day is done")) assertFalse(has(gone), gone)
+        for (gone in listOf("Show me on the map", "Next stop for everyone", "The day is done", "More about Cleo")) assertFalse(has(gone), gone)
         assertEquals(listOf("Plan a day of my own"), glowing())
         scrollTo("Last day: Wed, Dec 23")
         shows("Last day: Wed, Dec 23", "Change the last day")
@@ -660,7 +668,7 @@ class TripScreensTest {
         tap("https://odyssey.eugenebednik.com/p/$LINK")
         press("Start a group trip with this day")
         shows("What should we call the trip?", "Museums and lunch in SoHo")
-        press("Start the trip")
+        press("Agree and start the trip")
         assertTrue("Maritime Museum" in server.bodies.getValue("PUT /v1/trips/$TRIP/plan"))
         assertNull(app.links.openId)
         assertTrue(app.trips.viewing)
@@ -724,7 +732,7 @@ class TripScreensTest {
         show()
         tap("https://odyssey.eugenebednik.com/p/$LINK")
         press("Start a group trip with this day")
-        press("Start the trip")
+        press("Agree and start the trip")
         assertTrue("\"timeZone\":\"America/New_York\"" in server.bodies.getValue("PUT /v1/trips/$TRIP/plan"))
         assertTrue("\"lastDay\":\"2026-12-23\",\"timeZone\":\"America/New_York\"" in server.bodies.getValue("POST /v1/trips"))
     }
@@ -737,7 +745,7 @@ class TripScreensTest {
         tap("https://odyssey.eugenebednik.com/p/$LINK")
         press("Start a group trip with this day")
         server.waits = true
-        press("Start the trip")
+        press("Agree and start the trip")
         shows("Starting the trip")
         assertFalse("POST /v1/trips" in server.asked)
         server.waits = false
@@ -760,6 +768,252 @@ class TripScreensTest {
         app.links.close()
         settle(200)
         shows("Undo")
+    }
+
+    // endregion
+
+    // region When somebody should not be there
+
+    private val cleo = "/v1/trips/$TRIP/members/01a2a47f-3c46-72d4-9a61-d48eef401da9"
+
+    /** The same trip, and [more] about Cleo: the recording is from before anybody could be reported. */
+    private fun String.aboutCleo(more: String) = replace("\"displayName\": \"Cleo\",", "\"displayName\": \"Cleo\", $more,").also { check(it != this) }
+    private fun String.aboutTheDay(more: String) = replace("\"setBy\": \"Ana\",", "\"setBy\": \"Ana\", $more,").also { check(it != this) }
+    private fun String.withoutCleo() = (take(Regex(""",\s*\{\s*"id": "[^"]*",\s*"displayName": "Cleo"""").find(this)!!.range.first) + "]}}")
+        .replace("\"youAreHost\"", "\"inviteOpen\": false, \"youAreHost\"")
+
+    /** What stands above what. */
+    private fun Screens.assertInOrder(vararg words: String) = assertEquals(words.toList(), words.sortedBy { top(it) })
+
+    /** Ben's app, in the trip that Ana started. [change] is what his answers say from the beginning. */
+    private fun Screens.showAsBen(change: String.() -> String = { this }): String {
+        show()
+        asBen()
+        val seen = seenByBen().change()
+        tripIs(seen)
+        join()
+        return seen
+    }
+
+    /** Ana's app: she started it. */
+    private fun Screens.showAsAna(trip: String) {
+        tripIs(trip)
+        show()
+        tap("https://odyssey.eugenebednik.com/t/$TRIP")
+        compose.onNode(hasSetTextAction()).performTextInput("Ana")
+        press("Agree and join")
+    }
+
+    @Test
+    fun aPersonIsReportedWithTwoTaps() = with(Screens(compose)) {
+        val seen = showAsBen()
+        // Not about oneself.
+        assertFalse(has("More about Ben"))
+        val _ = button("More about Cleo").assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        press("More about Cleo")
+        shows("Cleo", "Report Cleo", "Ana started the trip and reads it. Cleo isn't told.", "Block Cleo", "You don't see each other on the map any more. Cleo isn't told.")
+        for (hers in listOf("Remove Cleo from the trip", "Keep Cleo in the trip", "Something wrong with Cleo?")) assertFalse(has(hers), hers)
+        assertEquals(emptyList(), glowing())
+        press("Report Cleo")
+        shows("What is wrong with Cleo?", "Ana sees this, but not who sent it.", "Is it serious? Write to us as well.")
+        assertInOrder("Unkind or threatening", "Offensive name or words", "Nobody knows this person", "Something else")
+        assertEquals(emptyList(), glowing())
+
+        // It did not get there: the sheet stays, and says so.
+        server.offline = true
+        press("Offensive name or words")
+        shows("What is wrong with Cleo?", "That didn't work. You seem to be offline.")
+        server.offline = false
+        server.answer("POST $cleo/reports", 200, seen)
+        press("Offensive name or words")
+        assertEquals("""{"reason":"offensive"}""", server.bodies["POST $cleo/reports"])
+        assertNull(planner.sheet)
+        shows("Ana sees this now.")
+        val blocked = seen.aboutCleo("\"blocked\": true")
+        server.answer("PUT $cleo/block", 200, blocked)
+        tripIs(blocked)
+        press("Block Cleo")
+        shows("You and Cleo don't see each other on the map any more.", "Blocked")
+    }
+
+    @Test
+    fun blockedPeopleDoNotSeeEachOther() = with(Screens(compose)) {
+        val seen = showAsBen { aboutCleo("\"blocked\": true") }
+        shows("Blocked")
+        press("More about Cleo")
+        shows("Unblock Cleo", "You see each other on the map again.")
+        assertFalse(has("Block Cleo"))
+        val again = seen.replace("\"blocked\": true", "\"blocked\": false")
+        server.answer("DELETE $cleo/block", 200, again)
+        tripIs(again)
+        press("Unblock Cleo")
+        assertNull(planner.sheet)
+        shows("You and Cleo see each other on the map again.")
+        assertFalse(has("Blocked"))
+    }
+
+    @Test
+    fun theOrganizerIsNotReportedToThemselves() = with(Screens(compose)) {
+        val _ = showAsBen()
+        press("More about Ana")
+        assertFalse(has("Report Ana"))
+        shows("Block Ana", "Ana started the trip and would read a report. Write to us instead.")
+        press("Something wrong with Ana?")
+        assertTrue(Regex("page https://.+#contact").matches(phone.asked.single()), phone.asked.single())
+    }
+
+    @Test
+    fun theOrganizerIsToldWhatAndNotByWhom() = with(Screens(compose)) {
+        val clean = RecordedServer.recorded("trip")
+        showAsAna(clean.aboutCleo("\"reports\": [\"offensive\", \"spam\"]"))
+        shows("Somebody reported Cleo.")
+        scrollTo("Reported: offensive name or words, something else")
+        shows("Reported: offensive name or words, something else")
+        // Anywhere, and it leads back here.
+        app.back()
+        settle()
+        shows("What do you feel like doing?", "Somebody reported Cleo.")
+        press("Look")
+        shows("Cleo", "Reported: offensive name or words, something else.", "Cleo is out at once, and the link lets nobody new in.", "Everything is fine. The report is deleted.")
+        assertInOrder("Remove Cleo from the trip", "Keep Cleo in the trip", "Block Cleo")
+        assertFalse(has("Report Cleo"))
+        assertEquals(emptyList(), glowing())
+        server.answer("DELETE $cleo/reports", 200, clean)
+        tripIs(clean)
+        press("Keep Cleo in the trip")
+        assertNull(planner.sheet)
+        assertFalse(has("Look") || has("Reported", substring = true))
+    }
+
+    @Test
+    fun removingClosesTheInvite() = with(Screens(compose)) {
+        val trip = RecordedServer.recorded("trip")
+        showAsAna(trip)
+        press("More about Cleo")
+        press("Remove Cleo from the trip")
+        shows("Remove Cleo from the trip?", "Cleo's name and place on the map are deleted. The link lets nobody new in until you open it again.", "Keep Cleo")
+        assertEquals(emptyList(), glowing())
+        server.offline = true
+        press("Remove Cleo")
+        shows("Remove Cleo from the trip?", "That didn't work. You seem to be offline.")
+        server.offline = false
+        server.answer("DELETE $cleo", 200, trip.withoutCleo())
+        tripIs(trip.withoutCleo())
+        press("Remove Cleo")
+        assertNull(planner.sheet)
+        shows("Cleo is out of the trip.", "2 people")
+        scrollTo("Let people join again")
+        shows("The link lets nobody new in.")
+        assertFalse(has("Invite more people"))
+    }
+
+    @Test
+    fun theInviteOpensAgain() = with(Screens(compose)) {
+        val closed = RecordedServer.recorded("trip").withoutCleo()
+        showAsAna(closed)
+        val open = closed.replace("\"inviteOpen\": false", "\"inviteOpen\": true")
+        tripIs(open)
+        press("Let people join again")
+        assertEquals("""{"inviteOpen":true}""", server.bodies["PATCH /v1/trips/$TRIP"])
+        shows("The link lets people in again.", "Invite more people")
+        assertFalse(has("The link lets nobody new in."))
+    }
+
+    /** They cannot open it, so nothing tells them that it is closed. */
+    @Test
+    fun aClosedInviteIsNotOfferedToTheOthers() = with(Screens(compose)) {
+        val _ = showAsBen { withoutCleo() }
+        shows("2 people")
+        for (gone in listOf("Invite more people", "The link lets nobody new in.", "Let people join again")) assertFalse(has(gone), gone)
+    }
+
+    /** With nobody else in it, sending the invite is not the next thing to do as long as it lets nobody in. */
+    @Test
+    fun aHostWhoIsAloneBehindAClosedInviteOpensItFirst() = with(Screens(compose)) {
+        showAsAna(RecordedServer.tripOfOne().replace("\"youAreHost\"", "\"inviteOpen\": false, \"youAreHost\""))
+        shows("1 person", "The link lets nobody new in.", "Let people join again")
+        assertFalse(has("Send the invite"))
+    }
+
+    @Test
+    fun whoWasRemovedIsToldSo() = with(Screens(compose)) {
+        val _ = showAsBen()
+        press("More about Cleo")
+        server.answer("GET /v1/trips/$TRIP", 404, """{"error":{"code":"not_a_member","message":"You are not part of this trip."}}""")
+        settle(6_000)
+        assertNull(planner.sheet)
+        shows("You're not in this trip any more", "Your name and your place on the map are deleted.")
+        assertEquals(listOf("Plan a day of my own"), glowing())
+        press("Plan a day of my own")
+        shows("What do you feel like doing?")
+    }
+
+    @Test
+    fun aReportedDayIsTakenOffOrKept() {
+        with(Screens(compose)) {
+            val clean = RecordedServer.recorded("trip")
+            showAsAna(clean.aboutTheDay("\"reports\": [\"unkind\"]"))
+            shows("Somebody reported the day.")
+            scrollTo("Keep it")
+            shows("This day was reported: unkind or threatening.", "Take this day off the trip")
+            server.answer("DELETE /v1/trips/$TRIP/plan/reports", 200, clean)
+            tripIs(clean)
+            press("Keep it")
+            assertFalse(has("This day was reported", substring = true) || has("Look"))
+            assertNotNull(app.trips.plan)
+        }
+    }
+
+    @Test
+    fun theDayOfSomebodyElseCanBeReported() = with(Screens(compose)) {
+        val seen = showAsBen()
+        scrollTo("Leave the trip")
+        assertInOrder("Report this day", "Leave the trip")
+        press("Report this day")
+        shows("What is wrong with this day?", "Ana sees this, but not who sent it.")
+        assertFalse(has("Nobody knows this person"))
+        assertEquals(emptyList(), glowing())
+        server.answer("POST /v1/trips/$TRIP/plan/reports", 200, seen)
+        press("Something else")
+        assertEquals("""{"reason":"other"}""", server.bodies["POST /v1/trips/$TRIP/plan/reports"])
+        assertNull(planner.sheet)
+        shows("Ana sees this now.")
+        assertFalse(has("Block", substring = true))
+    }
+
+    /** The Terms are in the app, and what was typed is still there after reading them. */
+    @Test
+    fun theTermsAreAgreedToBeforeAName() = with(Screens(compose, signedIn = true)) {
+        fun readsTheTerms(line: String, name: String) {
+            shows(line)
+            compose.onNode(hasSetTextAction()).performTextClearance()
+            compose.onNode(hasSetTextAction()).performTextInput(name)
+            compose.onNodeWithText(line).performFirstLinkClick()
+            settle()
+            assertEquals(LegalPage.Terms, page)
+            press("Back to Odyssey")
+            shows(line, name)
+        }
+        show()
+        server.answer("GET /v1/trips", 200, """{"trips":[]}""")
+        tap("https://odyssey.eugenebednik.com/t/$TRIP")
+        assertEquals(listOf("Agree and join"), glowing())
+        readsTheTerms("By joining you agree to the Terms: be kind, and use a name the others know.", "Ben")
+        app.back()
+        settle()
+        planDay()
+        planner.openSheet(Sheet.TripName)
+        settle()
+        assertEquals(listOf("Agree and start the trip"), glowing())
+        readsTheTerms("By starting it you agree to the Terms: be kind, and use a name the others know.", "Not this one")
+        // Closed is closed: next time it begins as new.
+        press("Close")
+        planner.openSheet(Sheet.TripName)
+        settle()
+        assertFalse(has("Not this one"))
+        readsTheTerms("By starting it you agree to the Terms: be kind, and use a name the others know.", "Museums with Ben")
+        press("Agree and start the trip")
+        assertTrue("\"name\":\"Museums with Ben\"" in server.bodies.getValue("POST /v1/trips"))
     }
 
     // endregion

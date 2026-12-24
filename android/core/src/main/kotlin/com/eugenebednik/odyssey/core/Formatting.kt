@@ -308,11 +308,11 @@ object Url {
         "${encode(name)}=${encode(value)}"
     }
 
-    /** One path segment: only unreserved characters pass, so a value can never add a segment. */
+    /** One path segment: only letters, digits and the hyphen of an id pass, so a value can never add a segment. */
     fun pathSegment(value: String): String = buildString {
         for (byte in value.encodeToByteArray()) {
             val char = (byte.toInt() and 0xFF).toChar()
-            if (char.isLetterOrDigit() && char.code < 128) append(char)
+            if ((char.isLetterOrDigit() && char.code < 128) || char == '-') append(char)
             else append('%').append(String.format(Locale.ROOT, "%02X", byte.toInt() and 0xFF))
         }
     }

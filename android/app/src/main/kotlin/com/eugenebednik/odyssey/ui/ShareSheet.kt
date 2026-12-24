@@ -189,7 +189,7 @@ private val GOOGLE_TEXT = Color(0xFFE3E3E3)
  * so one tap is enough for an outing of one day. An emptied name means the one that was suggested.
  */
 @Composable
-fun TripNameSheet(app: AppModel<*>) {
+fun TripNameSheet(app: AppModel<*>, onTerms: () -> Unit) {
     val planner = app.planner
     val trips = app.trips
     val start = remember { app.dayToSend }
@@ -211,7 +211,10 @@ fun TripNameSheet(app: AppModel<*>) {
     }
     SheetBody(
         "What should we call the trip?", planner::closeSheet,
-        foot = { OdyButton(if (app.sendingDay) "Starting the trip" else "Start the trip", go, Modifier.fillMaxWidth(), glow = true, enabled = !app.sendingDay) },
+        foot = {
+            OdyButton(if (app.sendingDay) "Starting the trip" else "Agree and start the trip", go, Modifier.fillMaxWidth(), glow = true, enabled = !app.sendingDay)
+            AgreeLine("starting it", onTerms)
+        },
     ) {
         Sub("Your friends see this name.", Modifier.padding(bottom = 10.dp))
         OdyTextField(

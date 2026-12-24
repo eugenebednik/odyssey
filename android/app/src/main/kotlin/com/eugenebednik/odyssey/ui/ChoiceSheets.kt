@@ -37,7 +37,6 @@ import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -45,6 +44,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -90,17 +90,23 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 
+/** Where [SheetLayer] keeps what is typed in the open sheet. */
+internal const val IN_THE_SHEET = "sheet"
+
 /**
  * What lies over the screen: a sheet from the bottom on a phone held upright, a box in the middle where
- * there is room beside it. It closes with its X, with Back, and with a tap beside it.
+ * there is room beside it. It closes with its X, with Back, and with a tap beside it. [typed] keeps what
+ * is typed in it while something else is on the screen.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SheetLayer(app: AppModel<*>, onPage: (LegalPage) -> Unit) {
+fun SheetLayer(app: AppModel<*>, typed: SaveableStateHolder, contact: String, onPage: (LegalPage) -> Unit) {
     val planner = app.planner
     val openPage by rememberUpdatedState(onPage)
+    val writeTo by rememberUpdatedState(contact)
     // One content for both, so that what is typed in it is still there after the phone is turned.
-    val content = remember(app) { movableContentOf { sheet: Sheet -> SheetContent(app, sheet) { openPage(it) } } }
+    // Kept from in here: when the phone is turned a sheet goes before the screen does, and one kept from outside would be empty by then.
+    val content = remember(app, typed) { movableContentOf { sheet: Sheet -> typed.SaveableStateProvider(IN_THE_SHEET) { SheetContent(app, sheet, writeTo) { openPage(it) } } } }
     // A dialog and a sheet each keep what they hold for themselves. What is typed belongs to neither.
     val registry = LocalSaveableStateRegistry.current
     val sheet = planner.sheet ?: return
@@ -128,7 +134,7 @@ fun SheetLayer(app: AppModel<*>, onPage: (LegalPage) -> Unit) {
 }
 
 @Composable
-private fun SheetContent(app: AppModel<*>, sheet: Sheet, onPage: (LegalPage) -> Unit) {
+private fun SheetContent(app: AppModel<*>, sheet: Sheet, contact: String, onPage: (LegalPage) -> Unit) {
     val planner = app.planner
     when (sheet) {
         Sheet.Where -> WhereSheet(planner)
@@ -139,7 +145,7 @@ private fun SheetContent(app: AppModel<*>, sheet: Sheet, onPage: (LegalPage) -> 
         // A link goes straight to the phone's own menu, so there is no sheet for one that is ready.
         Sheet.Share, Sheet.Sent -> ShareSheet(app)
         Sheet.SignIn -> SignInSheet(app)
-        Sheet.TripName -> TripNameSheet(app)
+        Sheet.TripName -> TripNameSheet(app, onTerms = { onPage(LegalPage.Terms) })
         Sheet.LastDay -> LastDaySheet(app)
         Sheet.Menu -> MenuScreen(app, onPage)
         Sheet.DeleteAccount -> DeleteAccountSheet(app)
@@ -153,6 +159,10 @@ private fun SheetContent(app: AppModel<*>, sheet: Sheet, onPage: (LegalPage) -> 
             TripModel::end,
         )
         Sheet.RemovePlan -> TripQuestion(app, "Take the day off for everyone?", null, "Keep it", "Take it off", TripModel::unsharePlan)
+        Sheet.Person -> PersonSheet(app, contact)
+        Sheet.Report -> ReportSheet(app, day = false, contact)
+        Sheet.ReportDay -> ReportSheet(app, day = true, contact)
+        Sheet.RemovePerson -> RemovePersonSheet(app)
     }
 }
 
@@ -379,13 +389,9 @@ private fun NewDaySheet(planner: PlannerModel) {
 
 /** Before something in a group trip that cannot be taken back, or that the others notice. */
 @Composable
-private fun TripQuestion(app: AppModel<*>, title: String, text: String?, no: String, yes: String, run: suspend TripModel.() -> Unit) {
+internal fun TripQuestion(app: AppModel<*>, title: String, text: String?, no: String, yes: String, run: suspend TripModel.() -> Unit) {
     val trips = app.trips
-    // What went wrong here is said here, and nowhere else.
-    DisposableEffect(Unit) {
-        trips.dismissError()
-        onDispose { trips.dismissError() }
-    }
+    ErrorOfItsOwn(trips)
     val go = rememberAction {
         trips.run()
         if (trips.error == null) app.planner.closeSheet()
@@ -402,10 +408,7 @@ private fun LastDaySheet(app: AppModel<*>) {
     val trips = app.trips
     val days = remember { trips.lastDays(trips.plan, trips.trip?.timeZone ?: trips.plan?.timeZone) }
     var day by rememberSaveable { mutableStateOf(trips.trip?.lastDay?.takeIf { it >= days.start } ?: days.start) }
-    DisposableEffect(Unit) {
-        trips.dismissError()
-        onDispose { trips.dismissError() }
-    }
+    ErrorOfItsOwn(trips)
     val save = rememberAction {
         trips.changeLastDay(day)
         if (trips.error == null) app.planner.closeSheet()
@@ -423,10 +426,7 @@ private fun LastDaySheet(app: AppModel<*>) {
 private fun DeleteAccountSheet(app: AppModel<*>) {
     val planner = app.planner
     val trips = app.trips
-    DisposableEffect(Unit) {
-        trips.dismissError()
-        onDispose { trips.dismissError() }
-    }
+    ErrorOfItsOwn(trips)
     val delete = rememberAction {
         trips.deleteAccount()
         if (trips.error == null) {

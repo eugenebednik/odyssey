@@ -16,8 +16,8 @@ import androidx.compose.ui.unit.dp
 import com.eugenebednik.odyssey.core.TravelMode
 
 /**
- * Hairline icons on a 20 dp grid, the same drawings as on the website. They stand beside words and
- * never replace them, so a screen reader passes over them.
+ * Hairline icons on a 20 dp grid, the same drawings as on the website. A screen reader passes over
+ * them: they stand beside words, and a button that is only an icon has its own name.
  */
 object OdyIcons {
     val back = icon("back", "M12 4.5 6.5 10l5.5 5.5")
@@ -26,6 +26,7 @@ object OdyIcons {
     val opened = icon("opened", "m5.5 12.5 4.5-4.5 4.5 4.5")
     val close = icon("close", "m5 5 10 10M15 5 5 15")
     val check = icon("check", "m4.5 10.5 3.5 3.5 7.5-8")
+    val more = icon("more", circle(4.5, 10.0, 0.6) + circle(10.0, 10.0, 0.6) + circle(15.5, 10.0, 0.6))
     val plus = icon("plus", "M10 4.5v11M4.5 10h11")
     val minus = icon("minus", "M4.5 10h11")
     val pin = icon("pin", "M10 18s6-5.4 6-10a6 6 0 0 0-12 0c0 4.6 6 10 6 10Z" + circle(10.0, 8.0, 2.2))

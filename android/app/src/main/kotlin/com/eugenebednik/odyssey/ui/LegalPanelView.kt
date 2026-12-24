@@ -26,11 +26,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import com.eugenebednik.odyssey.core.LegalContent
@@ -42,6 +39,7 @@ import com.eugenebednik.odyssey.theme.OdyIcons
 import com.eugenebednik.odyssey.theme.OdyType
 import com.eugenebednik.odyssey.theme.Small
 import com.eugenebednik.odyssey.theme.Sub
+import com.eugenebednik.odyssey.theme.linkLook
 import kotlinx.coroutines.launch
 
 /** The four texts about Odyssey, each a page of its own. */
@@ -128,8 +126,7 @@ private fun Paragraph(text: String, contact: String) {
         buildAnnotatedString {
             for ((index, piece) in pieces.withIndex()) {
                 if (index > 0) {
-                    val look = TextLinkStyles(SpanStyle(color = Nocturne.accentTextStrong, textDecoration = TextDecoration.Underline))
-                    withLink(LinkAnnotation.Clickable("contact", look) { phone.openPage(contact) }) { append(contact.removePrefix("https://")) }
+                    withLink(LinkAnnotation.Clickable("contact", linkLook) { phone.openPage(contact) }) { append(contact.removePrefix("https://")) }
                 }
                 append(piece)
             }

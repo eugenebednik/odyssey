@@ -12,6 +12,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.AnnotatedString
@@ -51,10 +52,14 @@ fun RootScreen(
         val frame = FrameLayout.of(maxWidth, maxHeight, textBreaks())
         CompositionLocalProvider(LocalFrame provides frame, LocalPresses provides remember { PressGuard(SystemClock::uptimeMillis) }) {
             BackHandler(enabled = page != null || app.canGoBack) { if (page != null) onPage(null) else app.back() }
+            // What is typed in a sheet: the Terms are read from the name of a trip, and then it goes on.
+            val typed = rememberSaveableStateHolder()
             // Until it is known whether there is a day to come back to, nothing: the question would flash up.
             if (app.planner.ready) {
-                Screens(app, onPrivacy = { onPage(LegalPage.Privacy) }, onShareLocation)
-                if (page == null) SheetLayer(app, onPage)
+                Screens(app, onPage, onShareLocation)
+                if (page == null) SheetLayer(app, typed, legal.content.contactUrl, onPage)
+                val isClosed = app.planner.sheet == null
+                LaunchedEffect(isClosed) { if (isClosed) typed.removeState(IN_THE_SHEET) }
             }
             if (page != null) LegalPanelView(legal, page, onDone = { onPage(null) })
         }
@@ -62,7 +67,7 @@ fun RootScreen(
 }
 
 @Composable
-private fun Screens(app: AppModel<*>, onPrivacy: () -> Unit, onShareLocation: () -> Unit) {
+private fun Screens(app: AppModel<*>, onPage: (LegalPage) -> Unit, onShareLocation: () -> Unit) {
     val planner = app.planner
     val trips = app.trips
     val links = app.links
@@ -78,8 +83,8 @@ private fun Screens(app: AppModel<*>, onPrivacy: () -> Unit, onShareLocation: ()
 
     val view = when {
         links.openId != null -> linkView(app, pressed)
-        trips.viewing && !isOver -> tripView(app, onShareLocation, onShow = { look = Look(it?.id, look?.times?.plus(1) ?: 0) })
-        else -> plannerView(app, onPrivacy)
+        trips.viewing && !isOver -> tripView(app, onShareLocation, onShow = { look = Look(it?.id, look?.times?.plus(1) ?: 0) }, onTerms = { onPage(LegalPage.Terms) })
+        else -> plannerView(app, onPrivacy = { onPage(LegalPage.Privacy) })
     }
     val scene = lookedAt(app.mapScene(compact = !LocalFrame.current.wide), look.takeIf { trips.viewing })
     AppFrame(
@@ -178,7 +183,7 @@ private fun linkView(app: AppModel<*>, pressed: Look?): FrameView {
     }
 }
 
-private fun tripView(app: AppModel<*>, onShareLocation: () -> Unit, onShow: (TripMember?) -> Unit): FrameView {
+private fun tripView(app: AppModel<*>, onShareLocation: () -> Unit, onShow: (TripMember?) -> Unit, onTerms: () -> Unit): FrameView {
     val trips = app.trips
     val planner = app.planner
     fun message(key: String, title: String, text: String?, button: String?, run: @Composable () -> () -> Unit) =
@@ -189,7 +194,8 @@ private fun tripView(app: AppModel<*>, onShareLocation: () -> Unit, onShow: (Tri
     val error = trips.error
     return when {
         trips.opening -> message("opening", "Opening the trip", null, null) { {} }
-        code != null -> FrameView("invite $code", "A friend invited you to a group trip", PanelShape.Card, top = null, bar = null) { InviteScreen(trips, code, it) }
+        code != null -> FrameView("invite $code", "A friend invited you to a group trip", PanelShape.Card, top = null, bar = null) { InviteScreen(trips, code, it, onTerms) }
+        trips.dead && trips.removed -> message("removed", "You're not in this trip any more", "Your name and your place on the map are deleted.", OWN_DAY) { trips::leaveView }
         trips.dead -> if (trips.ended) {
             message(
                 "ended", if (trips.endedByHost) "The host ended this trip" else "This trip has ended", "Everyone's place on the map is deleted, and the link doesn't work any more.", OWN_DAY,

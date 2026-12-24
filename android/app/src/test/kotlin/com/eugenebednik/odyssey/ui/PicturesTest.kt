@@ -232,7 +232,7 @@ class PicturesTest(private val size: String, private val qualifiers: String, pri
         planner.openSheet(Sheet.TripName)
         settle()
         picture("30-trip-name")
-        press("Start the trip")
+        press("Agree and start the trip")
         picture("31-trip")
         app.trips.startSharing()
         settle()
@@ -245,6 +245,34 @@ class PicturesTest(private val size: String, private val qualifiers: String, pri
         planner.openSheet(Sheet.Menu)
         settle()
         picture("35-menu-signed-in")
+    }
+
+    @Test
+    fun somebodyWhoShouldNotBeThere() = with(Screens(compose, signedIn = true)) {
+        val reported = RecordedServer.recorded("trip").replace("\"displayName\": \"Cleo\",", "\"displayName\": \"Cleo\", \"reports\": [\"offensive\", \"other\"],")
+            .replace("\"setBy\": \"Ana\",", "\"setBy\": \"Ana\", \"reports\": [\"unkind\"],")
+        server.answer("GET /v1/trips/${RecordedServer.TRIP}", 200, reported)
+        server.answer("POST /v1/trips", 201, reported.trimEnd().removeSuffix("}") + ""","tripToken":"pass-of-ana"}""")
+        show()
+        scope.launch { app.trips.create("SoHo, Dec 23") }
+        settle()
+        scope.launch { app.trips.open(RecordedServer.TRIP) }
+        settle()
+        picture("36-reported")
+        scrollTo("Keep it")
+        picture("37-reported-day")
+        app.openPerson(app.trips.members.last().id)
+        settle()
+        picture("38-person")
+        planner.openSheet(Sheet.RemovePerson)
+        settle()
+        picture("39-remove-person")
+        planner.openSheet(Sheet.Report)
+        settle()
+        picture("42-report")
+        server.answer("GET /v1/trips/${RecordedServer.TRIP}", 404, """{"error":{"code":"not_a_member","message":"You are not part of this trip."}}""")
+        settle(6_000)
+        picture("43-removed")
     }
 
     @Test

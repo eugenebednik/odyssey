@@ -508,6 +508,38 @@ class ApiClientTest {
         assertEquals("not_the_host", errorOf { api.changeLastDay("K7M2PQ4T", "pass-1", "2026-12-30", LISBON_ZONE) }?.code)
     }
 
+    @Test
+    fun `reports, blocks and removals go to the person, and those of the day to the day`() = runTest {
+        val transport = FakeTransport()
+        transport.enqueueSession()
+        repeat(8) { transport.enqueue(200, tripBody) }
+        transport.enqueue(409, refusal("organizer_reported", "The organizer cannot be reported to themselves. Block them, leave the trip, or write to us."))
+        val api = client(transport)
+        api.report("K7M2PQ4T", "pass-1", "01a2-7f63/..", ReportReason.Offensive)
+        api.report("K7M2PQ4T", "pass-1", null, ReportReason.Unkind)
+        api.dismissReports("K7M2PQ4T", "pass-1", "m2")
+        api.dismissReports("K7M2PQ4T", "pass-1", null)
+        api.setBlocked("K7M2PQ4T", "pass-1", "m2", true)
+        api.setBlocked("K7M2PQ4T", "pass-1", "m2", false)
+        api.removeMember("K7M2PQ4T", "pass-1", "m2")
+        api.openInvite("K7M2PQ4T", "pass-1")
+        val trip = "$BASE/v1/trips/K7M2PQ4T"
+        val sent = transport.requests.drop(1)
+        assertEquals(
+            listOf(
+                "POST $trip/members/01a2-7f63%2F%2E%2E/reports", "POST $trip/plan/reports", "DELETE $trip/members/m2/reports", "DELETE $trip/plan/reports",
+                "PUT $trip/members/m2/block", "DELETE $trip/members/m2/block", "DELETE $trip/members/m2", "PATCH $trip",
+            ),
+            sent.map { "${it.method} ${it.url}" },
+        )
+        assertTrue(sent.all { it.header("X-Trip-Token") == "pass-1" })
+        assertEquals(listOf("""{"reason":"offensive"}""", """{"reason":"unkind"}""", null, null, null, null, null, """{"inviteOpen":true}"""), sent.map { it.body?.decodeToString() })
+        assertEquals(
+            "The organizer cannot be reported to themselves. Block them, leave the trip, or write to us.",
+            errorOf { api.report("K7M2PQ4T", "pass-1", "m1", ReportReason.Other) }?.userMessage,
+        )
+    }
+
     /** One request, with the passes of the trips in its body and nowhere else. */
     @Test
     fun `deleting the account sends the passes along, and never asks twice`() = runTest {
