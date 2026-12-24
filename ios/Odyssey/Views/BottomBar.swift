@@ -8,13 +8,18 @@ struct BottomBar: View {
     var detail: String?
     var symbol: String?
     var glows = true
+    /// What it does, where that changes under the finger: the second tap of a double tap on "Plan my
+    /// day" must not land on "Stop".
+    var kind = ""
     let action: () -> Void
 
     @Environment(\.windowFrame) private var window
+    @State private var changed = Date.distantPast
 
     var body: some View {
-        Button(action: action) { BarLabel(text: text, detail: detail, symbol: symbol) }
+        Button { if Date.now.timeIntervalSince(changed) > 0.7 { action() } } label: { BarLabel(text: text, detail: detail, symbol: symbol) }
             .buttonStyle(OdyButtonStyle(glows ? .glow : .plain, minHeight: window.sideways ? 46 : 50))
+            .onChange(of: kind, initial: true) { if !kind.isEmpty { changed = .now } }
     }
 }
 
@@ -48,7 +53,7 @@ struct PickBar: View {
         if bar.kind == .none {
             HintThread(text: bar.text, picked: planner.picks.count)
         } else {
-            BottomBar(text: wait > 0 ? "Try again in \(wait) s" : bar.text, glows: bar.glows && bar.kind != .stop, action: press).disabled(wait > 0)
+            BottomBar(text: wait > 0 ? "Try again in \(wait) s" : bar.text, glows: bar.glows && bar.kind != .stop, kind: "\(bar.kind)", action: press).disabled(wait > 0)
         }
     }
 
@@ -58,6 +63,7 @@ struct PickBar: View {
         case .stop: planner.stop()
         case .retry: planner.retry()
         case .widen: planner.widen()
+        case .anotherDay: planner.seeAnotherDay()
         case .plan, .update, .back: planner.openDay()
         }
     }
@@ -123,9 +129,21 @@ struct DayBar: View {
         if let action = planner.mainAction {
             let wait = isRetry(action) ? planner.retryIn : 0
             BottomBar(
-                text: wait > 0 ? "Try again in \(wait) s" : action.text, detail: detail(action), symbol: symbol(action), glows: !isStop(action)
+                text: wait > 0 ? "Try again in \(wait) s" : action.text, detail: detail(action), symbol: symbol(action), glows: !isStop(action), kind: kind(action)
             ) { press(action) }
             .disabled(wait > 0 || (isGroup(action) && trips.busy))
+        }
+    }
+
+    private func kind(_ action: MainAction) -> String {
+        switch action {
+        case .stop: "stop"
+        case .retry: "retry"
+        case .update: "update"
+        case .newDay: "newDay"
+        case .share: "share"
+        case .sendToGroup: "sendToGroup"
+        case .directions, .directionsBack: "directions"
         }
     }
 
@@ -142,7 +160,7 @@ struct DayBar: View {
         case .directions, .directionsBack: Symbols.directions
         case .share: Symbols.share
         case .sendToGroup: "person.2"
-        case .stop, .retry, .update: nil
+        case .stop, .retry, .update, .newDay: nil
         }
     }
 
@@ -151,6 +169,7 @@ struct DayBar: View {
         case .stop: planner.stop()
         case .retry: planner.retry()
         case .update: planner.makeDay()
+        case .newDay: planner.clearDay()
         case .share: planner.openSheet(.share)
         case .sendToGroup: tellGroup()
         case .directions(_, _, _, let url), .directionsBack(_, let url):
@@ -164,7 +183,7 @@ struct DayBar: View {
         guard let day = planner.day, let title = planner.dayTexts?.title, !trips.busy else { return }
         planner.dismissMessage()
         // The trip itself says it when one day takes the place of another.
-        let first = trips.trip?.sharedPlan == nil
+        let first = trips.hosted?.sharedPlan == nil
         Task {
             await trips.sharePlan(title: title, plan: TripPlan(day.response, timeZone: day.basis.zone ?? planner.zone))
             if let error = trips.error {

@@ -92,7 +92,7 @@ struct DayView: View {
     /// "Share this day" glows at the bottom, or "Share" stands at the top. Never both.
     private var canShare: Bool {
         switch planner.mainAction {
-        case .directions, .directionsBack, .sendToGroup: true
+        case .directions, .directionsBack, .sendToGroup, .newDay: true
         default: false
         }
     }

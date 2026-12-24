@@ -21,7 +21,8 @@ enum PanelShape {
 /// turning the phone loses nothing. What has to be the same everywhere is here: one message, where
 /// VoiceOver goes after a step, which part of the map is free, and where a list was left.
 struct PanelFrame<Top: View, Content: View, Bar: View>: View {
-    let planner: PlannerModel
+    /// Above the bar; nil when there is nothing to say on this page.
+    let message: Message?
     let shape: PanelShape
     var scene: MapScene?
     let camera: MapCameraModel
@@ -33,6 +34,8 @@ struct PanelFrame<Top: View, Content: View, Bar: View>: View {
     /// The row, stop or person that is open: it is brought into view.
     var open: String?
     var hasBar = true
+    /// What comes of it is another day, and that is read from its top.
+    var isWorking = false
     var onPress: (String) -> Void = { _ in }
     @ViewBuilder let top: Top
     @ViewBuilder let content: Content
@@ -132,7 +135,7 @@ struct PanelFrame<Top: View, Content: View, Bar: View>: View {
                 // A list that reaches the end of the screen is drawn on beyond it: good for a sheet, but a card has an edge there.
                 .clipShape(Rectangle().inset(by: isLow ? -100 : 0))
             // All of its words first; the list has what is left.
-            if hasBar || planner.message != nil { foot.dynamicTypeSize(...barLimit).fixedSize(horizontal: false, vertical: true) }
+            if hasBar || message != nil { foot.dynamicTypeSize(...barLimit).fixedSize(horizontal: false, vertical: true) }
         }
         .odyPanel(shape(radius: isLow ? Theme.Radius.sheet : window.sideways ? 14 : Theme.Radius.card), reaches: isLow ? .bottom : [])
         .overlay(alignment: .top) { AccentHairline().padding(.horizontal, 18) }
@@ -178,6 +181,7 @@ struct PanelFrame<Top: View, Content: View, Bar: View>: View {
         ScrollViewReader { reader in
             ScrollView {
                 content
+                    .id(ScrollMemory.top)
                     .environment(\.scrollMemory, memory)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(padding)
@@ -212,6 +216,7 @@ struct PanelFrame<Top: View, Content: View, Bar: View>: View {
                 Task { reader.scrollTo(ScrollMemory.place, anchor: .top) }
                 look(at: .heading)
             }
+            .onChange(of: isWorking) { if !isWorking { reader.scrollTo(ScrollMemory.top, anchor: .top) } }
             .onChange(of: open) { before, now in
                 guard let id = now ?? before else { return }
                 look(at: .item(id))
@@ -226,11 +231,11 @@ struct PanelFrame<Top: View, Content: View, Bar: View>: View {
                     if let row { reader.scrollTo(ScrollMemory.row(row), anchor: open == nil ? .top : nil) }
                 }
             }
-            .onChange(of: planner.message?.id) {
+            .onChange(of: message?.id) {
                 // Undo and "Try again" lead back to the stop they are about.
                 guard let stop = memory.stopID else {
                     // The message takes room at the bottom, and the open stop it is about may stand there.
-                    if let open, planner.message?.stopID == open { bring(open, into: reader) }
+                    if let open, message?.stopID == open { bring(open, into: reader) }
                     return
                 }
                 memory.stopID = nil
@@ -283,7 +288,7 @@ struct PanelFrame<Top: View, Content: View, Bar: View>: View {
 
     private var foot: some View {
         VStack(spacing: 9) {
-            if let message = planner.message { MessageStrip(message: message) { memory.stopID = message.stopID } }
+            if let message { MessageStrip(message: message) { memory.stopID = message.stopID } }
             if hasBar { bar }
         }
         .padding(window.sideways ? EdgeInsets(top: 7, leading: 10, bottom: 8, trailing: 10) : EdgeInsets(top: 10, leading: 14, bottom: isLow && window.insets.bottom > 0 ? 2 : 12, trailing: 14))
@@ -418,6 +423,7 @@ private struct FreeAreaWatch: View {
 final class ScrollMemory {
     nonisolated static let space = "panel"
     nonisolated static let place = "odyssey.place"
+    nonisolated static let top = "odyssey.top"
     /// Not the bare id: in a list that has already given it to the line above the row as well.
     nonisolated static func row(_ id: String) -> String { "row \(id)" }
 

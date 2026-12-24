@@ -20,7 +20,7 @@ struct PlanLinkView: View {
     var body: some View {
         if let link = links.link {
             PanelFrame(
-                planner: planner, shape: .sheet, scene: app.mapScene(), camera: camera, step: "link \(link.id)", share: (0.67, 0.72), size: $size, open: open,
+                message: app.message, shape: .sheet, scene: app.mapScene(), camera: camera, step: "link \(link.id)", share: (0.67, 0.72), size: $size, open: open,
                 onPress: { open = $0 }
             ) {
                 StepBar(planner: planner, title: "Odyssey")
@@ -34,7 +34,7 @@ struct PlanLinkView: View {
                 }
             }
         } else {
-            PanelFrame(planner: planner, shape: .middle, camera: camera, step: "\(links.state)", size: $size, hasBar: false) {
+            PanelFrame(message: app.message, shape: .middle, camera: camera, step: "\(links.state)", size: $size, hasBar: false) {
                 EmptyView()
             } content: {
                 switch links.state {
@@ -60,8 +60,8 @@ struct PlanLinkView: View {
         let mode = link.plan.mode ?? .walk
         return VStack(alignment: .leading, spacing: 0) {
             Text(link.title).odyHeading().stepHeading()
-            if let when = when(link.plan) { Text(when).odyLine().padding(.top, 2) }
-            Text("\(Format.plural(link.plan.stops.count, "stop")), \(mode.label.lowercased()).").odyQuiet().padding(.top, 2)
+            if case let when = link.whenText(planner.timeFormat), !when.isEmpty { Text(when).odyLine().padding(.top, 2) }
+            Text(link.summary).odyQuiet().padding(.top, 2)
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(links.rows(planner.timeFormat)) { row in stop(row, mode) }
             }
@@ -76,12 +76,6 @@ struct PlanLinkView: View {
     }
 
     private var isToday: Bool { if case .directions = links.mainAction { true } else { false } }
-
-    private func when(_ plan: TripPlan) -> String? {
-        var parts = plan.date.map { [CalendarDay.text($0)] } ?? []
-        if let first = plan.stops.first?.arrive, let last = plan.stops.last?.depart { parts.append(Format.clockRange(first, last, planner.timeFormat)) }
-        return parts.isEmpty ? nil : parts.joined(separator: ", ")
-    }
 
     @ViewBuilder
     private func stop(_ row: SharedStopRow, _ mode: TravelMode) -> some View {

@@ -57,8 +57,10 @@ public struct PlanRequestStop: Codable, Sendable, Equatable {
         case .later, .closed: .closed
         case .unknown: .unknown
         }
-        // The hours of the day being planned, which need not be the day that was searched for.
-        hours = PlanStopHours(status: status, alwaysOpen: venue.hours.alwaysOpen, today: HoursLogic.windows(venue.hours, on: time.dateKey) ?? [])
+        // The hours of the day being planned, which need not be the day that was searched for. Shut
+        // on that day is shut, also for a place that is open around the clock on all others.
+        let today = HoursLogic.windows(venue.hours, on: time.dateKey)
+        hours = PlanStopHours(status: status, alwaysOpen: venue.hours.alwaysOpen && today?.isEmpty != true, today: today ?? [])
         self.dwellMinutes = dwellMinutes
         address = venue.address.map { String($0.prefix(240)) }
         knownFor = venue.knownFor.map { String($0.prefix(160)) }

@@ -378,6 +378,17 @@ final class FakeAPI: OdysseyAPI, TripAPI {
         })
     }
 
+    /// The same, sent at another moment than the usual one.
+    func change(positionAt moment: String, _ at: Coordinate) {
+        put(at)
+        trip = Fixtures.trip(trip.code, host: trip.youAreHost, plan: trip.sharedPlan, members: trip.members.map {
+            $0.isYou ? TripMember(
+                id: $0.id, displayName: $0.displayName, isHost: $0.isHost, isYou: true, sharing: true,
+                position: TripPosition(lat: at.lat, lng: at.lng, accuracyM: 12, at: moment)
+            ) : $0
+        })
+    }
+
     private var plansSet = 0
     func setPlan(_ plan: TripPlan?, title: String = "SoHo, Dec 23", by: String = "Ana") {
         plansSet += 1

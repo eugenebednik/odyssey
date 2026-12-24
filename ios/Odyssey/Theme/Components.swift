@@ -347,7 +347,6 @@ struct LogoMark: View {
             .strokeBorder(Theme.accent, lineWidth: 1.5)
             .frame(width: size, height: size)
             .overlay { Circle().fill(Theme.accentText).padding(size * 0.3) }
-            .shadow(color: Theme.accent(0.5), radius: 6)
             .accessibilityHidden(true)
     }
 }
@@ -377,7 +376,6 @@ struct NumberBadge: View {
         .frame(width: min(side, 58), height: min(side, 58))
         .background { shape.fill(lit ? Theme.panelSolid : Theme.badgeFill) }
         .overlay { shape.strokeBorder(lit ? Theme.accent : .clear, lineWidth: 1.5) }
-        .shadow(color: lit ? Theme.accent(0.4) : .clear, radius: 5)
     }
 }
 

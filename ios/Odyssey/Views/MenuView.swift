@@ -14,12 +14,14 @@ struct MenuView: View {
 
     /// Not the one that is on screen under the menu: its line would lead nowhere.
     private var others: [Trip] { trips.trips.filter { !(trips.viewing && $0.code == trips.trip?.code) } }
-    private var left: LeftTrip? { trips.left.flatMap { left in trips.trips.contains { $0.code == left.code } ? nil : left } }
+    /// The one opened last, while nothing more than its name is known.
+    private var opened: KnownTrip? { trips.opened.flatMap { last in trips.viewing || trips.trips.contains { $0.code == last.code } ? nil : last } }
+    private var left: KnownTrip? { trips.left.flatMap { left in trips.trips.contains { $0.code == left.code } ? nil : left } }
 
     var body: some View {
         SheetFrame(planner: planner, title: "Menu") {
             VStack(alignment: .leading, spacing: 26) {
-                if !others.isEmpty || left != nil { groupTrips }
+                if !others.isEmpty || opened != nil || left != nil { groupTrips }
                 if planner.keptUntil != nil {
                     section("Your day") { KeptLine(planner: planner).padding(.vertical, 4) }
                 }
@@ -65,8 +67,12 @@ struct MenuView: View {
                 if trip.code != others.first?.code { Divider1() }
                 ListRow(symbol: "person.2", title: trip.name, detail: "\(Format.plural(trip.members.count, "person", "people")), until \(Format.lastDay(trip.expiresAt))") { open(trip.code) }
             }
-            if let left {
+            if let opened {
                 if !others.isEmpty { Divider1() }
+                ListRow(symbol: "person.2", title: opened.name) { open(opened.code) }
+            }
+            if let left {
+                if !others.isEmpty || opened != nil { Divider1() }
                 ListRow(symbol: "person.2", title: left.name, detail: "You left this trip. You can join again.") { open(left.code) }
             }
         }
@@ -137,7 +143,7 @@ struct DeleteAccountSheet: View {
 
     var body: some View {
         SheetFrame(planner: app.planner, title: "Delete your account?") {
-            Text("Your account and the trips you started are deleted at once. This can't be undone.").odyLine()
+            Text("Your account and the trips you started are deleted at once, and you leave the trips you joined. This can't be undone.").odyLine()
             if app.planner.keptUntil != nil {
                 Text("This also clears the day kept on this \(DeviceName.current).").odyLine().padding(.top, 8)
             }

@@ -66,6 +66,29 @@ struct StoredDayParsingTests {
         #expect(StoredDay.parse(try stored.encoded()) == stored)
         let bare = makeStored(when: .local("2026-12-31T10:00"), withDay: false, placeSource: .device, dayMode: nil)
         #expect(StoredDay.parse(try bare.encoded()) == bare)
+        var changed = stored
+        changed.draft = Draft(order: [Fixtures.park.id, Fixtures.art.id], dwell: [Fixtures.art.id: 45])
+        #expect(StoredDay.parse(try changed.encoded()) == changed)
+    }
+
+    @Test func aChangeThatDoesNotFitTheDayGoesTheDayStays() throws {
+        let stored = makeStored()
+        for order in [[], ["somewhere-else"], [Fixtures.art.id, Fixtures.art.id]] {
+            var changed = stored
+            changed.draft = Draft(order: order, dwell: [:])
+            #expect(StoredDay.parse(try changed.encoded()) == stored)
+        }
+    }
+
+    @Test func aLinkThatIsNoWebAddressGoesThePlaceStays() throws {
+        var stored = makeStored()
+        stored.picks[0].googleMapsUrl = "javascript:alert(1)"
+        stored.picks[0].websiteUrl = "tel:112"
+        let read = try #require(StoredDay.parse(try stored.encoded()))
+        #expect(read.picks[0].googleMapsUrl == "")
+        #expect(read.picks[0].websiteUrl == nil)
+        #expect(read.picks.map(\.id) == stored.picks.map(\.id))
+        #expect(read.day == stored.day)
     }
 
     @Test func orNothingWhenItIsAnythingElse() throws {
@@ -74,11 +97,6 @@ struct StoredDayParsingTests {
             var object = json[key] as? [String: Any] ?? [:]
             object[inner] = value
             json[key] = object
-        }
-        func firstPick(_ json: inout [String: Any], _ key: String, _ value: Any) {
-            var picks = json["picks"] as? [[String: Any]] ?? []
-            picks[0][key] = value
-            json["picks"] = picks
         }
         func response(_ json: inout [String: Any], _ key: String, _ value: Any) {
             var day = json["day"] as? [String: Any] ?? [:]
@@ -99,8 +117,7 @@ struct StoredDayParsingTests {
             ("a day without stops", { response(&$0, "stops", [] as [Any]) }),
             ("a start that is no time", { response(&$0, "startTime", "noon") }),
             ("a stay in words", { change(&$0, "day", "dwell", to: ["x": "long"]) }),
-            ("a link that runs code", { firstPick(&$0, "googleMapsUrl", "javascript:alert(1)") }),
-            ("a website that is a phone number", { firstPick(&$0, "websiteUrl", "tel:112") }),
+            ("a change that is none", { $0["draft"] = ["order": "first", "dwell": [String: Int]()] as [String: Any] }),
         ]
         for (what, spoil) in wrong { #expect(StoredDay.parse(try spoiled(stored, spoil)) == nil, "\(what)") }
         // The same way of writing it, unspoiled, is one.
@@ -361,7 +378,7 @@ struct KeptDayTests {
         await settle()
         let data = try #require(rig.store.data)
         let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        #expect(Set(json.keys).isSubset(of: ["changedAt", "day", "dayMode", "picks", "place", "placeSource", "reach", "version", "when", "zone"]))
+        #expect(Set(json.keys).isSubset(of: ["changedAt", "day", "dayMode", "draft", "picks", "place", "placeSource", "reach", "version", "when", "zone"]))
         #expect(rig.storedText.contains(art.name))
         #expect(!rig.storedText.contains("particular wish"))
         #expect(!rig.storedText.contains("museums"))
@@ -374,14 +391,61 @@ struct KeptDayTests {
         #expect(!rig.storedText.contains(maritime.name))
     }
 
-    @Test func onlyWhatIsConfirmedIsKept() async {
+    @Test func whatIsNotConfirmedYetIsKeptBesideTheDayNotAsTheDay() async {
         let rig = await Rig.withDay()
-        let before = rig.store.data
+        let before = rig.stored
         rig.planner.removeStop(art.id)
         await rig.timers.advance(PlannerModel.editWait - .milliseconds(1))
-        #expect(rig.store.data == before)
+        #expect(rig.stored?.day == before?.day)
+        #expect(rig.stored?.picks == before?.picks)
+        #expect(rig.stored?.draft == Draft(order: [design.id, market.id], dwell: [:]))
         await rig.timers.advance(.milliseconds(1))
-        #expect(rig.stored?.picks.count == 2)
+        #expect(rig.stored?.draft == nil)
+        #expect(rig.stored?.picks == [design, market])
+    }
+
+    @Test func aChangeUnderWayIsKept() async {
+        let rig = await Rig.withDay()
+        rig.planner.removeStop(art.id)
+        rig.planner.changeStay(design.id, by: 15)
+        await Task.yield()
+        let again = rig.reopen(), planner = again.planner
+        // The same as before: the new order, with times that are still being worked out.
+        #expect(planner.screen == .day)
+        #expect(again.stopNames == [design.name, market.name])
+        #expect(planner.stopRows.first?.stay == 75)
+        #expect(planner.stopRows.first?.dim == true)
+        await again.timers.advance(.milliseconds(1))
+        #expect(again.api.plans.count == 1)
+        #expect(again.lastPlan.keepOrder == true)
+        #expect(again.lastPlan.stops.map(\.id) == [design.id, market.id])
+        #expect(again.lastPlan.stops.first?.dwellMinutes == 75)
+        #expect(planner.day?.response.stops.count == 2)
+        #expect(planner.message == nil)
+        #expect(again.stored?.draft == nil)
+    }
+
+    @Test func aChangeThatDoesNotWorkAfterwardsLeavesTheDayAsItWasBeforeIt() async {
+        let rig = await Rig.withDay()
+        rig.planner.removeStop(art.id)
+        await Task.yield()
+        let again = rig.reopen()
+        again.api.plans.usual = { _ in throw APIError.offline }
+        await again.timers.advance(.milliseconds(1))
+        #expect(again.stopNames.count == 3)
+        #expect(again.planner.picks.count == 3)
+        #expect(again.planner.message?.text == "That change didn't work. Your day is as it was.")
+    }
+
+    @Test func everythingThatWasKeptCanBeOpenedAgain() async {
+        let rig = await Rig.withList()
+        let odd = ["https://www.joe's-pizza.example/o'neill", "HTTPS://EXAMPLE.COM/Menu", "www.example.com", "http://example.com/a menu", "javascript:alert(1)", ""]
+        rig.pick(odd.enumerated().map { Fixtures.venue("v\($0.offset)", "Place \($0.offset)", website: $0.element) })
+        await settle()
+        let again = rig.reopen()
+        #expect(again.planner.picks.count == 6)
+        // Only what is no address is gone. A space is none for the website; the phone writes it as %20.
+        #expect(again.planner.picks.map(\.websiteUrl) == [odd[0], odd[1], nil, odd[3], nil, nil])
     }
 
     @Test func aBrokenStoredDayIsIgnored() async throws {

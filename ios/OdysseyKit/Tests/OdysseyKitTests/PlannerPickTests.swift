@@ -139,9 +139,33 @@ struct PlannerPickTests {
         rig.pick(many[PlannerModel.maxStops])
         #expect(planner.picks.count == PlannerModel.maxStops)
         #expect(planner.message?.text == "A day holds 8 places. Take one out first.")
+        // They are not in the list on screen, so there is a way to them.
+        #expect(planner.message?.action?.label == "Show my places")
+        planner.message?.action?.run()
+        #expect(planner.earlierOpen)
+        #expect(planner.message == nil)
         // Taking one out needs no question.
         rig.pick(many[0])
         #expect(planner.picks.count == PlannerModel.maxStops - 1)
+    }
+
+    @Test func anEarlierPlaceCanBePutBack() async {
+        let art = Fixtures.art, design = Fixtures.design
+        let rig = await Rig.withList(), planner = rig.planner
+        rig.pick(art, design)
+        // In the list on screen "Add" is still there, so there is nothing to say.
+        rig.pick(design)
+        #expect(planner.message == nil)
+        rig.pick(design)
+        planner.say("lunch")
+        await settle()
+        rig.pick(art)
+        #expect(rig.pickNames == [design.name])
+        #expect(planner.message?.text == "City Museum of Art taken out.")
+        #expect(planner.message?.seconds == nil)
+        planner.undo()
+        // At its old place, too.
+        #expect(rig.pickNames == [art.name, design.name])
         #expect(planner.message == nil)
     }
 

@@ -45,6 +45,12 @@ public enum DayPlanning {
         return stops.indices.first { stops[$0].ends == nil || times[$0].depart > at }
     }
 
+    /// The day has passed, by the clock at the place. An evening goes on past midnight until its last
+    /// stop is over.
+    public static func hasPassed(_ stops: [some TimedStop], date: String, at now: WallClock) -> Bool {
+        minutes(into: date, at: now) >= max(1440, timeline(stops).last?.depart ?? 0)
+    }
+
     /// Whether the group sees this day already.
     public static func isSame(_ mine: DayPlan, as theirs: TripPlan?) -> Bool {
         guard let theirs else { return false }

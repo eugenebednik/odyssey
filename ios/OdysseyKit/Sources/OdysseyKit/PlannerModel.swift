@@ -38,8 +38,15 @@ public final class PlannerModel {
     nonisolated static let minMoveMeters = 15.0
     nonisolated static let stayStep = 15
     nonisolated static let stayRange = 15...480
-    /// This long after "Leave", a day for now that nobody has started is late.
+    /// This long after "Leave", a day for now that nobody has started is late. A chosen time this long
+    /// ago is over.
     nonisolated static let lateMinutes = 20
+    /// How long a search waits for the phone, when it may look and the last position is from before
+    /// Odyssey was closed.
+    public nonisolated static let freshFixWait: Duration = .seconds(5)
+    /// When everything is closed: so many days ahead are looked at, each at this time.
+    nonisolated static let daysAhead = 6
+    nonisolated static let morning = 10 * 60
     /// From this long before leaving, the way to the first stop is what a person on the street wants.
     nonisolated static let soonMinutes = 120
     /// Longer after the last stop than this, nobody is still on the way back.
@@ -87,13 +94,17 @@ public final class PlannerModel {
     public internal(set) var n = -1 { didSet { searchingMayHaveChanged() } }
     /// The last words said. In memory only.
     public internal(set) var lastWords = ""
+    /// Typed on "Say it" and not searched for yet; nil = nothing has been typed. In memory only.
+    public internal(set) var typedWords: String?
     /// Whole places, in the order they were added.
     public internal(set) var picks: [Venue] = [] { didSet { if picks != oldValue { changed() } } }
     public internal(set) var openVenueID: String?
     public internal(set) var editStopID: String?
+    /// The places picked in another search are listed.
+    public var earlierOpen = false
 
     public internal(set) var day: Day? { didSet { if day != oldValue { changed() } } }
-    public internal(set) var draft: Draft?
+    public internal(set) var draft: Draft? { didSet { if draft != oldValue { changed() } } }
     public enum DayWork: Sendable { case none, making, measuring }
     public internal(set) var dayWork: DayWork = .none { didSet { if dayWork != oldValue { changed() } } }
     public internal(set) var dayError: ApiFailure?
@@ -149,6 +160,7 @@ public final class PlannerModel {
     @ObservationIgnored var searchAbort: Abort?
     @ObservationIgnored var planAbort: Abort?
     @ObservationIgnored var planFrom: PlanFrom = .day
+    @ObservationIgnored var planHow = (all: false, anew: false)
     @ObservationIgnored var editAbort: Abort?
     @ObservationIgnored var editTimer: Waiting?
     /// The day and the picks before the first tap that is not answered yet.
@@ -160,7 +172,10 @@ public final class PlannerModel {
     @ObservationIgnored var countdownTimer: Waiting?
     @ObservationIgnored var locationWatch: LocationWatch?
     /// Odyssey is not on screen.
-    @ObservationIgnored private var away = false
+    @ObservationIgnored var away = false
+    /// How often it has left the screen, and requests that wait until it is back.
+    @ObservationIgnored var absences = 0
+    @ObservationIgnored var waitingForScreen: [CheckedContinuation<Void, Never>] = []
     /// Of the last few places, so that going back to one asks for nothing.
     @ObservationIgnored var contexts: [(at: Coordinate, answer: ContextResponse, since: Date)] = []
     @ObservationIgnored var contextRequest: Task<Void, Never>?
@@ -234,6 +249,7 @@ public final class PlannerModel {
         orderAt = chosen
         wasSearching = searching
         ready = true
+        finishDraft()
 
         // "Say it" lies under everything, so that Back from a restored day goes there and not away.
         let present = screen
@@ -270,7 +286,7 @@ public final class PlannerModel {
     }
 
     func tellPlain(_ text: String) {
-        tell(Message(text: text, seconds: Self.plainMessageSeconds))
+        tell(Message(text: text, seconds: Self.plainMessageSeconds, own: true))
     }
 
     public func dismissMessage() {
@@ -285,6 +301,7 @@ public final class PlannerModel {
     func failure(of error: Error) -> ApiFailure {
         guard let error = error as? APIError else { return ApiFailure(kind: .server) }
         if error.code == "network_error" { return ApiFailure(kind: .offline) }
+        if error.code == "connection_lost" { return ApiFailure(kind: .lost) }
         if error.code == "timeout" { return ApiFailure(kind: .timeout) }
         guard error.status == 429 else { return ApiFailure(kind: .server) }
         let retryAt = timers.now.addingTimeInterval(error.retryAfter ?? Self.defaultRetrySeconds)
@@ -323,7 +340,7 @@ public final class PlannerModel {
 
     /// Whatever lies over the screen: an open row, an open stop or a sheet. One at a time.
     func closeLayers() {
-        if sheet == .where { leavePlaceForm() }
+        if sheet == .where { leavePlaceForm(goOnFinding: findingOnTheWay) }
         if sheet == .newDay {
             pendingPlace = nil
             pendingWords = nil
@@ -372,20 +389,37 @@ public final class PlannerModel {
         then?()
     }
 
-    /// Closes what lies over the screen, at once.
+    /// Closes what lies over the screen, at once. What is under way there goes on.
     func closeLayer(then: (@MainActor () -> Void)? = nil) {
         guard hasLayer else {
             then?()
             return
         }
         closeLayers()
+        findOn()
         goBack(applied: true, then: then)
+    }
+
+    /// "Type a place instead", and then nothing typed: the search on screen still needs a place.
+    private func findOn() {
+        if findingOnTheWay, locating == .no { useDevice() }
+    }
+
+    /// It is the step on screen, whatever lies over it. A day that did not come about is none.
+    private func isHere(_ e: Entry) -> Bool {
+        guard e.screen == screen else { return false }
+        switch e.screen {
+        case .say, .where: return true
+        case .pick: return e.n == (current?.id ?? 0)
+        case .day: return day != nil || dayWork == .making
+        }
     }
 
     /// An entry of an earlier launch, a list that is not kept any more, the question about a place
     /// that is known by now.
     private func canShow(_ e: Entry) -> Bool {
         guard e.run == run else { return false }
+        if isHere(e) { return true }
         switch e.screen {
         case .say: return true
         case .where: return place == nil
@@ -396,7 +430,7 @@ public final class PlannerModel {
 
     /// It is what is on screen already: going there would look as if Back did nothing.
     private func isRepeat(_ e: Entry) -> Bool {
-        !hasLayer && !e.open && !e.edit && e.sheet == nil && e.screen == screen && (e.screen != .pick || e.n == current?.id)
+        !hasLayer && !e.open && !e.edit && e.sheet == nil && isHere(e)
     }
 
     /// The trail has arrived somewhere.
@@ -423,7 +457,8 @@ public final class PlannerModel {
 
     private func apply(_ e: Entry?) {
         guard let e else { return closeLayers() }
-        let moved = e.screen != screen || (e.screen == .pick && e.n != current?.id) || isBusy
+        // Something that only lay over the step was closed: that does not stop what is under way.
+        let moved = !isHere(e) || (isBusy && isRepeat(e))
         if moved {
             cancelWork()
             dismissMessage()
@@ -434,9 +469,11 @@ public final class PlannerModel {
         if moved {
             n = searches.firstIndex { $0.id == e.n } ?? -1
             if e.screen == .pick, let list = current { readyToRead(list) }
+        } else {
+            findOn()
         }
         // As far as it is still there.
-        if e.open, let lastRow, rows.contains(where: { $0.id == lastRow }) { openVenueID = lastRow }
+        if e.open, let lastRow, (rows + earlierRows).contains(where: { $0.id == lastRow }) { openVenueID = lastRow }
         if e.edit, let lastStop, day?.response.stops.contains(where: { $0.id == lastStop }) == true { editStopID = lastStop }
         if let sheet = e.sheet, Self.reopened.contains(sheet) { self.sheet = sheet }
     }
@@ -559,8 +596,8 @@ public final class PlannerModel {
         locating = .no
     }
 
-    func leavePlaceForm() {
-        stopFinding()
+    func leavePlaceForm(goOnFinding: Bool = false) {
+        if !goOnFinding { stopFinding() }
         placeAbort?.abort()
         placeAbort = nil
         placeBusy = false
@@ -671,9 +708,13 @@ public final class PlannerModel {
         }
     }
 
+    /// "Start a new day in …": what was picked elsewhere goes, and Undo brings all of it back.
     public func startNewDay() {
         guard let next = pendingPlace else { return }
         let words = pendingWords ?? current?.words
+        let base = editBase ?? Before(day: day, picks: picks)
+        cancelSearch()
+        let before = (place: place, source: placeSource, zone: zone, screen: screen, searches: searches, n: n, dayMode: dayMode, when: when)
         stopRequests()
         picks = []
         day = nil
@@ -682,6 +723,19 @@ public final class PlannerModel {
         n = -1
         pendingWords = words
         usePlace(next, pendingSource)
+        tell(Message(text: next.shortName.map { "New day in \($0)." } ?? "New day where you are.", undo: { [weak self] in
+            guard let self else { return }
+            cancelWork()
+            when = before.when
+            dayMode = before.dayMode
+            searches = before.searches
+            n = before.n
+            if let place = before.place { changePlace(place, before.source) }
+            zone = zone ?? before.zone
+            orderAt = chosen
+            putBack(base, showIt: false)
+            go(before.screen, replace: true)
+        }, own: true))
     }
 
     public func keepDay() {
@@ -751,9 +805,11 @@ public final class PlannerModel {
         }
     }
 
-    /// A chosen day that is over: what is asked for next is asked for now.
-    func dropPastTime() {
-        if case .at(let time) = when, time.dateKey < today { when = .now }
+    /// A chosen time that is over: what is asked for next is asked for now. Says so, when it was.
+    func dropPastTime() -> String? {
+        guard case .at(let time) = when, time.minutes(to: localNow) > Self.lateMinutes else { return nil }
+        when = .now
+        return "\(time.clockText(timeFormat)) has passed, so this is for now."
     }
 
     // MARK: The choices behind the cells
@@ -766,6 +822,12 @@ public final class PlannerModel {
         when = next
         orderAt = chosen
         closeLayer()
+        // On the list only the hours change, which nobody hears.
+        if screen == .pick {
+            var time = "this moment"
+            if case .at(let chosen) = next { time = Format.whenInSentence(chosen, now: localNow, timeFormat) }
+            announcement = "Hours are now for \(time)."
+        }
         if screen == .day, day != nil, !again || dayChanged { plan(from: .day) }
         return true
     }
@@ -832,13 +894,20 @@ public final class PlannerModel {
     /// Nobody sees the pin, so nothing asks where it is: not even a place that becomes known now.
     func offScreen() {
         away = true
+        absences += 1
         unfollow()
     }
 
+    /// On screen again, maybe days later: a day that is over by now is gone, as when Odyssey is
+    /// opened anew.
     func backOnScreen() {
         away = false
         tick()
+        if let kept, !isBusy, dayWork == .none, kept.isOver(at: timers.now, device: deviceTimeZone) { dropDay() }
         if placeSource == .device, here != nil { follow() }
+        let waiting = waitingForScreen
+        waitingForScreen = []
+        for goOn in waiting { goOn.resume() }
     }
 
     // MARK: The day kept on this phone
@@ -860,9 +929,11 @@ public final class PlannerModel {
     }
 
     private func keep() {
-        // Only what is certain: a search or a plan under way, or a tap that is not confirmed, is not.
-        guard !searching, dayWork == .none else { return }
+        // Only what is certain: a search or a plan under way is not. What was tapped on the day is kept
+        // beside it.
+        guard !searching, dayWork != .making else { return }
         keepFailed = false
+        let picks = editBase?.picks ?? picks
         guard let place, !picks.isEmpty else {
             if kept != nil { dayStore.clear() }
             kept = nil
@@ -870,7 +941,7 @@ public final class PlannerModel {
         }
         let stored = StoredDay(
             changedAt: timers.now, picks: picks, day: day, place: place, placeSource: placeSource,
-            zone: zone, when: when, reach: reach, dayMode: dayMode
+            zone: zone, when: when, reach: reach, dayMode: dayMode, draft: draft
         )
         keepFailed = !dayStore.save(stored)
         kept = keepFailed ? nil : stored
@@ -887,6 +958,31 @@ public final class PlannerModel {
         day = stored.day
         kept = stored
         screen = stored.day != nil && !dayChanged ? .day : .say
+    }
+
+    /// Tapped just before Odyssey was closed, and not answered. It is worked out now, without a word.
+    private func finishDraft() {
+        guard let kept, let day = kept.day, let draft = kept.draft else { return }
+        send(Edit(
+            base: Before(day: day, picks: kept.picks), next: draft, after: kept.picks.filter { draft.order.contains($0.id) }, said: nil, id: nil
+        ), wait: .zero)
+    }
+
+    /// Nothing of a day that is over is left, and nobody is asked.
+    private func dropDay() {
+        stopRequests()
+        dismissMessage()
+        picks = []
+        day = nil
+        dayMode = nil
+        when = .now
+        orderAt = chosen
+        dayError = nil
+        link = nil
+        dayStore.clear()
+        kept = nil
+        // The step on screen has nothing to show any more.
+        if screen == .day || (screen == .pick && !canShow(entry())) { go(.say, replace: true) }
     }
 
     /// "Clear my day". Undo brings it back as long as the message is there.
@@ -906,7 +1002,7 @@ public final class PlannerModel {
             self?.when = before.when
             self?.dayMode = before.dayMode
             self?.putBack(base, showIt: true)
-        }))
+        }, own: true))
     }
 
     /// Somebody signed out: this phone may be somebody else's next. Nothing of the day stays, here
@@ -932,6 +1028,7 @@ public final class PlannerModel {
         searches = []
         n = -1
         lastWords = ""
+        typedWords = nil
         typed = ""
         pendingWords = nil
         pendingPlace = nil

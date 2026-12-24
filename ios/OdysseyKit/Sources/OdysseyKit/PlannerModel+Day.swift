@@ -3,14 +3,14 @@ import Foundation
 // "Your day": working it out, changing it by hand, sharing it, clearing it.
 
 extension PlannerModel {
-    private func basis(at place: Coordinate) -> Basis {
-        Basis(place: place, when: when, mode: mode, ids: picks.map(\.id).sorted(), zone: zone)
+    private func basis(at place: Coordinate, with places: [Venue]) -> Basis {
+        Basis(place: place, when: when, mode: mode, ids: places.map(\.id).sorted(), zone: zone)
     }
 
     /// Something it was made for is different now. A clock that moves on is not.
     public var dayChanged: Bool {
         guard let day, let place else { return false }
-        let now = basis(at: place.coordinate)
+        let now = basis(at: place.coordinate, with: picks)
         let ids = draft?.order.sorted() ?? day.basis.ids
         if day.basis.place != now.place || day.basis.mode != now.mode || ids != now.ids || day.basis.when != now.when { return true }
         // "Now" was read by the wrong clock. A zone that arrives late and reads the same changes
@@ -36,10 +36,29 @@ extension PlannerModel {
         return day.place
     }
 
-    /// Made for now, not started, and "Leave" is well over. It never moves by itself.
-    public var startLate: Bool {
-        guard let day, day.basis.when == .now, !day.started, dayWork == .none else { return false }
+    /// Its date has passed, and one would be back by now.
+    public var dayOver: Bool {
+        guard let day, day.response.date < today else { return false }
+        let last = DayPlanning.timeline(day.response.stops).last?.depart ?? 0
+        var back = HoursLogic.minutes(day.response.endTime) ?? 0
+        while back < last { back += 1440 }
+        return DayPlanning.minutes(into: day.response.date, at: localNow) >= back
+    }
+
+    /// Made for now, not started, and "Leave" is well over.
+    private var notSetOff: Bool {
+        guard let day, day.basis.when == .now, !day.started else { return false }
         return DayPlanning.minutes(into: day.response.date, at: localNow) > (HoursLogic.minutes(day.response.startTime) ?? 0) + Self.lateMinutes
+    }
+
+    /// The same, to be said. The day never moves by itself.
+    public var startLate: Bool { notSetOff && !dayOver && dayWork == .none }
+
+    /// The stops whose end has passed. A day that nobody has set off for has none.
+    var doneStops: Set<String> {
+        guard let day, !notSetOff else { return [] }
+        let now = DayPlanning.minutes(into: day.response.date, at: localNow)
+        return Set(zip(day.response.stops, DayPlanning.timeline(day.response.stops)).filter { $0.1.depart <= now }.map(\.0.id))
     }
 
     // MARK: Working it out
@@ -64,8 +83,10 @@ extension PlannerModel {
         plan(from: screen == .day ? .day : .list)
     }
 
-    func plan(from: PlanFrom) {
+    /// `all`: also the stops that are over, because somebody wants them. `anew`: the day begins now.
+    func plan(from: PlanFrom, all: Bool = false, anew: Bool = false) {
         guard place != nil, canPlan else { return }
+        planHow = (all, anew)
         cancelEditRequest()
         planAbort?.abort()
         let abort = Abort()
@@ -75,14 +96,30 @@ extension PlannerModel {
         dayError = nil
         dismissMessage()
         startSlow()
-        dropPastTime()
+        let wanted = (when: when, dayMode: dayMode)
+        let passed = dropPastTime()
         let old = day
+        // Who is under way goes on from here: what is over is not planned a second time.
+        let over = all || anew || when != .now ? [] : doneStops
+        let done = picks.filter { over.contains($0.id) }
+        let left = done.count < picks.count ? done : []
+        let places = picks.filter { !left.contains($0) }
         // The order the person made, with what they tapped a moment ago in it.
         let order = draft?.order ?? old?.response.stops.map(\.id) ?? []
         let own = draft != nil || old?.own == true
         let stays = draft?.dwell ?? old?.dwell ?? [:]
-        announcement = "Putting your \(Format.plural(picks.count, "place")) in order"
+        announcement = "Putting your \(Format.plural(places.count, "place")) in order"
         let explain: @MainActor (ApiFailure) -> Void = { [weak self] in self?.dayError = $0 }
+        let again: @MainActor () -> Void = { [weak self] in
+            self?.when = wanted.when
+            self?.dayMode = wanted.dayMode
+            self?.plan(from: .day, all: all, anew: anew)
+        }
+        let allPicks = picks
+        let withAll: @MainActor () -> Void = { [weak self] in
+            self?.picks = allPicks
+            self?.plan(from: .day, all: true)
+        }
 
         abort.task = Task {
             defer {
@@ -94,36 +131,55 @@ extension PlannerModel {
             await zoneReady()
             guard !abort.aborted, let at = place else { return }
             let asked = chosen
-            let basis = basis(at: at.coordinate)
-            let dwell = stays.filter { isPicked($0.key) }
+            let basis = basis(at: at.coordinate, with: places)
+            let dwell = stays.filter { basis.ids.contains($0.key) }
             // The person's order stands as long as the places are the same. One place has only one
             // order.
-            let asBefore = own && order.sorted() == basis.ids
-            let keepOrder = asBefore || picks.count == 1
+            let rest = order.filter { id in !left.contains { $0.id == id } }
+            let asBefore = own && rest.sorted() == basis.ids
+            let keepOrder = asBefore || places.count == 1
             let intended = Self.intendedStays(old)
-            let stops = asBefore ? order.compactMap { id in picks.first { $0.id == id } } : picks
+            let stops = asBefore ? rest.compactMap { id in places.first { $0.id == id } } : places
+            let request = PlanRequest(
+                origin: PlanOrigin(lat: at.lat, lng: at.lng, label: at.sentLabel),
+                localTime: asked.localTimeString, mode: mode, keepOrder: keepOrder ? true : nil, timeFormat: timeFormat,
+                // Without the model there is no advice on how long to stay, so every stay goes along.
+                stops: stops.map { PlanRequestStop(venue: $0, at: asked, dwellMinutes: dwell[$0.id] ?? (keepOrder ? intended[$0.id] : nil)) }
+            )
             do {
-                let response = try await api.plan(PlanRequest(
-                    origin: PlanOrigin(lat: at.lat, lng: at.lng, label: at.sentLabel),
-                    localTime: asked.localTimeString, mode: mode, keepOrder: keepOrder ? true : nil, timeFormat: timeFormat,
-                    // Without the model there is no advice on how long to stay, so every stay goes
-                    // along.
-                    stops: stops.map { PlanRequestStop(venue: $0, at: asked, dwellMinutes: dwell[$0.id] ?? (keepOrder ? intended[$0.id] : nil)) }
-                ))
+                let response = try await patiently(abort) { try await self.api.plan(request) }
                 if abort.aborted { return }
                 draft = nil
                 editBase = nil
+                picks = places
                 day = Day(
                     response: DayPlanning.withNotes(response, from: old?.response), basis: basis, place: at, dwell: dwell,
-                    own: asBefore, asked: asked, started: false
+                    own: asBefore, asked: asked, started: !anew && basis.when == .now && old?.started == true, placeSource: placeSource
                 )
                 dayWork = .none
-                announcement = "Your day is ready. \(Format.plural(response.stops.count, "stop")), back at \(clockText(response.endTime))."
+                let what = left.count == 1 ? "\(left[0].name) is done, so I left it out." : left.isEmpty ? nil : "\(left.count) stops are done, so I left them out."
+                let said = [passed, what].compactMap { $0 }.joined(separator: " ")
+                if !left.isEmpty {
+                    tell(Message(text: said, action: Message.Action(label: left.count == 1 ? "Put it back" : "Put them back", run: withAll), own: true))
+                } else if !said.isEmpty {
+                    tellPlain(said)
+                }
+                let ready = nothingOpen
+                    ? "\(response.stops.count == 1 ? "Your place is" : "Your \(response.stops.count) places are") closed then. You can choose another time."
+                    : "Your day is ready. \(Format.plural(response.stops.count, "stop")), back at \(clockText(response.endTime))."
+                announcement = said.isEmpty ? ready : "\(said) \(ready)"
             } catch {
                 if abort.aborted { return }
                 let failure = failure(of: error)
                 dayWork = .none
                 dropDraft()
+                // Another time, or another way to get around: the day that is there is the day again,
+                // with all its buttons.
+                if from == .day { settingsOfTheDay() }
+                if from == .day, day != nil, !dayChanged {
+                    tell(Message(text: "That change didn't work. \(reasonText(failure)) Your day is as it was.", retry: again, own: true))
+                    return
+                }
                 // Without an old day there is nothing to show here: back to the list, and said there.
                 if day == nil, screen == .day {
                     goBack(applied: false) { explain(failure) }
@@ -146,11 +202,15 @@ extension PlannerModel {
         dayWork = .none
         endSlow()
         dropDraft()
-        // Asked for by a new time or another way to get around: the old day is the day again.
-        if planFrom == .day, let day {
-            when = day.basis.when
-            dayMode = day.basis.mode == reach.mode ? nil : day.basis.mode
-        }
+        if planFrom == .day { settingsOfTheDay() }
+    }
+
+    /// Asked for by a new time or another way to get around, and nothing came of it: the old day is
+    /// the day again.
+    private func settingsOfTheDay() {
+        guard let day else { return }
+        when = day.basis.when
+        dayMode = day.basis.mode == reach.mode ? nil : day.basis.mode
     }
 
     // MARK: Changing it by hand
@@ -189,26 +249,29 @@ extension PlannerModel {
             let back: Screen = shown == nil ? .say : .pick
             if back == .pick { orderAt = chosen }
             go(back, replace: true)
-            tell(Message(text: "\(said) Your day is empty.", undo: { [weak self] in self?.putBack(base, showIt: true) }))
+            tell(Message(text: "\(said) Your day is empty.", undo: { [weak self] in self?.putBack(base, showIt: true) }, own: true))
             return
         }
         send(Edit(base: base, next: next, after: after, said: said, id: id), wait: Self.editWait)
     }
 
-    private struct Edit {
+    struct Edit {
         var base: Before
         var next: Draft
         var after: [Venue]
-        var said: String
-        var id: String
+        /// Nil: made before Odyssey was closed, and finished without a word.
+        var said: String?
+        var id: String?
     }
 
-    private func send(_ edit: Edit, wait: Duration) {
+    func send(_ edit: Edit, wait: Duration) {
         editBase = edit.base
         draft = edit.next
         picks = edit.after
         dayWork = .measuring
-        tell(Message(text: edit.said, undo: { [weak self] in self?.putBack(edit.base, showIt: false) }, stopID: edit.id))
+        if let said = edit.said {
+            tell(Message(text: said, undo: { [weak self] in self?.putBack(edit.base, showIt: false) }, stopID: edit.id, own: true))
+        }
         editTimer = timers.after(wait) { [weak self] in self?.measure(edit) }
     }
 
@@ -232,7 +295,7 @@ extension PlannerModel {
         abort.task = Task {
             defer { if editAbort === abort { editAbort = nil } }
             do {
-                let response = try await api.plan(request)
+                let response = try await patiently(abort) { try await self.api.plan(request) }
                 if abort.aborted { return }
                 var next = day
                 next.response = DayPlanning.withNotes(response, from: day.response)
@@ -244,15 +307,15 @@ extension PlannerModel {
                 editBase = nil
                 dayWork = .none
                 // Gone by now, when the person went on to something else.
-                if let saying, message?.id == saying.id {
-                    tell(Message(text: "\(edit.said) Back at \(clockText(response.endTime)).", undo: saying.undo, stopID: edit.id))
+                if let said = edit.said, let saying, message?.id == saying.id {
+                    tell(Message(text: "\(said) Back at \(clockText(response.endTime)).", undo: saying.undo, stopID: edit.id, own: true))
                 }
             } catch {
                 if abort.aborted { return }
                 _ = failure(of: error)
                 dayWork = .none
                 dropDraft()
-                tell(Message(text: "That change didn't work. Your day is as it was.", retry: again, stopID: edit.id))
+                tell(Message(text: "That change didn't work. Your day is as it was.", retry: again, stopID: edit.id, own: true))
             }
         }
     }
@@ -316,7 +379,7 @@ extension PlannerModel {
     /// "Start from now", for a day that was to start a while ago.
     public func startFromNow() {
         when = .now
-        plan(from: .day)
+        plan(from: .day, anew: true)
     }
 
     /// Somebody asked for the way: this day is under way, whatever the clock says.
@@ -349,7 +412,7 @@ extension PlannerModel {
                 self.link = (link, day.response)
                 handOver = .link(link)
             } catch {
-                tell(Message(text: "I couldn't make the link. \(reasonText(failure(of: error)))", retry: again))
+                tell(Message(text: "I couldn't make the link. \(reasonText(failure(of: error)))", retry: again, own: true))
             }
         }
     }
@@ -370,7 +433,7 @@ extension PlannerModel {
                 // Our own name for it: what the server calls it is nothing to build a path from.
                 handOver = .pdf(data: data, filename: "odyssey-day-\(day.response.date).pdf")
             } catch {
-                tell(Message(text: "I couldn't make the PDF. \(reasonText(failure(of: error)))", retry: again))
+                tell(Message(text: "I couldn't make the PDF. \(reasonText(failure(of: error)))", retry: again, own: true))
             }
         }
     }

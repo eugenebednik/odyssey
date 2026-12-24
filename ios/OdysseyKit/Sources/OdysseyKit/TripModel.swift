@@ -30,8 +30,9 @@ public protocol TripSurroundings: AnyObject {
 extension PlannerModel: TripSurroundings {}
 
 /// The switch "Show me on the map". Off, waiting for the first position, on, on without a signal,
-/// not allowed in Settings, and "I couldn't take you off".
-public enum SwitchState: Sendable { case off, waiting, on, paused, blocked, stuck }
+/// off but the others still see an older position, not allowed in Settings, and "I couldn't take you
+/// off".
+public enum SwitchState: Sendable { case off, waiting, on, paused, old, blocked, stuck }
 
 /// "Next stop for everyone": where, when, and how far that is for this person.
 public struct TripCard: Equatable, Sendable {
@@ -81,6 +82,8 @@ public final class TripModel {
 
     public private(set) var account: Account?
     public private(set) var trip: Trip? { didSet { if trip != oldValue { onChange?() } } }
+    /// The trip opened last. It outlives the app, until the trip is left or over.
+    public private(set) var opened: KnownTrip? { didSet { if opened != oldValue { onChange?() } } }
     public private(set) var myTrips: [Trip] = []
     /// This phone is sending where you are, or about to.
     public private(set) var sharing = false
@@ -113,12 +116,14 @@ public final class TripModel {
     public private(set) var picked: Int?
     /// How this person gets there, once they have said so.
     private var ownMode: TravelMode?
-    public private(set) var left: LeftTrip?
+    public private(set) var left: KnownTrip?
     /// When a position of this phone last reached the server, and when the server last told us
     /// anything.
     private var reachedAt: Date?
     private var heardAt = Date.distantPast
     private var clock: Date
+    /// When the position was sent that was on the map already as this trip was opened here.
+    private var oldAt: String?
     private var latest: DeviceFix?
     /// What the route on screen was measured for.
     private var routedTo: Int?
@@ -149,6 +154,9 @@ public final class TripModel {
     @ObservationIgnored private var person = 0
     /// Only the last route asked for counts.
     @ObservationIgnored private var routeSeq = 0
+    /// Only the last trip opened counts.
+    @ObservationIgnored private var openSeq = 0
+    @ObservationIgnored private var attempts = 0
     @ObservationIgnored private var providersAsked: Task<Void, Never>?
     @ObservationIgnored private var accountAsked: Task<Void, Error>?
     /// The trip or its screen came or went: what the planner wants to know.
@@ -182,20 +190,44 @@ public final class TripModel {
     public var you: TripMember? { members.first(where: \.isYou) }
     /// What the name field of an invite starts with.
     public var inviteName: String { account?.displayName ?? "" }
-    /// Every trip there is something to open of: the ones this account started, and the open one.
+    /// Every trip there is something to open of: the open one, and the ones this account started.
     public var trips: [Trip] {
         guard let trip, !myTrips.contains(where: { $0.code == trip.code }) else { return myTrips }
         return [trip] + myTrips
     }
 
+    /// The trip this phone is in, for the strip over the three steps: also after Odyssey was closed,
+    /// and not any more once its day has passed.
+    public var running: KnownTrip? {
+        guard let trip else { return opened }
+        if let plan, let date = plan.date, DayPlanning.hasPassed(plan.stops, date: date, at: localTime(clock, of: plan)) {
+            return nil
+        }
+        return KnownTrip(code: trip.code, name: trip.name)
+    }
+
+    /// That trip, when this person started it: the day being planned is its day.
+    public var hosted: Trip? {
+        running != nil && trip?.youAreHost == true ? trip : nil
+    }
+
     /// What the switch shows is what the server says, not what this phone would like: "You're on
     /// the map" only while its last answer has the position in it, and is not so old that it no
-    /// longer has.
+    /// longer has. A position from before this trip was opened here is one that nobody sends any
+    /// more; a newer one that this phone has not sent comes from another one of theirs, which is on.
     public var switchState: SwitchState {
         if stuck { return .stuck }
-        if you?.position != nil, clock.timeIntervalSince(heardAt) < Self.lostAfter { return .on }
+        let position = clock.timeIntervalSince(heardAt) < Self.lostAfter ? you?.position : nil
+        if let position, position.at != oldAt { return .on }
         if wanted { return reachedAt == nil ? .waiting : .paused }
+        if position != nil { return .old }
         return blocked ? .blocked : .off
+    }
+
+    /// Until when the others see that older position: "4:26 PM", by this phone's clock.
+    public var seenUntil: String? {
+        guard let at = you?.position.flatMap({ APIClient.parseISO8601($0.at) }) else { return nil }
+        return WallClock(date: at.addingTimeInterval(Self.lostAfter), in: deviceTimeZone).clockText(surroundings.timeFormat)
     }
 
     // The plan, by the clock at its place.
@@ -297,28 +329,35 @@ public final class TripModel {
 
     /// Everything the person asks for goes through here. `again` is the whole of it, with what they
     /// gave the first time; `code` is the trip it is about. Nil means it did not happen, and that
-    /// whatever there was to say about it has been said.
+    /// whatever there was to say about it has been said. `opening` = which trip opened it belongs
+    /// to: nobody waits for it any more once another one has been opened.
     private func attempt<T: Sendable>(
-        about code: String? = nil, again: @escaping @MainActor () async -> Void, _ run: @MainActor () async throws -> T
+        about code: String? = nil, opening seq: Int? = nil, again: @escaping @MainActor () async -> Void,
+        _ run: @MainActor () async throws -> T
     ) async -> T? {
         let asker = person
+        var isWaitedFor: Bool { asker == person && (seq == nil || seq == openSeq) }
+        attempts += 1
+        let mine = attempts
         busy = true
         trouble = nil
-        defer { busy = false }
+        // One that is not waited for any more says nothing about the one that is.
+        defer { if mine == attempts { busy = false } }
         do {
             let result = try await run()
-            return asker == person ? result : nil
+            return isWaitedFor ? result : nil
         } catch {
             guard asker == person else { return nil }
             // An ended trip is news, not a failed request, wherever it surfaces: reopening it from
             // the menu, sending a position, or the five-second refresh.
             if Self.isEnded(error) {
-                noteEnded(code ?? trip?.code)
+                if isWaitedFor { noteEnded(code ?? trip?.code) } else if let code { forgetTrip(code) }
                 return nil
             }
+            guard isWaitedFor else { return nil }
             // The client has let go of a sign-in the server no longer takes, so the screen does too.
             if (error as? APIError)?.code == "sign_in_required", await !api.isSignedIn, asker == person { account = nil }
-            guard asker == person else { return nil }
+            guard isWaitedFor else { return nil }
             fail(error, .action, again)
             return nil
         }
@@ -338,6 +377,7 @@ public final class TripModel {
         if sharing, you?.position == nil { awaitingFix = true }
         // It has gone by itself, or on another device: there is nothing left to take off.
         if you?.position == nil { stuck = false }
+        keepOpened()
 
         if let before, !mine {
             for member in next.members where !member.isYou && !before.members.contains(where: { $0.id == member.id }) {
@@ -379,7 +419,34 @@ public final class TripModel {
         if left == nil { left = leftTrips.left() }
         async let providers: Void = loadProviders()
         async let account: Void = loadAccount()
-        _ = await (providers, account)
+        async let found: Void = findAgain()
+        _ = await (providers, account, found)
+    }
+
+    /// The first thing after the app was started: what this phone remembers, without what is over.
+    func begin() {
+        for (code, pass) in passes.all() {
+            if let end = TripPass.expiry(of: pass), end <= timers.now { passes.setPass(nil, for: code) }
+        }
+        guard let last = passes.opened() else { return }
+        if passes.pass(for: last.code) == nil { passes.rememberOpened(nil) } else { opened = last }
+    }
+
+    /// The trip that was open before Odyssey was closed is open again: quietly, for nobody has asked
+    /// for it. It never starts sharing, and its screen stays away. One that is over is simply not
+    /// there any more.
+    private func findAgain() async {
+        guard trip == nil, !viewing, let code = opened?.code, let held = passes.pass(for: code) else { return }
+        openSeq += 1
+        let seq = openSeq
+        do {
+            let found = try await api.trip(code: code, pass: held)
+            if seq == openSeq { adopt(found, held, quietly: true) }
+        } catch where Self.isEnded(error) || Self.isOut(error) {
+            if seq == openSeq { forgetTrip(code) }
+        } catch {
+            // Not reachable: its line stays, and says what is wrong once it is pressed.
+        }
     }
 
     /// The provider list comes with an anonymous session. A launch that starts signed in never asks
@@ -454,9 +521,14 @@ public final class TripModel {
             return true
         }
         guard deleted == true else { return }
+        let held = passes.all(), last = sending
         forgetPerson()
         surroundings.forgetDay()
         await api.signOut()
+        // The server has taken them out of the trips it knows this account is in. A trip joined
+        // before signing in is known only to this phone, by its pass.
+        await last?.value
+        for (code, pass) in held { _ = try? await api.leaveTrip(code: code, pass: pass) }
     }
 
     /// Whoever was here is gone.
@@ -464,9 +536,12 @@ public final class TripModel {
         person += 1
         account = nil
         myTrips = []
+        openSeq += 1
         close()
         passes.clear()
+        opened = nil
         remember(nil)
+        opening = false
         trouble = nil
         joining = nil
         dead = false
@@ -484,11 +559,26 @@ public final class TripModel {
     // MARK: Hosting and joining
 
     public func create(name: String) async {
-        let created = await attempt(again: { [weak self] in await self?.create(name: name) }) { try await api.createTrip(name: name) }
-        guard let created else { return }
-        adopt(created.trip, created.tripToken)
-        viewing = true
-        await loadMyTrips()
+        await started(name) { [weak self] in await self?.create(name: name) }
+    }
+
+    /// False = it could not be started, or another trip has been opened since.
+    @discardableResult
+    private func started(_ name: String, again: @escaping @MainActor () async -> Void) async -> Bool {
+        openSeq += 1
+        let asker = person
+        let created = await attempt(opening: openSeq, again: again) {
+            let answer = try await api.createTrip(name: name)
+            // It is theirs, also when they have gone on to another trip meanwhile.
+            if asker == person { passes.setPass(answer.tripToken, for: answer.trip.code) }
+            return answer
+        }
+        if let created {
+            adopt(created.trip, created.tripToken)
+            viewing = true
+        }
+        if asker == person { await loadMyTrips() }
+        return created != nil
     }
 
     /// Opening a share link, or one of the trips in the menu.
@@ -498,21 +588,26 @@ public final class TripModel {
     /// nobody types a name for a trip that is over, and none is asked for because a request failed.
     public func open(code: String) async {
         viewing = true
-        if trip?.code == code { return await refresh() }
+        openSeq += 1
+        let seq = openSeq
+        joining = nil
+        dead = false
+        if trip?.code == code {
+            opening = false
+            return await refresh()
+        }
         opening = true
-        defer { opening = false }
-        await enter(code)
+        await enter(code, seq)
+        if seq == openSeq { opening = false }
     }
 
     private enum Looked { case mine, open, dead }
 
-    private func enter(_ code: String) async {
-        joining = nil
-        dead = false
+    private func enter(_ code: String, _ seq: Int) async {
         let again: @MainActor () async -> Void = { [weak self] in await self?.open(code: code) }
 
         if let existing = passes.pass(for: code) {
-            let opened = await attempt(about: code, again: again) { () async throws -> Trip? in
+            let opened = await attempt(about: code, opening: seq, again: again) { () async throws -> Trip? in
                 do {
                     return try await api.trip(code: code, pass: existing)
                 } catch where Self.isOut(error) {
@@ -527,14 +622,14 @@ public final class TripModel {
 
         // Who this is comes first: the host does not get invited to their own trip, and a name that
         // is known is filled in.
-        let looked: Looked? = await attempt(about: code, again: again) {
+        let looked: Looked? = await attempt(about: code, opening: seq, again: again) {
             try await knowAccount()
             if account != nil, myTrips.isEmpty { await loadMyTrips() }
             if account != nil, myTrips.contains(where: { $0.code == code }) { return .mine }
             return try await api.tripIsOpen(code: code) ? .open : .dead
         }
         switch looked {
-        case .mine: await join(code: code, displayName: account?.displayName ?? "")
+        case .mine: await join(code: code, displayName: account?.displayName ?? "", opening: seq)
         case .open: joining = code
         case .dead: noteGone(code)
         case nil: break
@@ -549,15 +644,25 @@ public final class TripModel {
     /// False = no name was given.
     @discardableResult
     public func join(code: String, displayName: String) async -> Bool {
+        openSeq += 1
+        return await join(code: code, displayName: displayName, opening: openSeq)
+    }
+
+    @discardableResult
+    private func join(code: String, displayName: String, opening seq: Int) async -> Bool {
         let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else {
             trouble = Trouble(message: "Type a name first. A nickname is fine.", about: .action)
             return false
         }
         let again: @MainActor () async -> Void = { [weak self] in await self?.join(code: code, displayName: name) }
-        let joined = await attempt(about: code, again: again) { () async throws -> TripResponse? in
+        let asker = person
+        let joined = await attempt(about: code, opening: seq, again: again) { () async throws -> TripResponse? in
             do {
-                return try await api.joinTrip(code: code, displayName: name)
+                let answer = try await api.joinTrip(code: code, displayName: name)
+                // They are in it, also when they have gone on to another trip meanwhile.
+                if asker == person { passes.setPass(answer.tripToken, for: code) }
+                return answer
             } catch where Self.isOut(error) {
                 // It ended while they were typing.
                 return nil
@@ -569,7 +674,7 @@ public final class TripModel {
         return true
     }
 
-    private func adopt(_ next: Trip, _ token: String) {
+    private func adopt(_ next: Trip, _ token: String, quietly: Bool = false) {
         // Sharing was turned on for the people in the other trip, not for these.
         if next.code != trip?.code {
             wanted = false
@@ -582,13 +687,15 @@ public final class TripModel {
         dropRoute()
         pass = token
         trip = next
+        oldAt = you?.position?.at
         heard()
         passes.setPass(token, for: next.code)
+        keepOpened()
         if next.code == left?.code { remember(nil) }
         startRefreshing()
         // Opening somebody else's trip, the first question is "where am I supposed to be?", so it is
         // answered without waiting for a refresh or a tap.
-        askRoute()
+        if !quietly { askRoute() }
     }
 
     public func leave() async {
@@ -598,10 +705,10 @@ public final class TripModel {
         // Still in it as long as the server has not heard: closing the trip here and dropping the
         // pass would leave them on everyone's map with nothing to leave by.
         guard await unlessOut(code, again: { [weak self] in await self?.leave() }, { try await api.leaveTrip(code: code, pass: held) }) else { return }
-        passes.setPass(nil, for: code)
+        forgetPass(code)
         // Remembered so leaving is reversible from the app rather than only from whoever still has
         // the link. The row and the position are gone from the server either way.
-        remember(LeftTrip(code: code, name: name))
+        remember(KnownTrip(code: code, name: name))
         close()
         viewing = false
         surroundings.tell(Message(
@@ -629,7 +736,7 @@ public final class TripModel {
         viewing = true
     }
 
-    private func remember(_ next: LeftTrip?) {
+    private func remember(_ next: KnownTrip?) {
         left = next
         leftTrips.remember(next)
     }
@@ -649,13 +756,7 @@ public final class TripModel {
     /// back for the plan. True = the trip is there, and its screen is up.
     @discardableResult
     public func createAround(name: String, title: String, plan: TripPlan) async -> Bool {
-        let created = await attempt(again: { [weak self] in _ = await self?.createAround(name: name, title: title, plan: plan) }) {
-            try await api.createTrip(name: name)
-        }
-        guard let created else { return false }
-        adopt(created.trip, created.tripToken)
-        viewing = true
-        await loadMyTrips()
+        guard await started(name, again: { [weak self] in _ = await self?.createAround(name: name, title: title, plan: plan) }) else { return false }
         await sharePlan(title: title, plan: plan)
         return true
     }
@@ -790,10 +891,25 @@ public final class TripModel {
 
     /// A trip that is over is forgotten: no pass, no line in the menu, no "join again".
     private func forgetTrip(_ code: String) {
-        passes.setPass(nil, for: code)
+        forgetPass(code)
         if left?.code == code { remember(nil) }
         myTrips = myTrips.filter { $0.code != code }
         if trip?.code == code { close() }
+    }
+
+    private func forgetPass(_ code: String) {
+        passes.setPass(nil, for: code)
+        if opened?.code == code { rememberOpened(nil) }
+    }
+
+    /// The open trip is the one to come back to, for as long as its day has not passed.
+    private func keepOpened() {
+        if running != opened { rememberOpened(running) }
+    }
+
+    private func rememberOpened(_ next: KnownTrip?) {
+        opened = next
+        passes.rememberOpened(next)
     }
 
     /// The trip was ended while we were in it, or since we last looked.
@@ -1004,10 +1120,17 @@ public final class TripModel {
         stopRefreshing()
     }
 
+    /// The clock moves on, also while no trip is open: a day that has passed is not a running trip.
+    func tick() {
+        clock = timers.now
+    }
+
     func backOnScreen() async {
         away = false
+        tick()
         resumeSharing()
-        guard trip != nil else { return }
+        // What could not be found for want of a signal may be found now.
+        guard trip != nil else { return await findAgain() }
         startRefreshing()
         await refresh()
     }

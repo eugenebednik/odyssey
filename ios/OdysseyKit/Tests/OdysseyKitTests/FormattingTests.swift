@@ -8,13 +8,13 @@ private func plain(_ text: String?) -> String? { text?.replacingOccurrences(of: 
 struct FormattingTests {
     // MARK: Distance
 
-    @Test(arguments: [(450.0, "450 m"), (454, "450 m"), (3, "10 m"), (1000, "1 km"), (1240, "1.2 km")])
+    @Test(arguments: [(450.0, "450 m"), (454, "450 m"), (3, "10 m"), (994, "990 m"), (996, "1 km"), (1000, "1 km"), (1240, "1.2 km")])
     func metric(meters: Double, text: String) {
         #expect(Format.distance(meters: meters, unit: .km) == text)
     }
 
     // Under 0.1 mi it is feet, to the nearest 10.
-    @Test(arguments: [(1609.344, "1 mi"), (800, "0.5 mi"), (161, "0.1 mi"), (100, "330 ft"), (1, "10 ft")])
+    @Test(arguments: [(1609.344, "1 mi"), (800, "0.5 mi"), (161, "0.1 mi"), (160.5, "0.1 mi"), (158, "520 ft"), (100, "330 ft"), (1, "10 ft")])
     func imperial(meters: Double, text: String) {
         #expect(Format.distance(meters: meters, unit: .mi) == text)
     }
@@ -75,6 +75,15 @@ struct FormattingTests {
     func whenText(chosen: String?, text: String) throws {
         let now = try #require(WallClock(string: "2026-12-23T12:40"))
         #expect(plain(Format.when(chosen.flatMap(WallClock.init(string:)), now: now, .h12)) == text)
+    }
+
+    @Test(arguments: [
+        ("2026-12-22T12:10", "Yesterday, 12:10 PM"), ("2026-12-23T15:25", "Today, 3:25 PM"), ("2026-12-24T09:00", "Tomorrow, 9 AM"),
+        ("2026-12-26T09:00", "Sat, Dec 26, 9 AM"), ("2026-12-21T09:00", "Mon, Dec 21, 9 AM"),
+    ])
+    func whenADayStarts(start: String, text: String) throws {
+        let now = try #require(WallClock(string: "2026-12-23T12:40"))
+        #expect(plain(Format.dayStart(try #require(WallClock(string: start)), now: now, .h12)) == text)
     }
 
     @Test func whenInsideASentence() throws {

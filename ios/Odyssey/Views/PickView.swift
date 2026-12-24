@@ -7,7 +7,6 @@ struct PickView: View {
     let planner: PlannerModel
 
     @Environment(\.windowFrame) private var window
-    @State private var showsEarlier = false
 
     private var searching: Bool { planner.searching }
     private var isEmpty: Bool { planner.current?.state == .empty }
@@ -27,7 +26,10 @@ struct PickView: View {
                 if !listed { bones }
             }
             if listed, !lost {
-                if !searching, !planner.earlierRows.isEmpty { earlier.padding(.top, 10) }
+                if !searching, let closed = planner.closedPicks {
+                    SentenceWithLink(text: closed, link: "Choose another time", color: Theme.warning, size: 14) { planner.openSheet(.when) }.padding(.top, 12)
+                }
+                if !searching, !planner.earlierRows.isEmpty { earlier(planner.earlierRows).padding(.top, 10) }
                 VStack(spacing: 8) {
                     ForEach(planner.rows) { row($0) }
                 }
@@ -41,12 +43,18 @@ struct PickView: View {
         }
         .onChange(of: planner.openVenueID) { _, id in
             // Opened from its pin: it has to be there to be seen.
-            if let id, planner.earlierPicks.contains(where: { $0.id == id }) { showsEarlier = true }
+            if let id, planner.earlierPicks.contains(where: { $0.id == id }) { planner.earlierOpen = true }
         }
     }
 
-    private func row(_ row: PlaceRow, earlier: Bool = false) -> some View {
-        PlaceRowView(row: row, earlier: earlier, glows: row.open && row.canAdd && problem == nil, planner: planner)
+    private func row(_ row: PlaceRow) -> some View {
+        PlaceRowView(row: row, glows: row.open && row.canAdd && problem == nil, planner: planner)
+    }
+
+    private func earlier(_ rows: [PlaceRow]) -> some View {
+        EarlierPlaces(planner: planner, rows: rows, line: rows.count == 1
+            ? Text(rows[0].venue.name).fontWeight(.medium) + Text(" is in your day")
+            : Text("\(rows.count) earlier places").fontWeight(.medium) + Text(" are in your day"))
     }
 
     // MARK: What became of the search
@@ -120,20 +128,32 @@ struct PickView: View {
         .accessibilityHidden(true)
     }
 
-    // MARK: Picked in another search
+    // MARK: And then?
 
-    private var earlier: some View {
-        let rows = planner.earlierRows
-        return VStack(spacing: 8) {
-            Button { showsEarlier.toggle() } label: {
+    private var more: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Something else too?").odyHeading(16.5).accessibilityAddTraits(.isHeader)
+            if let stays = yourPlaces("stays in your day.", "stay in your day.") { Text(stays).odyQuiet().padding(.top, 2) }
+            IdeaTiles(ideas: planner.ideas) { planner.say($0) }.padding(.top, 10)
+        }
+    }
+}
+
+/// What is picked and in no list on screen: one line, and behind "Show" the places, to look at or to
+/// take out. "Undo" in the message brings one back.
+struct EarlierPlaces: View {
+    let planner: PlannerModel
+    let rows: [PlaceRow]
+    let line: Text
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Button { planner.earlierOpen.toggle() } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "checkmark").odyFont(12, .semibold).foregroundStyle(Theme.accentTextStrong).accessibilityHidden(true)
-                    (rows.count == 1
-                        ? Text(rows[0].venue.name).fontWeight(.medium) + Text(" is in your day")
-                        : Text("\(rows.count) earlier places").fontWeight(.medium) + Text(" are in your day"))
-                        .odyFont(14).foregroundStyle(Theme.text).multilineTextAlignment(.leading)
+                    line.odyFont(14).foregroundStyle(Theme.text).multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(showsEarlier ? "Hide" : "Show").odyFont(14, .medium).foregroundStyle(Theme.accentTextStrong)
+                    Text(planner.earlierOpen ? "Hide" : "Show").odyFont(14, .medium).foregroundStyle(Theme.accentTextStrong)
                 }
                 .padding(.horizontal, 13)
                 .padding(.vertical, 8)
@@ -144,17 +164,7 @@ struct PickView: View {
             .buttonStyle(.plain)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
-            if showsEarlier { ForEach(rows) { row($0, earlier: true) } }
-        }
-    }
-
-    // MARK: And then?
-
-    private var more: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Something else too?").odyHeading(16.5).accessibilityAddTraits(.isHeader)
-            Text("Your places stay in your day.").odyQuiet().padding(.top, 2).padding(.bottom, 10)
-            IdeaTiles(ideas: planner.ideas) { planner.say($0) }
+            if planner.earlierOpen { ForEach(rows) { PlaceRowView(row: $0, earlier: true, planner: planner) } }
         }
     }
 }

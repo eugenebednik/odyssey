@@ -62,7 +62,7 @@ struct PlannerDayTests {
         #expect(texts.back == "Back in SoHo at 4:20\(nb)PM")
         #expect(texts.backLeg == StopRow.Leg(minutes: 10, meters: 800, text: "10 min walk, 0.5 mi"))
         #expect(texts.late == nil)
-        #expect(texts.title == "SoHo, Dec 23")
+        #expect(texts.title == "A day out, Dec 23")
         let row = planner.stopRows[1]
         #expect(row.number == 2)
         #expect(row.time == "2 – 3\(nb)PM")
@@ -105,8 +105,11 @@ struct PlannerDayTests {
     @Test func aFailedPlanKeepsTheOldDay() async {
         let rig = await Rig.withDay(), planner = rig.planner
         let day = planner.day
-        rig.api.plans.fail(APIError.offline)
+        planner.goTo(.pick)
+        rig.pick(maritime)
         planner.setWhen(.local("2026-12-24T10:00"))
+        rig.api.plans.fail(APIError.offline)
+        planner.openDay()
         await settle()
         #expect(planner.day == day)
         #expect(planner.problem == Problem(title: "I couldn't plan your day.", text: "You seem to be offline.", boxed: true))
@@ -117,14 +120,42 @@ struct PlannerDayTests {
         #expect(planner.day?.response.date == "2026-12-24")
     }
 
+    @Test func aFailedNewTimePutsTheSettingBack() async {
+        let rig = await Rig.withDay(), planner = rig.planner
+        let day = planner.day
+        let changes: [@MainActor () -> Void] = [{ planner.setWhen(.local("2026-12-24T10:00")) }, { planner.setDayMode(.drive) }]
+        for change in changes {
+            rig.api.plans.fail(APIError.offline)
+            change()
+            await settle()
+            #expect(planner.day == day)
+            #expect(!planner.dayChanged)
+            #expect(planner.when == .now)
+            #expect(planner.mode == .walk)
+            // Its buttons are all there: it can be shared and changed as before.
+            #expect(planner.canEdit)
+            #expect(planner.problem == nil)
+            guard case .directions = planner.mainAction else {
+                Issue.record("\(String(describing: planner.mainAction))")
+                return
+            }
+            #expect(planner.message?.text == "That change didn't work. You seem to be offline. Your day is as it was.")
+        }
+        // The same change once more.
+        planner.message?.retry?()
+        await settle()
+        #expect(planner.day?.response.mode == .drive)
+        #expect(planner.message == nil)
+    }
+
     @Test func startFromNowThatFailedCanBeTriedAgain() async {
         let rig = await Rig.withDay(), planner = rig.planner
         rig.pass(minutes: 60)
         rig.api.plans.fail(APIError.offline)
         planner.startFromNow()
         await settle()
-        #expect(planner.mainAction == .retry(text: "Try again"))
-        planner.retry()
+        #expect(planner.dayTexts?.late == "This day was to start at 12:40\(nb)PM.")
+        planner.message?.retry?()
         await settle()
         #expect(planner.day?.asked.localTimeString == "\(Fixtures.date)T13:40")
     }
@@ -421,7 +452,7 @@ struct PlannerDayTests {
         }
         // The next morning nobody is on the way back any more.
         rig.pass(minutes: 14 * 60)
-        #expect(planner.mainAction == .share(text: "Share this day"))
+        #expect(planner.mainAction == .newDay(text: "Plan a new day"))
     }
 
     @Test func theNextStopPastMidnight() async {
@@ -506,7 +537,7 @@ struct PlannerSharingTests {
         #expect(!planner.linking)
         #expect(planner.handOver == .link(DayLink(url: URL(string: "https://odyssey.example/p/K7M2PQ4TXH")!, until: "Jan 22")))
         let sent = try #require(rig.api.madeLinks.last)
-        #expect(sent.title == "SoHo, Dec 23")
+        #expect(sent.title == "A day out, Dec 23")
         #expect(sent.plan.date == Fixtures.date)
         #expect(sent.plan.mode == .walk)
         #expect(sent.plan.timeZone == Fixtures.newYorkZone)

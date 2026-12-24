@@ -57,12 +57,14 @@ struct SharedDayTests {
     @Test func stopsAndTimesNeverWhereItStartsAndNoRoute() throws {
         let shared = TripPlan(plan, timeZone: Fixtures.newYorkZone)
         let sent = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(shared)) as? [String: Any])
-        #expect(Set(sent.keys) == ["date", "mode", "timeZone", "stops"])
+        #expect(Set(sent.keys) == ["date", "mode", "timeZone", "startTime", "stops"])
         let stops = try #require(sent["stops"] as? [[String: Any]])
         #expect(stops.count == 3)
         #expect(stops.allSatisfy { Set($0.keys) == ["name", "kind", "lat", "lng", "arrive", "depart"] })
         #expect(shared.stops.map(\.arrive) == plan.stops.map(\.arrive))
         #expect(shared.date == Fixtures.date)
+        // Says no place, and that the first stop of a day which sets off at 23:55 is on the next morning.
+        #expect(shared.startTime == plan.startTime)
     }
 
     @Test func isTheSameDayOrAnother() {

@@ -9,6 +9,9 @@ struct AppLinkTests {
         ("https://odyssey.eugenebednik.com/p/K7M2PQ4TXH", AppLink.plan(id: "K7M2PQ4TXH")),
         ("odyssey://t/K7M2PQ4T", AppLink.trip(code: "K7M2PQ4T")),
         ("odyssey://p/K7M2PQ4TXH", AppLink.plan(id: "K7M2PQ4TXH")),
+        // With what a mail program has taken into it from the sentence around it.
+        ("https://odyssey.eugenebednik.com/p/K7M2PQ4TXH.", AppLink.plan(id: "K7M2PQ4TXH")),
+        ("https://odyssey.eugenebednik.com/t/K7M2PQ4T),", AppLink.trip(code: "K7M2PQ4T")),
     ])
     func readsBothKindsOfLink(text: String, expected: AppLink) throws {
         #expect(AppLink(url: try #require(URL(string: text))) == expected)
@@ -55,7 +58,8 @@ struct PlanLinkModelTests {
     @Test func showsItsStopsWithTheirTimesAndDirectionsFromOneToTheNext() async throws {
         let model = await opened(link())
         #expect(model.openID == id)
-        #expect(model.link?.summary == "2 stops, on foot. Wed, Dec 23.")
+        #expect(model.link?.whenText(.h12) == "Wed, Dec 23, 11:50\(nb)AM – 4:09\(nb)PM")
+        #expect(model.link?.summary == "2 stops, on foot.")
         #expect(model.link?.until == Format.lastDay("2027-01-22T17:40:00Z"))
         let rows = model.rows(.h12)
         #expect(rows.map(\.number) == [1, 2])
@@ -85,6 +89,25 @@ struct PlanLinkModelTests {
         timers.now = Fixtures.moment("2026-12-23T22:00:00Z")
         model.tick()
         #expect(model.nextIndex == nil)
+        #expect(model.mainAction == .planOwn(text: "Plan a day of my own"))
+    }
+
+    @Test func aNightOutGoesOnAfterMidnight() async {
+        let night = PlanLink(
+            id: id, title: "A day out, Dec 23", shareUrl: "https://odyssey.example/p/\(id)", sharedAt: nil, expiresAt: "2027-01-22T17:40:00Z",
+            plan: TripPlan(date: Fixtures.date, mode: .walk, stops: [
+                TripStop(name: "Bar", lat: 40.727838, lng: -73.995807, arrive: "22:00", depart: "23:30"),
+                TripStop(name: "Club", lat: 40.726276, lng: -73.999308, arrive: "23:45", depart: "02:00"),
+            ])
+        )
+        timers.now = Fixtures.moment("2026-12-24T06:30:00Z") // half past one at the place
+        let model = await opened(night)
+        guard case .directions("Directions to stop 2", "Club", _) = model.mainAction else {
+            Issue.record("expected directions, got \(model.mainAction)")
+            return
+        }
+        timers.now = Fixtures.moment("2026-12-24T07:01:00Z")
+        model.tick()
         #expect(model.mainAction == .planOwn(text: "Plan a day of my own"))
     }
 

@@ -267,6 +267,17 @@ struct APIClientTests {
         #expect(thrown?.userMessage == "You seem to be offline.")
     }
 
+    /// Cut off on the way is not "offline": who reads that looks at their Wi-Fi, and it is on.
+    @Test(arguments: [URLError.Code.networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .secureConnectionFailed])
+    func aConnectionThatWasLostIsNotCalledOffline(code: URLError.Code) async {
+        let transport = FakeTransport()
+        transport.enqueue(error: URLError(code))
+        let thrown = await error { try await client(transport).searchLocations(query: "x") }
+        #expect(thrown == .lost)
+        #expect(thrown?.canRetry == true)
+        #expect(thrown?.userMessage == "The connection was lost.")
+    }
+
     @Test func cancellationIsNotReportedAsAnApiError() async {
         let transport = FakeTransport()
         transport.enqueue(error: URLError(.cancelled))
@@ -554,7 +565,7 @@ struct APIClientRequestTests {
         #expect(transport.paths.last == "/v1/plans/shared")
         let sent = try #require(try body(1)["plan"] as? [String: Any])
         #expect(try body(1)["title"] as? String == "SoHo, Dec 23")
-        #expect(Set(sent.keys) == ["date", "mode", "timeZone", "stops"])
+        #expect(Set(sent.keys) == ["date", "mode", "timeZone", "startTime", "stops"])
         let stop = try #require((sent["stops"] as? [[String: Any]])?.first)
         #expect(Set(stop.keys) == ["name", "kind", "lat", "lng", "arrive", "depart"])
     }

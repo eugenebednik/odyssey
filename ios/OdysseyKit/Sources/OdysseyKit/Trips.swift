@@ -83,18 +83,22 @@ public struct TripPlan: Codable, Sendable, Equatable {
     /// The zone the times are in, from `POST /v1/context`. It decides which stop is next. A link
     /// does not keep it.
     public let timeZone: String?
+    /// When the day sets off. A day that does so shortly before midnight has its first stop on the
+    /// next morning.
+    public let startTime: String?
     public let stops: [TripStop]
 
-    public init(date: String? = nil, mode: TravelMode? = nil, timeZone: String? = nil, stops: [TripStop]) {
+    public init(date: String? = nil, mode: TravelMode? = nil, timeZone: String? = nil, startTime: String? = nil, stops: [TripStop]) {
         self.date = date
         self.mode = mode
         self.timeZone = timeZone
+        self.startTime = startTime
         self.stops = stops
     }
 
     /// The parts of a planned day that a group or a friend gets to see.
     public init(_ plan: DayPlan, timeZone: String?) {
-        self.init(date: plan.date, mode: plan.mode, timeZone: timeZone, stops: plan.stops.map { stop in
+        self.init(date: plan.date, mode: plan.mode, timeZone: timeZone, startTime: plan.startTime, stops: plan.stops.map { stop in
             TripStop(
                 name: String(stop.name.prefix(120)), kind: String(stop.kind.prefix(80)),
                 lat: stop.location.lat, lng: stop.location.lng, arrive: stop.arrive, depart: stop.depart

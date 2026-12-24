@@ -75,12 +75,44 @@ struct TripStoresTests {
         try withDefaults { defaults in
             let store = UserDefaultsLeftTrip(defaults: defaults)
             #expect(store.left() == nil)
-            store.remember(LeftTrip(code: "K7M2PQ4T", name: "SoHo, Dec 23"))
-            #expect(UserDefaultsLeftTrip(defaults: defaults).left() == LeftTrip(code: "K7M2PQ4T", name: "SoHo, Dec 23"))
+            store.remember(KnownTrip(code: "K7M2PQ4T", name: "SoHo, Dec 23"))
+            #expect(UserDefaultsLeftTrip(defaults: defaults).left() == KnownTrip(code: "K7M2PQ4T", name: "SoHo, Dec 23"))
             store.remember(nil)
             #expect(store.left() == nil)
             defaults.set(Data("not json".utf8), forKey: "odyssey.left-trip")
             #expect(store.left() == nil)
+        }
+    }
+
+    @Test func theTripOpenedLastIsKeptNextToItsPass() throws {
+        try withDefaults { defaults in
+            let passes = UserDefaultsTripPasses(defaults: defaults)
+            passes.setPass("pass-1", for: "K7M2PQ4T")
+            passes.rememberOpened(KnownTrip(code: "K7M2PQ4T", name: "A day out, Dec 23"))
+            let again = UserDefaultsTripPasses(defaults: defaults)
+            #expect(again.all() == ["K7M2PQ4T": "pass-1"])
+            #expect(again.opened() == KnownTrip(code: "K7M2PQ4T", name: "A day out, Dec 23"))
+            again.clear()
+            #expect(again.opened() == nil && again.all().isEmpty)
+        }
+    }
+
+    /// The keychain outlives the app: whoever installs it next need not be who deleted it.
+    @Test func aSignInFromAnEarlierInstallIsForgotten() throws {
+        try withDefaults { defaults in
+            let store = InMemoryAccountTokenStore(token: "somebody")
+            store.forgetEarlierInstall(defaults)
+            #expect(store.read() == nil)
+            store.write("me")
+            store.forgetEarlierInstall(defaults)
+            #expect(store.read() == "me")
+        }
+        // An update is no new install.
+        try withDefaults { defaults in
+            defaults.set("12h", forKey: "odyssey.time.format")
+            let store = InMemoryAccountTokenStore(token: "me")
+            store.forgetEarlierInstall(defaults)
+            #expect(store.read() == "me")
         }
     }
 

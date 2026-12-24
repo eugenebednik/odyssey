@@ -36,7 +36,8 @@ public enum PlaceSource: String, Codable, Sendable {
 }
 
 public struct ApiFailure: Equatable, Sendable {
-    public enum Kind: Sendable { case offline, timeout, tooMany, server }
+    /// `lost` = there is a connection, but not to an answer.
+    public enum Kind: Sendable { case offline, lost, timeout, tooMany, server }
 
     public var kind: Kind
     /// From when on trying again can work; `tooMany` only.
@@ -92,10 +93,12 @@ public struct Day: Codable, Equatable, Sendable {
     public var asked: WallClock
     /// Somebody asked for directions, so it is under way.
     public var started: Bool
+    /// Where `place` came from. Nil in a day kept by an older version.
+    public var placeSource: PlaceSource?
 }
 
 /// Taps on the day that the server has not answered yet.
-public struct Draft: Equatable, Sendable {
+public struct Draft: Codable, Equatable, Sendable {
     public var order: [String]
     public var dwell: [String: Int]
 }
@@ -125,10 +128,12 @@ public struct Message: Identifiable {
     public var seconds: Int?
     /// The stop it is about: the focus goes there after Undo.
     public var stopID: String?
+    /// About the person's own day: only the three steps show it, not a sent day or a group trip.
+    public var own: Bool
 
     public init(
         text: String, undo: (@MainActor () -> Void)? = nil, retry: (@MainActor () -> Void)? = nil,
-        action: Action? = nil, seconds: Int? = nil, stopID: String? = nil
+        action: Action? = nil, seconds: Int? = nil, stopID: String? = nil, own: Bool = false
     ) {
         self.text = text
         self.undo = undo
@@ -136,6 +141,7 @@ public struct Message: Identifiable {
         self.action = action
         self.seconds = seconds
         self.stopID = stopID
+        self.own = own
     }
 }
 
@@ -190,15 +196,16 @@ public struct StopRow: Identifiable, Equatable, Sendable {
         public var text: String
     }
 
-    /// The one thing that puts a warning right: "Go here first" or "Remove it".
-    public enum Fix: Sendable { case goFirst, remove }
+    /// The one thing that puts a warning right: "Go here first", "Choose another time" or "Remove it".
+    public enum Fix: Sendable { case goFirst, anotherTime, remove }
 
     public var stop: PlanStop
     public var number: Int
     /// The way to it. Nil right after a change by hand, when nobody has measured it yet.
     public var leg: Leg?
-    /// "12:51 – 1:36 PM"
+    /// "12:51 – 1:36 PM", and ", done" once it is over.
     public var time: String
+    public var done: Bool
     /// The times are those from before a change that is still being worked out.
     public var dim: Bool
     /// Minutes.
@@ -211,9 +218,10 @@ public struct StopRow: Identifiable, Equatable, Sendable {
     public var canGoLater: Bool
     /// The server's sentence, as sent.
     public var warning: String?
+    /// Nil when nothing has to be put right.
     public var warningFix: Fix?
     public var open: Bool
-    /// From the stop before it, or from the start.
+    /// From the stop before it, or from the start; without one when the phone is the start.
     public var directions: URL?
 
     public var id: String { stop.id }
@@ -223,7 +231,7 @@ public struct Bar: Equatable, Sendable {
     public enum Kind: Sendable {
         /// Only words: too few places, or nothing further to try.
         case none
-        case stop, retry, widen, plan, back, update
+        case stop, retry, widen, anotherDay, plan, back, update
     }
 
     public var kind: Kind
@@ -237,6 +245,7 @@ public enum MainAction: Equatable, Sendable {
     case stop(text: String)
     case retry(text: String)
     case update(text: String)
+    case newDay(text: String)
     case sendToGroup(text: String)
     case share(text: String)
     case directions(text: String, number: Int, name: String, url: URL?)
@@ -244,7 +253,7 @@ public enum MainAction: Equatable, Sendable {
 
     public var text: String {
         switch self {
-        case .stop(let text), .retry(let text), .update(let text), .sendToGroup(let text), .share(let text): return text
+        case .stop(let text), .retry(let text), .update(let text), .newDay(let text), .sendToGroup(let text), .share(let text): return text
         case .directions(let text, _, _, _): return text
         case .directionsBack(let text, _): return text
         }
@@ -258,14 +267,15 @@ public struct DayTexts: Equatable, Sendable {
     /// "4 stops, 1 h 5 min walking. 46°F, dark from 4:32 PM."
     public var summary: String
     public var leave: String
-    /// Why it starts later than asked.
+    /// Why it starts later than asked: the first place is not open yet.
     public var leaveNote: String?
     public var back: String
     /// The way back, when it has been measured.
     public var backLeg: StopRow.Leg?
-    /// "This day was to start at 12:40 PM."
+    /// "This day was to start at 12:40 PM.", "This day was yesterday."
     public var late: String?
-    /// What a trip, a link or a file is called: "SoHo, Dec 23".
+    /// What a trip or a link is called: "A day out, Dec 23". Never the place it starts from, which can
+    /// be where somebody lives.
     public var title: String
 }
 

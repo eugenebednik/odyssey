@@ -169,7 +169,7 @@ struct PinView: View {
                 .frame(minWidth: 30, minHeight: 30)
                 .background { shape.fill(fill) }
                 .overlay { shape.strokeBorder(line, lineWidth: pin.picked || isOpen ? 1.5 : 1) }
-                .shadow(color: isOpen || pin.picked ? Theme.accent(0.5) : .black.opacity(0.5), radius: 6)
+                .shadow(color: .black.opacity(0.5), radius: 6)
                 LinearGradient(colors: [line, .clear], startPoint: .top, endPoint: .bottom)
                     .frame(width: 1.5, height: 12)
                     .offset(x: -(placed.nameShift ?? 0))
@@ -187,7 +187,6 @@ struct MarkView: View {
         Circle()
             .fill(.white)
             .frame(width: 14, height: 14)
-            .shadow(color: Theme.accent, radius: 7)
             .overlay { Circle().stroke(Theme.accent(0.6), lineWidth: 4).padding(-3) }
             .overlay(alignment: .top) {
                 Text(label)
@@ -220,7 +219,7 @@ struct PersonView: View {
                 .overlay { RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Theme.accent(0.6), lineWidth: 1) }
                 .frame(maxWidth: 140)
             Rectangle().fill(Theme.accent(0.7)).frame(width: 1, height: 8)
-            Circle().fill(Theme.accent).frame(width: 10, height: 10).shadow(color: Theme.accent(0.9), radius: 5)
+            Circle().fill(Theme.accent).frame(width: 10, height: 10).shadow(color: .black.opacity(0.6), radius: 5)
         }
         .fixedSize()
     }

@@ -4,7 +4,8 @@ import Foundation
 
 /// Everything that can go wrong with a request, as the API names it: `code` is what to decide on.
 public struct APIError: Error, Equatable, Sendable {
-    /// The API's own code, or one of ours: `network_error`, `timeout`, `decoding_failed`.
+    /// The API's own code, or one of ours: `network_error` (no connection at all), `connection_lost`,
+    /// `timeout`, `decoding_failed`.
     public var code: String
     /// 0 when there was no answer at all.
     public var status: Int
@@ -23,7 +24,11 @@ public struct APIError: Error, Equatable, Sendable {
     }
 
     static let offline = APIError(code: "network_error", status: 0, message: "Network request failed.")
+    static let lost = APIError(code: "connection_lost", status: 0, message: "The connection was lost.")
     static let tooSlow = APIError(code: "timeout", status: 0, message: "The request took too long.")
+
+    /// Nothing came back, for whatever reason: the request itself may be fine.
+    var isAboutTheConnection: Bool { [Self.offline.code, Self.lost.code, Self.tooSlow.code].contains(code) }
 
     /// Whether doing exactly the same thing again can work: no connection, too many requests, or a
     /// server that is having trouble. Everything else needs something to change first.
@@ -37,6 +42,7 @@ public struct APIError: Error, Equatable, Sendable {
     public var userMessage: String {
         switch code {
         case "network_error": return "You seem to be offline."
+        case "connection_lost": return "The connection was lost."
         case "timeout": return "It took too long."
         case "rate_limited":
             guard let retryAfter, retryAfter > 0 else { return "That was a lot at once. Try again in a moment." }
@@ -554,8 +560,11 @@ public actor APIClient: OdysseyAPI, TripAPI {
             throw CancellationError()
         } catch let error as URLError where error.code == .timedOut {
             throw APIError.tooSlow
-        } catch {
+        } catch let error as URLError where [.notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff].contains(error.code) {
             throw APIError.offline
+        } catch {
+            // There is a connection, so "offline" would send people looking for the wrong thing.
+            throw APIError.lost
         }
     }
 

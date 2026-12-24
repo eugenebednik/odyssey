@@ -18,11 +18,13 @@ struct SayView: View {
                 .odyHeading(window.sideways ? 19 : window.wide && first ? 28 : 23)
                 .stepHeading()
             if !planner.picks.isEmpty {
-                Text(planner.picks.count == 1 ? "Your place stays in your day." : "Your \(planner.picks.count) places stay in your day.").odyLine().padding(.top, 3)
+                EarlierPlaces(planner: planner, rows: planner.pickedRows, line: Text(
+                    planner.picks.count == 1 ? "Your place stays in your day." : "Your \(planner.picks.count) places stay in your day."
+                )).padding(.top, 10)
             } else if first {
                 Text("Say it in your own words. I'll show what's open nearby, you pick what you like, and I'll put it in order for your day.").odyLine().padding(.top, 4)
             }
-            SearchField(planner: planner, words: planner.fieldWords, glows: true).padding(.top, 14)
+            SearchField(planner: planner, words: planner.fieldWords, glows: !planner.bar.glows, typed: planner.typeWords).padding(.top, 14)
             Text("Or tap one:").odyQuiet().padding(.top, 14).padding(.bottom, 8)
             IdeaTiles(ideas: PlannerModel.allIdeas) { planner.say($0) }
             if first {
@@ -40,6 +42,8 @@ struct SearchField: View {
     let planner: PlannerModel
     let words: String
     var glows = false
+    /// Told what is typed, where that is to stay.
+    var typed: (String) -> Void = { _ in }
 
     @State private var text = ""
     @State private var blank = false
@@ -54,7 +58,10 @@ struct SearchField: View {
             text = words
             blank = false
         }
-        .onChange(of: text) { if !text.isEmpty { blank = false } }
+        .onChange(of: text) {
+            if !text.isEmpty { blank = false }
+            if text != words { typed(text) }
+        }
     }
 
     private func submit() {

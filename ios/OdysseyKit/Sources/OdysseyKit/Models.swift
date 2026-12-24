@@ -354,7 +354,7 @@ public struct Venue: Codable, Sendable, Equatable, Identifiable {
         ratingCount = try container.decodeIfPresent(Int.self, forKey: .ratingCount)
         priceLevel = try container.decodeIfPresent(Int.self, forKey: .priceLevel)
         hours = try container.decode(Hours.self, forKey: .hours)
-        googleMapsUrl = try container.decode(String.self, forKey: .googleMapsUrl)
+        googleMapsUrl = try container.decodeIfPresent(String.self, forKey: .googleMapsUrl) ?? ""
         websiteUrl = try container.decodeIfPresent(String.self, forKey: .websiteUrl)
     }
 }

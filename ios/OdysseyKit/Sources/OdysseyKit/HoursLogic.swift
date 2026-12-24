@@ -103,8 +103,9 @@ public enum HoursLogic {
             PlaceStatus(kind: kind, date: date, opens: opens.map(clockText), closes: closes.map(clockText))
         }
 
-        if hours.alwaysOpen { return status(.open) }
-        guard let windows = windows(hours, on: date) else { return status(.unknown) }
+        // The date's own hours come first: a place that never closes can be shut on a holiday.
+        guard let windows = windows(hours, on: date) else { return status(hours.alwaysOpen ? .open : .unknown) }
+        if hours.alwaysOpen, spans(windows).contains(where: { $0.open == 0 && $0.close >= minutesPerDay }) { return status(.open) }
 
         // The night before can still be going on: a bar that closes at 2 is open at 1.
         let lastNight = spans(neighbour(hours, of: date, -1))

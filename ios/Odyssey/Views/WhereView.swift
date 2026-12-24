@@ -51,8 +51,9 @@ struct WhereForm: View {
 
     private var blocked: Bool { Self.isBlocked(planner) }
     private var noFix: Bool { planner.placeError?.kind == .noFix }
-    /// The field comes first when the phone cannot tell where it is, or has told already.
-    private var fieldOnly: Bool { blocked || noFix || (planner.place != nil && planner.placeSource == .device) }
+    /// The field comes first when the phone cannot tell where it is, or is where the search is already.
+    /// A place kept since before Odyssey was closed can be somewhere else by now.
+    private var fieldOnly: Bool { blocked || noFix || (planner.placeSource == .device && planner.here != nil) }
     private var fieldGlows: Bool { fieldOnly || !text.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
@@ -82,7 +83,7 @@ struct WhereForm: View {
             if !fieldOnly {
                 Button { planner.useDevice() } label: { Label("Use my location", systemImage: "scope") }
                     .buttonStyle(OdyButtonStyle(fieldGlows ? .plain : .glow))
-                Text("Your \(DeviceName.current) asks first. I use it to search and don't keep it.").odyQuiet().padding(.top, 9).padding(.bottom, 18)
+                Text("Your \(DeviceName.current) asks first. I use it to search. If you make a day, its start stays only on this \(DeviceName.current).").odyQuiet().padding(.top, 9).padding(.bottom, 18)
             }
             Text(fieldOnly ? "City, area or address" : "Or type a place").odyLabel().padding(.bottom, 6).accessibilityHidden(true)
             AskField(

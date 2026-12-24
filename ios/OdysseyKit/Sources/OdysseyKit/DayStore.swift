@@ -20,10 +20,13 @@ public struct StoredDay: Codable, Sendable, Equatable {
     public var when: When
     public var reach: Reach
     public var dayMode: TravelMode?
+    /// A change by hand that the server had not answered yet: worked out when Odyssey is opened
+    /// again. `picks` and `day` are still those from before it.
+    public var draft: Draft?
 
     public init(
         changedAt: Date, picks: [Venue], day: Day?, place: LocationResult, placeSource: PlaceSource,
-        zone: String?, when: When, reach: Reach, dayMode: TravelMode?
+        zone: String?, when: When, reach: Reach, dayMode: TravelMode?, draft: Draft? = nil
     ) {
         version = Self.currentVersion
         self.changedAt = changedAt
@@ -35,6 +38,7 @@ public struct StoredDay: Codable, Sendable, Equatable {
         self.when = when
         self.reach = reach
         self.dayMode = dayMode
+        self.draft = draft
     }
 
     /// The date at the place at a moment; by `device`'s clock as long as the place's is not known.
@@ -62,14 +66,24 @@ public struct StoredDay: Codable, Sendable, Equatable {
     public static func parse(_ data: Data) -> StoredDay? {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        guard let stored = try? decoder.decode(StoredDay.self, from: data), stored.fits else { return nil }
-        return stored
+        guard var stored = try? decoder.decode(StoredDay.self, from: data) else { return nil }
+        // One bad link is no reason to lose the place, let alone the day.
+        for index in stored.picks.indices {
+            if !isWebAddress(stored.picks[index].googleMapsUrl) { stored.picks[index].googleMapsUrl = "" }
+            if !isWebAddress(stored.picks[index].websiteUrl) { stored.picks[index].websiteUrl = nil }
+        }
+        // Neither is a change that does not belong to it.
+        if !stored.draftFits { stored.draft = nil }
+        return stored.fits ? stored : nil
     }
 
+    /// Throws for what `parse` would not take back: nobody may be told that it is kept.
     public func encoded() throws -> Data {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        return try encoder.encode(self)
+        let data = try encoder.encode(self)
+        guard Self.parse(data) != nil else { throw CocoaError(.coderInvalidValue) }
+        return data
     }
 
     /// The types are right by now; this is about the values. Without a picked place there is no
@@ -81,6 +95,13 @@ public struct StoredDay: Codable, Sendable, Equatable {
             && Self.isOnTheGlobe(place.coordinate)
             && reach.isKnown
             && (day.map(Self.fits) ?? true)
+    }
+
+    private var draftFits: Bool {
+        guard let draft else { return true }
+        guard let day, !draft.order.isEmpty, Set(draft.order).count == draft.order.count else { return false }
+        return draft.order.allSatisfy { id in picks.contains { $0.id == id } && day.response.stops.contains { $0.id == id } }
+            && draft.dwell.values.allSatisfy(PlannerModel.stayRange.contains)
     }
 
     private static func isOnTheGlobe(_ at: Coordinate) -> Bool {
@@ -97,8 +118,7 @@ public struct StoredDay: Codable, Sendable, Equatable {
 
     /// It is opened when somebody taps it: "javascript:" or "tel:" is not a web address.
     private static func isWebAddress(_ text: String?) -> Bool {
-        guard let text, !text.isEmpty else { return true }
-        guard let url = URL(string: text), let host = url.host() else { return false }
+        guard let text, let url = URL(string: text), let host = url.host() else { return false }
         return ["http", "https"].contains(url.scheme?.lowercased()) && !host.isEmpty
     }
 
@@ -107,8 +127,7 @@ public struct StoredDay: Codable, Sendable, Equatable {
     }
 
     private static func fits(_ venue: Venue) -> Bool {
-        isOnTheGlobe(venue.location) && isWebAddress(venue.googleMapsUrl) && isWebAddress(venue.websiteUrl)
-            && fits(venue.hours.today)
+        isOnTheGlobe(venue.location) && fits(venue.hours.today)
             && (venue.hours.week ?? []).allSatisfy { isDate($0.date) && fits($0.windows) }
             && (venue.hours.usual ?? []).allSatisfy { fits($0.windows) }
     }

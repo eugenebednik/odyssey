@@ -11,12 +11,13 @@ private final class Phone {
     let timers = FakeTimers()
     let location: FakeLocation
     let store: MemoryDayStore
-    let passes = MemoryPasses()
+    let passes: MemoryPasses
     let app: AppModel
     var planner: PlannerModel { app.planner }
     var trips: TripModel { app.trips }
 
-    init(permission: LocationPermission = .granted, signedIn: Bool = false, inTrip: Bool = false, store: MemoryDayStore = MemoryDayStore()) {
+    init(permission: LocationPermission = .granted, signedIn: Bool = false, inTrip: Bool = false, store: MemoryDayStore = MemoryDayStore(), passes: MemoryPasses = MemoryPasses()) {
+        self.passes = passes
         api.isSignedIn = signedIn
         location = FakeLocation(permission)
         self.store = store
@@ -191,7 +192,7 @@ struct AppScreenTests {
         phone.api.put(FakeLocation.here) // from before the app was closed
         await phone.start()
         await phone.openTrip()
-        #expect(phone.trips.switchState == .on)
+        #expect(phone.trips.switchState == .old)
         phone.app.leftScreen()
         phone.api.put(nil) // too old to be shown by now
         phone.app.cameOnScreen()
@@ -234,6 +235,46 @@ struct AppScreenTests {
 @Suite("The app: signing out, links and the way back")
 @MainActor
 struct AppWayTests {
+    /// Closing Odyssey loses neither the trip nor that the day is the group's.
+    @Test func aHostsDayStillBelongsToTheirTripAfterwards() async {
+        let before = Phone(inTrip: true)
+        await before.start()
+        await before.planDay()
+        await before.openTrip()
+        let again = Phone(store: before.store, passes: before.passes)
+        await again.start()
+        #expect(again.planner.screen == .day)
+        #expect(!again.trips.viewing)
+        #expect(again.trips.running?.code == code)
+        #expect(again.planner.groupPlan == .hosting(nil))
+        #expect(again.planner.mainAction == .sendToGroup(text: "Send the new day to the group"))
+        #expect(again.api.positions.count == 0)
+        // Its day passes while the phone lies in a pocket: it is no running trip any more.
+        again.api.setPlan(TripPlan(date: Fixtures.date, mode: .walk, timeZone: Fixtures.newYorkZone, stops: [
+            TripStop(name: "Market Hall", lat: 40.726276, lng: -73.999308, arrive: "15:29", depart: "16:09"),
+        ]))
+        again.app.leftScreen()
+        again.timers.now = Fixtures.moment("2026-12-24T05:00:00Z")
+        again.app.cameOnScreen()
+        await settle()
+        #expect(again.trips.running == nil)
+        #expect(again.planner.groupPlan == .noTrip)
+    }
+
+    @Test func aMessageAboutTheDayStaysOnTheSteps() async {
+        let phone = Phone(inTrip: true)
+        await phone.start()
+        await phone.planDay()
+        phone.planner.removeStop(Fixtures.art.id)
+        #expect(phone.app.message?.own == true)
+        await phone.openTrip()
+        #expect(phone.planner.message != nil)
+        #expect(phone.app.message == nil)
+        // What the trip says is no part of the day.
+        phone.planner.tell(Message(text: "Ben joined the trip.", seconds: 6))
+        #expect(phone.app.message?.text == "Ben joined the trip.")
+    }
+
     @Test func signingOutClearsTheDayOnThisPhone() async {
         let phone = Phone(signedIn: true)
         await phone.start()

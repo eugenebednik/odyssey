@@ -57,7 +57,7 @@ struct TripPage: View {
 
     private func inside(_ trip: Trip) -> some View {
         PanelFrame(
-            planner: planner, shape: .sheet, scene: scene, camera: camera, step: "trip \(trip.code)", share: (0.62, 0.66), size: $size, open: open,
+            message: app.message, shape: .sheet, scene: scene, camera: camera, step: "trip \(trip.code)", share: (0.62, 0.66), size: $size, open: open,
             hasBar: alone || trips.card != nil, onPress: press
         ) {
             StepBar(planner: planner, title: trip.name, ownDay: planner.day != nil || !planner.picks.isEmpty ? { myDay() } : nil)
@@ -137,7 +137,7 @@ struct TripPage: View {
     // MARK: Not in it
 
     private var outside: some View {
-        PanelFrame(planner: planner, shape: .middle, camera: camera, step: "\(page)", size: $size, hasBar: false) {
+        PanelFrame(message: app.message, shape: .middle, camera: camera, step: "\(page)", size: $size, hasBar: false) {
             EmptyView()
         } content: {
             switch page {
@@ -426,6 +426,8 @@ struct SharingSwitch: View {
         case .waiting: Look(title: "Show me on the map", line: "Finding you. Nobody sees you yet.", isOn: false, waits: true)
         case .on: Look(title: "You're on the map", line: "The others see you while Odyssey is open.", isOn: true)
         case .paused: Look(title: "You're on the map", line: "Paused: no signal. The others don't see you right now.", isOn: true, waits: true)
+        case .old:
+            Look(title: "Show me on the map", line: "Off since Odyssey was closed. The others see your last place until \(trips.seenUntil ?? "it is 5 minutes old").", isOn: false)
         case .blocked: Look(title: "Show me on the map", line: "Off. Your \(DeviceName.current) is blocking your location. Allow it in Settings, then switch this on again.", isOn: false, warns: true)
         case .stuck: Look(title: "You're still on the map", line: "I couldn't take you off. Trying again.", isOn: true, warns: true)
         }

@@ -121,14 +121,14 @@ public enum Format {
 
     /// `350 m` / `1.2 km`, or `500 ft` / `0.8 mi`.
     public static func distance(meters: Double, unit: DistanceUnit) -> String {
+        // Rounded first, then the unit is chosen: 996 m is "1 km", not "1000 m".
+        func toTen(_ length: Double) -> Int { max(10, Int((length / 10).rounded()) * 10) }
         switch unit {
         case .km:
-            if meters < 1_000 { return "\(max(10, Int((meters / 10).rounded()) * 10)) m" }
-            return "\(trimmed(meters / 1_000)) km"
+            return toTen(meters) < 1_000 ? "\(toTen(meters)) m" : "\(trimmed(meters / 1_000)) km"
         case .mi:
-            let miles = meters / DistanceUnit.mi.metersPerUnit
-            if miles < 0.1 { return "\(max(10, Int((meters * 3.28084 / 10).rounded()) * 10)) ft" }
-            return "\(trimmed(miles)) mi"
+            let feet = toTen(meters * 3.28084)
+            return feet < 528 ? "\(feet) ft" : "\(trimmed(max(0.1, meters / DistanceUnit.mi.metersPerUnit))) mi"
         }
     }
 
@@ -188,6 +188,19 @@ public enum Format {
         default: name = CalendarDay.text(day)
         }
         return "\(name), \(chosen.clockText(format))"
+    }
+
+    /// When a day starts, above that day: `Today, 3:25 PM`, `Yesterday, 12:10 PM`, `Sat, Dec 26, 9 AM`.
+    public static func dayStart(_ start: WallClock, now: WallClock, _ format: TimeFormat) -> String {
+        let day = start.dateKey
+        let name: String
+        switch CalendarDay.number(day) - CalendarDay.number(now.dateKey) {
+        case -1: name = "Yesterday"
+        case 0: name = "Today"
+        case 1: name = "Tomorrow"
+        default: name = CalendarDay.text(day)
+        }
+        return "\(name), \(start.clockText(format))"
     }
 
     // MARK: Places

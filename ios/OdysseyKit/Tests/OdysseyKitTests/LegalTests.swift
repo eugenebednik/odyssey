@@ -4,6 +4,7 @@ import Testing
 
 private let payload = """
 {
+  "updated": "2099-01-01",
   "app": "Odyssey",
   "tagline": "What is open around you, right now.",
   "authors": ["Roman Javadyan", "Eugene Bednik"],
@@ -258,6 +259,25 @@ struct LegalModelTests {
         #expect(store.saved?.etag == "W/\"new\"")
         #expect(api.legalTexts.asked == ["W/\"old\""])
         #expect(model.hasRefreshed)
+    }
+
+    /// A copy from before the texts changed says things about Odyssey that are not true any more.
+    @Test func anOlderCopyOfTheTextsIsNotUsed() async throws {
+        let api = FakeAPI()
+        var old = LegalContent.bundled
+        old.updated = "2026-12-01"
+        old.copyright = "old"
+        let (model, store) = makeModel(api, store: MemoryLegalStore(content: old, etag: "W/\"old\""))
+        #expect(model.content == LegalContent.bundled)
+        // Nor one from a server that is behind, or from one that does not say.
+        for updated in ["2026-12-01", ""] {
+            old.updated = updated
+            api.legalTexts.next(.modified(old, etag: "W/\"older\""))
+            let (next, _) = makeModel(api, store: store)
+            await next.refreshOnce()
+            #expect(next.content == LegalContent.bundled)
+        }
+        #expect(store.saveCount == 0)
     }
 
     @Test func a304KeepsWhatIsAlreadyThere() async throws {

@@ -12,7 +12,7 @@ struct DayStopView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             StopHead(
-                number: row.number, name: row.stop.name, time: row.time, dim: row.dim, detail: row.stayText,
+                number: row.number, name: row.stop.name, time: row.time, dim: row.dim, done: row.done, detail: row.stayText,
                 change: planner.canEdit ? (row.open ? "Done" : "Change") : nil
             ) { planner.openStop(row.id) }
             .focusTarget(.item(row.id))
@@ -49,11 +49,13 @@ struct DayStopView: View {
             .foregroundStyle(Theme.warning)
             .padding(.top, 4)
             if planner.canEdit, let fix = row.warningFix {
-                Button(fix == .goFirst ? "Go here first" : "Remove it") {
-                    if fix == .goFirst { planner.goFirst(row.id) } else { planner.removeStop(row.id) }
+                switch fix {
+                case .goFirst: Button("Go here first") { planner.goFirst(row.id) }.buttonStyle(LinkButtonStyle()).accessibilityLabel("Go to \(row.stop.name) first")
+                case .anotherTime: Button("Choose another time") { planner.openSheet(.when) }.buttonStyle(LinkButtonStyle())
+                // Open, the stop has a "Remove" of its own.
+                case .remove:
+                    if !row.open { Button("Remove it") { planner.removeStop(row.id) }.buttonStyle(LinkButtonStyle()).accessibilityLabel("Remove \(row.stop.name)") }
                 }
-                .buttonStyle(LinkButtonStyle())
-                .accessibilityLabel(fix == .goFirst ? "Go to \(row.stop.name) first" : "Remove \(row.stop.name)")
             }
         }
         .padding(.leading, typeSize.stacksButtons ? 0 : Timeline.indent)
@@ -104,6 +106,7 @@ struct StopHead: View {
     let name: String
     let time: String?
     var dim = false
+    var done = false
     var detail: String?
     /// "Change" or "Done"; nil = there is nothing to change.
     var change: String?
@@ -128,7 +131,7 @@ struct StopHead: View {
             layout {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(name).odyFont(15.5, .medium).foregroundStyle(Theme.text)
-                    if let time { Text(time).odyFont(14, .medium).foregroundStyle(dim ? Theme.muted : Theme.accentTextStrong).opacity(dim ? 0.6 : 1) }
+                    if let time { Text(time).odyFont(14, .medium).foregroundStyle(dim || done ? Theme.muted : Theme.accentTextStrong).opacity(dim ? 0.6 : 1) }
                     if let detail, !detail.isEmpty { Text(detail).odyFont(13).foregroundStyle(Theme.muted) }
                 }
                 .multilineTextAlignment(.leading)

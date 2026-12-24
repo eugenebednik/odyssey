@@ -46,12 +46,11 @@ public final class AppModel {
 
     private func tripChanged() {
         // What the group sees, for "Send the new day to the group". Only the host is asked to.
-        let trip = trips.trip
-        let group: PlannerModel.GroupPlan = trip?.youAreHost == true ? .hosting(trip?.sharedPlan?.plan) : .noTrip
+        let group: PlannerModel.GroupPlan = trips.hosted.map { .hosting($0.sharedPlan?.plan) } ?? .noTrip
         if planner.groupPlan != group { planner.groupPlan = group }
         // Seeing a trip is reason enough to know the way to it, but not to ask for the location:
         // only where that is allowed already.
-        if trip != nil, trips.viewing, onScreen, planner.permission == .granted { planner.follow() }
+        if trips.trip != nil, trips.viewing, onScreen, planner.permission == .granted { planner.follow() }
     }
 
     // MARK: On screen and off
@@ -62,12 +61,16 @@ public final class AppModel {
         guard !onScreen else { return }
         onScreen = true
         let first = !planner.ready
+        if first { trips.begin() }
         planner.start()
         planner.backOnScreen()
         links.tick()
         ticking = timers.every(Self.tickInterval) { [weak self] in
             self?.planner.tick()
             self?.links.tick()
+            self?.trips.tick()
+            // The day of a trip can have passed since.
+            self?.tripChanged()
         }
         tripChanged()
         Task {
@@ -104,6 +107,13 @@ public final class AppModel {
             Task { await links.open(id: id) }
         }
         return true
+    }
+
+    /// The one message, as far as it belongs on the page that is on screen: on a sent day and on a
+    /// group trip, what is said about the person's own day would read as if it were about that one.
+    public var message: Message? {
+        guard let message = planner.message, !message.own || (links.openID == nil && !trips.viewing) else { return nil }
+        return message
     }
 
     // MARK: Back

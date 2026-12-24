@@ -52,6 +52,18 @@ struct HoursLogicTests {
         #expect(says(Fixtures.hours([("00:00", "24:00")]), at(23, 30)) == "Open 24 hours")
     }
 
+    /// Open around the clock on every other day: the date's own hours count all the same.
+    @Test func shutOnAHolidayAlsoWhenItNeverClosesOtherwise() throws {
+        var hours = Fixtures.hours([("00:00", "24:00")], onDates: ["2026-12-25": []])
+        hours.alwaysOpen = true
+        #expect(says(hours, at(12)) == "Open 24 hours")
+        let christmas = try #require(WallClock(string: "2026-12-25T12:00"))
+        #expect(HoursLogic.status(hours, at: christmas).kind == .closed)
+        let stop = PlanRequestStop(venue: Fixtures.venue(hours: hours), at: christmas)
+        #expect(!stop.hours.alwaysOpen)
+        #expect(stop.hours.status == .closed)
+    }
+
     @Test func aDayInTwoHalves() {
         let bistro = Fixtures.hours([("19:00", "23:00"), ("12:00", "15:00")])
         #expect(says(bistro, at(12, 30)) == "Open until 3 PM")

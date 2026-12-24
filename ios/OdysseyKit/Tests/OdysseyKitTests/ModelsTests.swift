@@ -78,7 +78,7 @@ struct ModelsTests {
         {"id":"x","name":"N","kind":"K","blurb":"B","location":{"lat":1,"lng":2},"address":null,
          "distanceMeters":120.5,"walkMinutes":2,"rating":null,"ratingCount":null,"priceLevel":null,
          "hours":{"status":"unknown","statusText":"","alwaysOpen":false,"today":[]},
-         "googleMapsUrl":"https://maps.google.com"}
+         "googleMapsUrl":null}
         """
         let venue = try APIClient.decode(Venue.self, from: Data(body.utf8))
         #expect(venue.address == nil)

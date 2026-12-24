@@ -18,6 +18,7 @@ struct OdysseyApp: App {
             GMSServices.provideAPIKey(config.googleMapsKey)
         }
         #endif
+        KeychainAccountTokenStore().forgetEarlierInstall()
         let api = APIClient(baseURL: config.apiBaseURL)
         let app = AppModel(api: api, location: CoreLocationProvider())
         _app = State(initialValue: app)

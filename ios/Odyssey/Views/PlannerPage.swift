@@ -14,15 +14,15 @@ struct PlannerPage: View {
 
     var body: some View {
         PanelFrame(
-            planner: planner, shape: shape, scene: app.mapScene(compact: !window.wide), camera: camera, step: step,
+            message: app.message, shape: shape, scene: app.mapScene(compact: !window.wide), camera: camera, step: step,
             share: planner.screen == .day ? (0.67, 0.72) : (0.67, 0.69), size: $size,
-            open: planner.screen == .day ? planner.editStopID : planner.openVenueID, hasBar: hasBar, onPress: press
+            open: planner.screen == .day ? planner.editStopID : planner.openVenueID, hasBar: hasBar, isWorking: planner.dayWork == .making, onPress: press
         ) {
             StepBar(planner: planner)
         } content: {
             VStack(alignment: .leading, spacing: 0) {
-                if let trip = app.trips.trip {
-                    Strip(text: "Your group trip is running") {
+                if let trip = app.trips.running {
+                    Strip(text: "You're in a group trip: \(trip.name)") {
                         Button("Open it") { Task { await app.trips.open(code: trip.code) } }
                     }
                     .padding(.bottom, 12)
@@ -54,7 +54,9 @@ struct PlannerPage: View {
 
     private var hasBar: Bool {
         switch planner.screen {
-        case .say, .where: false
+        // "Say it" has the way on once there is enough for a day.
+        case .say: planner.bar.kind != .none
+        case .where: false
         // With nothing further out to look at, the list says what else to try.
         case .pick: planner.bar.kind != .none || planner.current?.state != .empty
         case .day: planner.mainAction != nil
@@ -65,5 +67,9 @@ struct PlannerPage: View {
         if planner.screen == .day { planner.openStop(id) }
         // A list that is about to be replaced cannot be opened, on the map as little as in the panel.
         else if planner.screen == .pick, !planner.searching, planner.current?.state != .empty { planner.openRow(id) }
+        else if planner.screen == .say {
+            planner.earlierOpen = true
+            planner.openRow(id)
+        }
     }
 }

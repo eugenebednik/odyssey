@@ -20,7 +20,7 @@ struct SettingCells: View {
     }
 
     private var cells: [Cell] {
-        let when = Cell(sheet: .when, name: "When", value: planner.whenText, isPlanned: planner.isPlanned)
+        let when = Cell(sheet: .when, name: "When", value: planner.whenCell, isPlanned: planner.isPlanned)
         if day { return [when, Cell(sheet: .mode, name: "Getting around", value: planner.mode.label)] }
         return [
             // Still being found.

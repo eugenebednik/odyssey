@@ -279,19 +279,16 @@ struct ModeSheet: View {
 struct NewDaySheet: View {
     let planner: PlannerModel
     /// As it was asked: the answer clears them while the sheet is still sliding away.
-    @State private var asked: (there: String?, old: String, count: Int)
+    @State private var asked: (there: String?, old: String, question: String)
 
     init(planner: PlannerModel) {
         self.planner = planner
-        let city = planner.place?.city?.trimmingCharacters(in: .whitespaces)
-        _asked = State(initialValue: (
-            planner.pendingPlace?.shortName, city.flatMap { $0.isEmpty ? nil : $0 } ?? planner.placeName ?? "the first area", planner.picks.count
-        ))
+        _asked = State(initialValue: (planner.pendingPlace?.shortName, planner.oldArea, planner.newDayQuestion ?? ""))
     }
 
     var body: some View {
         SheetFrame(planner: planner, title: asked.there.map { "Start a new day in \($0)?" } ?? "Start a new day where you are?") {
-            Text("\(asked.there.map { "\($0) is" } ?? "You are") far from the \(asked.count == 1 ? "place" : "\(asked.count) places") you picked in \(asked.old). A day can only be in one area.").odyLine()
+            Text(asked.question).odyLine()
         } foot: {
             Button(asked.there.map { "Start a new day in \($0)" } ?? "Start a new day here") { planner.startNewDay() }.buttonStyle(OdyButtonStyle(.glow))
             Button("Keep my day in \(asked.old)") { planner.keepDay() }.buttonStyle(OdyButtonStyle(.quiet))

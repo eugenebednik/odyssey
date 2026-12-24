@@ -29,7 +29,7 @@ extension PlannerModel {
     /// The words in the field above the list.
     public var wordsOnScreen: String { current?.words ?? pendingWords ?? "" }
     /// What the field of "Say it" starts with.
-    public var fieldWords: String { picks.isEmpty ? lastWords : "" }
+    public var fieldWords: String { typedWords ?? (picks.isEmpty ? lastWords : "") }
     public var ideas: [String] { Self.allIdeas.filter { !Self.sameWords($0, wordsOnScreen) } }
 
     static func sameWords(_ a: String, _ b: String) -> Bool {
@@ -75,9 +75,45 @@ extension PlannerModel {
         }
     }
 
+    /// All that is picked, for "Say it", where no list is on screen.
+    public var pickedRows: [PlaceRow] {
+        picks.enumerated().map { index, venue in
+            row(venue, index + 1, from: searches.first { $0.venues.contains { $0.id == venue.id } })
+        }
+    }
+
+    /// Nothing on the list can be visited then, and what is picked makes no day either.
+    var allClosed: Bool {
+        guard picks.count < Self.minStops, day == nil, let list = shown, !list.venues.isEmpty else { return false }
+        return list.venues.allSatisfy { isClosed($0, at: chosen) }
+    }
+
+    func isClosed(_ venue: Venue, at time: WallClock) -> Bool {
+        HoursLogic.status(venue.hours, at: time).kind == .closed
+    }
+
+    /// With everything closed: the first day after this one on which, in the morning, two of these can
+    /// be visited, or at least one.
+    var openAgain: WallClock? {
+        guard allClosed, let venues = shown?.venues else { return nil }
+        let mornings = (1...Self.daysAhead).map { WallClock(dateKey: CalendarDay.adding($0, to: chosen.dateKey), minutes: Self.morning) }
+        func openOn(_ morning: WallClock) -> Int { venues.filter { !isClosed($0, at: morning) }.count }
+        return mornings.first { openOn($0) >= Self.minStops } ?? mornings.first { openOn($0) > 0 }
+    }
+
+    /// "See what's open tomorrow, 10 AM": the same list, ordered for then.
+    public func seeAnotherDay() {
+        if let openAgain { setWhen(.at(openAgain)) }
+    }
+
     public var wider: Reach? { reach.next }
 
     // MARK: Saying it
+
+    /// What stands in the field of "Say it", before it is searched for.
+    public func typeWords(_ text: String) {
+        typedWords = text
+    }
 
     /// Somebody said what they feel like. False = there was nothing in it.
     @discardableResult
@@ -85,6 +121,7 @@ extension PlannerModel {
         let query = Self.trimmed(words)
         guard !query.isEmpty else { return false }
         lastWords = query
+        typedWords = nil
         dismissMessage()
         if place != nil {
             search(query)
@@ -162,6 +199,55 @@ extension PlannerModel {
         change(&searches[index])
     }
 
+    /// "Where I am", kept since before Odyssey was closed: allowed already, the phone is asked once
+    /// where that is today. The list on its way begins there, unless that is another area: then there
+    /// is a question first.
+    private func lookAfresh(_ asked: Search, _ abort: Abort) async {
+        guard placeSource == .device, here == nil, permission == .granted, let at = await freshFix(), !abort.aborted else { return }
+        here = at
+        if asked.place.coordinate.distance(to: at) <= Self.movedOnMeters { return follow() }
+        let now = LocationResult.unnamed(at)
+        if isNear(at) {
+            patch(asked.id) { $0.place = now }
+            return changePlace(now, .device)
+        }
+        abort.abort()
+        goBack(applied: false) { [weak self] in
+            self?.pendingWords = asked.words
+            self?.setPlace(now, source: .device)
+        }
+    }
+
+    /// Nil when it does not come in time.
+    private func freshFix() async -> Coordinate? {
+        await withCheckedContinuation { continuation in
+            var waiting: CheckedContinuation<Coordinate?, Never>? = continuation
+            func goOn(_ at: Coordinate?) {
+                waiting?.resume(returning: at)
+                waiting = nil
+            }
+            let patience = timers.after(Self.freshFixWait) { goOn(nil) }
+            Task {
+                let at = try? await location.currentPosition()
+                patience.cancel()
+                goOn(at)
+            }
+        }
+    }
+
+    /// The phone cuts the connections of an app that is not on screen. Nothing went wrong then: what
+    /// was asked is asked once more, as soon as Odyssey is back.
+    func patiently<T: Sendable>(_ abort: Abort, _ ask: @MainActor () async throws -> T) async throws -> T {
+        let seen = absences
+        do {
+            return try await ask()
+        } catch let error as APIError where error.isAboutTheConnection && (away || absences != seen) {
+            if away { await withCheckedContinuation { waitingForScreen.append($0) } }
+            if abort.aborted { throw error }
+            return try await ask()
+        }
+    }
+
     private func run(_ asked: Search) {
         let abort = Abort()
         searchAbort = abort
@@ -173,14 +259,16 @@ extension PlannerModel {
                     endSlow()
                 }
             }
-            await zoneReady()
+            await lookAfresh(asked, abort)
+            if !abort.aborted { await zoneReady() }
             guard !abort.aborted, let place else { return }
-            dropPastTime()
+            if let passed = dropPastTime(), message == nil { tellPlain(passed) }
+            let request = VenueSearchRequest(
+                location: SearchLocation(lat: place.lat, lng: place.lng, label: place.sentLabel),
+                localTime: chosen.localTimeString, radius: asked.reach.radius, query: asked.words, timeFormat: timeFormat
+            )
             do {
-                let answer = try await api.searchVenues(VenueSearchRequest(
-                    location: SearchLocation(lat: place.lat, lng: place.lng, label: place.sentLabel),
-                    localTime: chosen.localTimeString, radius: asked.reach.radius, query: asked.words, timeFormat: timeFormat
-                ))
+                let answer = try await patiently(abort) { try await self.api.searchVenues(request) }
                 if abort.aborted { return }
                 // Finding nothing is an answer, not a failure.
                 let venues = answer.venues
@@ -233,7 +321,7 @@ extension PlannerModel {
     public func retry() {
         guard retryIn == 0 else { return }
         if dayError != nil {
-            if screen == .day { plan(from: .day) } else { openDay() }
+            if screen == .day { plan(from: .day, all: planHow.all, anew: planHow.anew) } else { openDay() }
         } else if let current, current.state == .failed {
             startSearch(current.words, replace: true, before: current.before)
         } else if let placeError, placeError.kind == .failed {
@@ -249,12 +337,17 @@ extension PlannerModel {
             cancelPlan()
             tellPlain("Nothing changed.")
         } else if isBusy {
+            if hasLayer { return closeLayer { [weak self] in self?.stop() } }
+            let first = dayWork == .making && day == nil
             // The step back puts everything in its place (`apply`). Until it has arrived, no answer
             // counts.
             searchAbort?.abort()
             planAbort?.abort()
             stopFinding()
-            goBack(applied: false)
+            goBack(applied: false) { [weak self] in
+                guard first, let self else { return }
+                tellPlain("Stopped. \(picks.count == 1 ? "Your place is" : "Your \(picks.count) places are") still here.")
+            }
         } else if locating != .no {
             stopFinding()
         }
@@ -289,13 +382,27 @@ extension PlannerModel {
     public func togglePick(_ venue: Venue) {
         dismissMessage()
         if isPicked(venue.id) {
-            picks = picks.filter { $0.id != venue.id }
+            let before = picks
+            picks = before.filter { $0.id != venue.id }
+            // Its row goes with it, when it is in no list on screen: nothing but this brings it back.
+            if screen != .pick || shown?.venues.contains(where: { $0.id == venue.id }) != true {
+                tell(Message(text: "\(venue.name) taken out.", undo: { [weak self] in
+                    self?.picks = before
+                    self?.dismissMessage()
+                    self?.announcement = "\(venue.name) is back in your day."
+                }, stopID: venue.id, own: true))
+            }
             announcement = "\(venue.name) taken out. \(Format.plural(picks.count, "place")) in your day."
             return
         }
-        if HoursLogic.status(venue.hours, at: chosen).kind == .closed { return }
+        if isClosed(venue, at: chosen) { return }
         guard picks.count < Self.maxStops else {
-            return tellPlain("A day holds \(Self.maxStops) places. Take one out first.")
+            let text = "A day holds \(Self.maxStops) places. Take one out first."
+            if earlierPicks.isEmpty { return tellPlain(text) }
+            return tell(Message(text: text, action: Message.Action(label: "Show my places") { [weak self] in
+                self?.earlierOpen = true
+                self?.dismissMessage()
+            }, own: true))
         }
         picks = picks + [venue]
         announcement = "\(venue.name) added. \(Format.plural(picks.count, "place")) in your day."

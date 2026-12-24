@@ -78,7 +78,6 @@ struct StepBar: View {
                     .padding(4)
                     .frame(minWidth: 21, minHeight: 21)
                     .overlay { Circle().strokeBorder(index == now ? Theme.accent : Theme.off, lineWidth: 1.3) }
-                    .shadow(color: index == now ? Theme.accent(0.8) : .clear, radius: 5)
             }
             Text(Self.steps[index].label)
                 .odyFont(tight ? 13.5 : 14, index == now ? .medium : .regular)

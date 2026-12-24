@@ -21,10 +21,14 @@ public enum AppLink: Equatable, Sendable {
         } else if url.scheme != "https" && url.scheme != "http" {
             return nil
         }
-        guard parts.count == 2, !parts[1].isEmpty else { return nil }
+        guard parts.count == 2 else { return nil }
+        // Both are letters and digits. A mail or chat program may have taken the full stop behind
+        // the link into it.
+        let id = String(parts[1].prefix { $0.isASCII && ($0.isLetter || $0.isNumber) })
+        guard !id.isEmpty else { return nil }
         switch parts[0] {
-        case "t": self = .trip(code: parts[1])
-        case "p": self = .plan(id: parts[1])
+        case "t": self = .trip(code: id)
+        case "p": self = .plan(id: id)
         default: return nil
         }
     }
@@ -49,11 +53,16 @@ public struct PlanLink: Codable, Sendable, Equatable, Identifiable {
     /// a day is a loop from where its maker stood, and either would say where that was.
     public let plan: TripPlan
 
-    /// "4 stops, on foot. Wed, Dec 23."
+    /// Under the title: "Thu, Dec 24, 10 AM – 12:30 PM", or as much of it as is known.
+    public func whenText(_ format: TimeFormat) -> String {
+        var times: String?
+        if let first = plan.stops.first?.arrive, let last = plan.stops.last?.depart { times = Format.clockRange(first, last, format) }
+        return [plan.date.map(CalendarDay.text), times].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    /// Under that: "2 stops, on foot."
     public var summary: String {
-        let way = plan.mode.map { ", \($0.label.lowercased())" } ?? ""
-        let day = plan.date.map { " \(CalendarDay.text($0))." } ?? ""
-        return "\(Format.plural(plan.stops.count, "stop"))\(way).\(day)"
+        "\(Format.plural(plan.stops.count, "stop"))\(plan.mode.map { ", \($0.label.lowercased())" } ?? "")."
     }
 
     /// The last day the link works: "Jan 22".
@@ -151,11 +160,15 @@ public final class PlanLinkModel {
         }
     }
 
+    /// It is that day, by the clock at the place.
+    private func isOn(_ plan: TripPlan) -> Bool {
+        guard let date = plan.date else { return false }
+        return DayPlanning.minutes(into: date, at: localNow) >= 0 && !DayPlanning.hasPassed(plan.stops, date: date, at: localNow)
+    }
+
     /// On the day itself the way to the next stop; else a day of one's own.
     public var mainAction: MainAction {
-        guard let plan = link?.plan, let index = nextIndex, plan.date == localNow.dateKey else {
-            return .planOwn(text: "Plan a day of my own")
-        }
+        guard let plan = link?.plan, let index = nextIndex, isOn(plan) else { return .planOwn(text: "Plan a day of my own") }
         let stop = plan.stops[index]
         return .directions(
             text: "Directions to stop \(index + 1)", name: stop.name,

@@ -13,8 +13,8 @@ struct ShareSheet: View {
     private var planner: PlannerModel { app.planner }
     /// A change made a moment ago is still being worked out: what would be sent is the day before it.
     private var waits: Bool { planner.dayWork != .none }
-    /// Whoever has started a trip goes together already, and the day has a way to open it.
-    private var hosting: Bool { app.trips.trip?.youAreHost == true }
+    /// Whoever has started a trip goes together already.
+    private var hosted: Trip? { app.trips.hosted }
 
     var body: some View {
         SheetFrame(planner: planner, title: "Share this day") {
@@ -27,13 +27,18 @@ struct ShareSheet: View {
                 .background { ShareMenu(handOver: planner.handOver, done: sent) }
                 .padding(.vertical, 14)
             Group {
-                if !hosting {
+                if let hosted {
+                    ListRow(symbol: "person.2", title: "Open your group trip", detail: hosted.name) {
+                        planner.closeSheet()
+                        Task { await app.trips.open(code: hosted.code) }
+                    }
+                } else {
                     ListRow(
                         symbol: "person.2", title: "Go together as a group",
                         detail: "Everyone sees this day and, if they want, each other on the map.\(app.trips.isSignedIn ? "" : " You sign in, they don't.")"
                     ) { planner.openSheet(app.trips.isSignedIn ? .tripName : .signIn) }
-                    Divider1()
                 }
+                Divider1()
                 ListRow(
                     symbol: "doc.text", title: "Save as PDF", detail: planner.exporting ? "Making it. This takes a few seconds." : "To print, or to read without a signal."
                 ) { planner.savePdf() }
@@ -180,7 +185,7 @@ struct TripNameSheet: View {
         if app.links.openID != nil {
             guard let link = app.links.link else { return nil }
             let plan = link.plan
-            return (link.title, TripPlan(date: plan.date, mode: plan.mode, timeZone: plan.timeZone ?? app.links.zone, stops: plan.stops))
+            return (link.title, TripPlan(date: plan.date, mode: plan.mode, timeZone: plan.timeZone ?? app.links.zone, startTime: plan.startTime, stops: plan.stops))
         }
         guard let day = app.planner.day, let title = app.planner.dayTexts?.title else { return nil }
         return (title, TripPlan(day.response, timeZone: day.basis.zone ?? app.planner.zone))

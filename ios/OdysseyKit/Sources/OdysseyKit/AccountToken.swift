@@ -6,10 +6,24 @@ import Security
 /// Anonymous session tokens stay in memory — there is nothing worth persisting about them — but
 /// being signed out on every launch would make an account pointless, so that one token is
 /// written down. It is a credential, so it goes in the keychain rather than UserDefaults:
-/// encrypted at rest, and gone when the app is deleted.
+/// encrypted at rest, and never in a backup.
 public protocol AccountTokenStoring: Sendable {
     func read() -> String?
     func write(_ token: String?)
+}
+
+extension AccountTokenStoring {
+    /// The keychain outlives the app, and whoever installs Odyssey next need not be who deleted it.
+    /// So the first start after installing forgets a sign-in from before; UserDefaults go with the
+    /// app, and say whether this is that start. Call it before the token is first read.
+    public func forgetEarlierInstall(_ defaults: UserDefaults = .standard) {
+        let key = "odyssey.installed"
+        guard !defaults.bool(forKey: key) else { return }
+        // An update of a version that did not leave this mark: it left something else.
+        let isUpdate = defaults.dictionaryRepresentation().keys.contains { $0.hasPrefix("odyssey.") }
+        defaults.set(true, forKey: key)
+        if !isUpdate { write(nil) }
+    }
 }
 
 public struct KeychainAccountTokenStore: AccountTokenStoring {
