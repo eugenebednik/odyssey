@@ -1,4 +1,5 @@
-# The API sleeps when nobody uses Odyssey, and then it erases nothing. Any request wakes it, and after the
+# Old positions are erased by trips:watch, which runs beside the API. This is for when that has failed: the API
+# sleeps when nobody uses Odyssey, and then it erases nothing. Any request wakes it, and after the
 # answer it runs trips:prune and plans:prune-shared (api/app/Http/Middleware/PruneExpiredTrips.php). This is
 # that request, once an hour, so that positions are erased within the few hours the privacy text promises.
 #

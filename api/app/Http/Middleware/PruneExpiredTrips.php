@@ -15,10 +15,9 @@ use Throwable;
  * Erases the positions nobody is shown any more, and deletes expired trips and plan links past their
  * 30 days, while the app is awake.
  *
- * The API scales to zero, so there is no process sitting around for a scheduler to live in —
- * `schedule:work` would mean paying for a machine to stay up purely to run one command.
- * Instead the work happens on the back of a request that was going to wake the machine
- * anyway: after the response has been sent, at most once a minute, and never where a caller can
+ * `trips:watch` does the same beside the server, every minute. This is the second line, for when that
+ * process has failed: the work happens on the back of a request that was going to wake the machine
+ * anyway, after the response has been sent, at most once a minute, and never where a caller can
  * feel it.
  *
  * This matters more than it looks. A trip that is over shows nobody any more, and an expired one
@@ -29,7 +28,7 @@ use Throwable;
  * Shared plan links are the same promise: the privacy policy says one is deleted 30 days after
  * it is shared, so they go out on the same pass.
  *
- * An API nobody calls never prunes, so .github/workflows/wake-for-cleanup.yml calls /healthz every
+ * An API that sleeps never prunes, so .github/workflows/wake-for-cleanup.yml calls /healthz every
  * hour: see docs/deploy-fly.md. `trips:prune` and `plans:prune-shared` stay commands.
  */
 class PruneExpiredTrips

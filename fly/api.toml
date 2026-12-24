@@ -41,6 +41,9 @@ primary_region = 'yyz'
   # rather than in a secret nobody can read back. It is the web app's public address; the
   # fly.dev address still answers, so links handed out before keep working.
   ODYSSEY_WEB_URL = 'https://odyssey.eugenebednik.com'
+  # This app itself. While somebody's position is stored, it asks for its own health page here, so that the
+  # machine does not sleep before the position is erased (trips:watch).
+  ODYSSEY_OWN_ADDRESS = 'https://odyssey-planner-api.fly.dev'
 
 [http_service]
   internal_port = 8080

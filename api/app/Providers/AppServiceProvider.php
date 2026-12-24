@@ -20,6 +20,7 @@ use App\Integrations\Google\GoogleRoutes;
 use App\Integrations\Google\GoogleWeather;
 use App\Integrations\Http\KeepAliveHttpFactory;
 use App\Integrations\Http\OutboundConnections;
+use App\Integrations\Http\OwnAddress;
 use App\Integrations\Identity\OidcVerifier;
 use App\Integrations\Mock\EstimatedTravel;
 use App\Integrations\Mock\HeuristicLlm;
@@ -69,6 +70,7 @@ class AppServiceProvider extends ServiceProvider
             $app->make(OutboundConnections::class),
             $app->make(Dispatcher::class),
         ));
+        $this->app->bind(OwnAddress::class, fn (Application $app) => new OwnAddress($app->make(Http::class), (string) config('odyssey.trips.own_address')));
 
         $this->app->singleton(TokenService::class, function (): TokenService {
             $config = config('odyssey.session');
