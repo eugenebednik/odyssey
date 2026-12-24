@@ -112,11 +112,11 @@ it('says when everyone goes off the map of a trip, and when the trip is deleted'
 
     expect($section('Group trips and sharing where you are'))
         ->toContain('stops by itself the moment the trip is over, for everyone at once: from then on nobody is shown')
-        ->toContain('erased shortly after, a few hours later at most')
+        ->toContain('erased within a few minutes, or a few hours later at most if one of our servers has a problem')
         ->toContain('Whoever starts the trip sets the last day')->toContain('puts nobody back on the map')
         ->and($section('How long anything is kept'))->toContain('deleted 30 days after its last day')
         // The API sleeps while nobody uses it, so "at that moment" would not be true of the erasing.
-        ->toContain('erased at once when you turn sharing off')->toContain('In both cases it is erased shortly after, a few hours later at most')
+        ->toContain('erased at once when you turn sharing off')->toContain('In both cases it is erased within a few minutes, or a few hours later at most if one of our servers has a problem')
         ->toContain('A trip without a last day')->toContain('deleted 30 days after it was started')
         ->and(implode(' ', $legal['about']))->toContain('nobody is shown on the map any more, and 30 days later the trip deletes itself')
         ->and(collect($legal['cookies']['items'])->firstWhere('name', 'Trip pass')['retention'])->toContain('30 days after its last day')

@@ -716,7 +716,7 @@ Sign in with Apple is not in the Android app (decided the same day). It shows `S
 
 **At that moment**
 
-- The server takes no more positions and works out no more ways to the group (`409 trip_over`), and shows nobody. It erases the positions shortly after, a few hours later at most (it sleeps while nobody uses Odyssey, and is woken every hour for this), and always before the trip can go on again.
+- The server takes no more positions and works out no more ways to the group (`409 trip_over`), and shows nobody. It erases the positions within a few minutes (it does not sleep before the last one is gone; if that fails, it is woken every hour), and always before the trip can go on again.
 - Each client takes everyone off its map and stops sending by itself, on any screen, with or without a signal. `trip_over` tells it the same and is no error. Whoever was on the map reads once, outside the trip's screen: `The trip is over, so you're off the map.`
 - An app that was asleep asks for the trip first and judges by that answer. Until then it sends no position and asks for no way.
   - The trip goes on and the server still has this person as `sharing` (it was made longer before it ended): sharing goes on, and nothing is said.

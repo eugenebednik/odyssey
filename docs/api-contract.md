@@ -504,8 +504,8 @@ It is not over because one of its days is. The server works the moment out and s
   after `endsAt`, earlier or later than before.
 - **At that instant** clients stop sending and take everyone off their map by themselves. The server takes
   no more positions (`409 trip_over`), shows none, and erases those it holds: at the next request for the
-  trip, or within a minute by itself while the API is awake. A sleeping API is woken every hour for it, so
-  that is a few hours later at most. `sharing` is then `false` for everyone.
+  trip, or within a minute by itself. The API does not sleep while it holds a position (`docs/deploy-fly.md`);
+  if that fails it is woken every hour, so that is a few hours later at most. `sharing` is then `false` for everyone.
 - The invite is dead for whoever is not in the trip yet: `join` and `open` answer `404 trip_not_found`.
   Somebody whose account is in the trip can still open it on another device.
 - When the last day moves, or a later day is added, the trip goes on (`over: false`). That puts nobody back
