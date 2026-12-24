@@ -22,6 +22,7 @@ struct ChoiceSheets: View {
             case .share, .sent: ShareSheet(app: app)
             case .signIn: SignInSheet(app: app, signIn: signIn)
             case .tripName: TripNameSheet(app: app)
+            case .lastDay: LastDaySheet(app: app)
             case .menu: MenuView(app: app, signIn: signIn)
             case .deleteAccount: DeleteAccountSheet(app: app)
             case .leaveTrip, .endTrip, .removePlan: TripQuestionSheet(app: app, sheet: sheet)
@@ -207,17 +208,9 @@ struct WhenSheet: View {
     }
 
     private func choose(_ next: When) {
-        let onList = planner.screen == .pick
-        guard planner.setWhen(next) else {
-            wrong = "That time has passed. Choose a later one."
-            AccessibilityNotification.Announcement(wrong ?? "").post()
-            return
-        }
-        // On the list only the hours change, which nobody hears.
-        if onList {
-            let text = if case .at(let time) = next { Format.whenInSentence(time, now: planner.localNow, planner.timeFormat) } else { "this moment" }
-            AccessibilityNotification.Announcement("Hours are now for \(text).").post()
-        }
+        guard !planner.setWhen(next) else { return }
+        wrong = "That time has passed. Choose a later one."
+        AccessibilityNotification.Announcement(wrong ?? "").post()
     }
 }
 

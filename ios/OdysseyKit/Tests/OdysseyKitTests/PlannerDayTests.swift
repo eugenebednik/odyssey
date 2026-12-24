@@ -514,6 +514,36 @@ struct PlannerDayTests {
         #expect(planner.nextStop == nil)
     }
 
+    @Test func aDayThatSetsOffBeforeMidnightIsReadRight() async {
+        // 23:55 in New York; the stops are 00:05 to 01:05 and 01:15 to 02:15.
+        let rig = await Rig.withDay([
+            Fixtures.venue("bar", "Bar", hours: Fixtures.hours([("18:00", "03:00")])),
+            Fixtures.venue("club", "Club", hours: Fixtures.hours([("20:00", "05:00")])),
+        ], now: Fixtures.moment("2026-12-24T04:55:00Z"))
+        let planner = rig.planner
+        #expect(planner.day?.response.startTime == "23:55")
+        #expect(planner.day?.response.stops.map(\.arrive) == ["00:05", "01:15"])
+        #expect(planner.nextStop == 1)
+        #expect(planner.stopRows.map(\.done) == [false, false])
+        // The hours are those of the morning, too.
+        #expect(planner.stopRows.map(\.stayText) == ["1 h here, open until 3\(nb)AM", "1 h here, open until 5\(nb)AM"])
+        guard case .directions(let text, 1, "Bar", _) = planner.mainAction else { return #expect(Bool(false), "no directions to the first stop") }
+        #expect(text == "Directions to stop 1")
+        rig.pass(minutes: 15) // 00:10
+        #expect(!planner.dayOver)
+        #expect(planner.nextStop == 1)
+        rig.pass(minutes: 170) // 03:00
+        #expect(planner.dayOver)
+    }
+
+    @Test func aStopThatGoesOnPastMidnightDoesNotSay24Hours() async {
+        let rig = await Rig.withDay([
+            Fixtures.venue("kiosk", "Kiosk", hours: Fixtures.hours([("00:00", "24:00")], onDates: ["2026-12-25": []])),
+            Fixtures.venue("diner", "Diner", hours: Fixtures.hours([("00:00", "24:00")])),
+        ])
+        #expect(rig.planner.stopRows.map(\.stayText) == ["1 h here, open past midnight", "1 h here, open 24 hours"])
+    }
+
     @Test func longBeforeTheDayTheNextThingIsToShareIt() async {
         let rig = await Rig.withDay(), planner = rig.planner
         planner.setWhen(.local("\(Fixtures.date)T15:00"))
@@ -612,6 +642,24 @@ struct PlannerSharingTests {
         await settle()
         #expect(rig.api.madeLinks.count == 1)
         #expect(rig.api.pdfs.count == 1)
+    }
+
+    @Test func aLinkOrAPdfOfADayThatIsGoneIsNotHandedOver() async {
+        let rig = await Rig.withDay(), planner = rig.planner
+        let link = rig.api.madeLinks.wait(), pdf = rig.api.pdfs.wait()
+        planner.makeLink()
+        planner.savePdf()
+        await settle()
+        planner.clearDay()
+        rig.pick(Fixtures.maritime, Fixtures.design)
+        planner.openDay()
+        await settle()
+        #expect(rig.stopNames.count == 2)
+        link.resolve(CreatedPlanLink(id: "K7M2PQ4TXH", shareUrl: "https://odyssey.example/p/K7M2PQ4TXH", expiresAt: "2027-01-22T17:40:00Z"))
+        pdf.resolve(Data("%PDF".utf8))
+        await settle()
+        #expect(planner.handOver == nil)
+        #expect(!planner.linking && !planner.exporting)
     }
 
     @Test func aLinkOrAPdfThatDidNotWorkSaysSoAndCanBeTriedAgain() async throws {

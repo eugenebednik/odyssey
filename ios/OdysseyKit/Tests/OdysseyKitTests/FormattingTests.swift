@@ -13,6 +13,11 @@ struct FormattingTests {
         #expect(Format.distance(meters: meters, unit: .km) == text)
     }
 
+    @Test(arguments: [(3_240.0, "3.2 km"), (9_990, "10 km"), (17_400, "17 km"), (99_600, "100 km"), (123_000, "120 km"), (5_567_400, "5,570 km")])
+    func roughlyWhenItIsFar(meters: Double, text: String) {
+        #expect(Format.roughDistance(meters: meters, unit: .km) == text)
+    }
+
     // Under 0.1 mi it is feet, to the nearest 10.
     @Test(arguments: [(1609.344, "1 mi"), (800, "0.5 mi"), (161, "0.1 mi"), (160.5, "0.1 mi"), (158, "520 ft"), (100, "330 ft"), (1, "10 ft")])
     func imperial(meters: Double, text: String) {
@@ -171,6 +176,8 @@ struct FormattingTests {
     private let to = Coordinate(lat: 38.7139, lng: -9.1334)
 
     @Test func startWhereThePhoneIsSoThatNoPositionIsInTheLink() throws {
+        // Google Maps offers every way, a flight included.
+        #expect(try items(Format.directionsURL(to: MapPlace(to), mode: nil))["travelmode"] == nil)
         let sent = try items(Format.directionsURL(to: MapPlace(to, id: "ChIJabc"), mode: .walk))
         #expect(sent == ["api": "1", "destination": "38.7139,-9.1334", "destination_place_id": "ChIJabc", "travelmode": "walking"])
     }

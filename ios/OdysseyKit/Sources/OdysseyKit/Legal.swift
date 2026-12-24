@@ -199,7 +199,7 @@ public struct LegalContent: Codable, Sendable, Equatable {
         "Roman Javadyan",
         "Eugene Bednik"
       ],
-      "updated": "2026-12-23",
+      "updated": "2026-12-24",
       "year": 2026,
       "copyright": "© 2026 Roman Javadyan and Eugene Bednik. All rights reserved.",
       "contactUrl": "https://eugenebednik.com/#contact",
@@ -207,7 +207,7 @@ public struct LegalContent: Codable, Sendable, Equatable {
         "Odyssey plans a day out in three steps. Say it: tell it in your own words what you feel like doing, such as museums, a bike ride or somewhere to eat. Pick places: it shows what is open nearby at the time you choose, and you add the ones you like. Your day: it puts them in order, one loop out from where you start and back again, so that the way stays short and each place is still open when you get there.",
         "You can change the day by hand, open directions to the next stop, save the day as a PDF, or send it to friends as a link. The link works for 30 days, needs no account, and never shows where you start.",
         "All of that works without signing in, and while you plan our servers keep nothing of it. The places you picked, the finished day and where it starts, which can be where you are, stay in your own browser, or on your own phone if you use the app, so that a reload or closing the app does not lose them. They are kept until the day after, and you can clear them at any time.",
-        "Sign in and you can also start a group trip: send a link, and whoever joins can choose to put themselves on the map so the group can see where everyone is. Friends join with a name and need no account. Trips last 30 days and then delete themselves.",
+        "Sign in and you can also start a group trip: send a link, and whoever joins can choose to put themselves on the map so the group can see where everyone is. Friends join with a name and need no account. A trip has a last day. The moment it is over, nobody is shown on the map any more, and 30 days later the trip deletes itself.",
         "Built by Roman Javadyan and Eugene Bednik."
       ],
       "privacy": {
@@ -231,7 +231,7 @@ public struct LegalContent: Codable, Sendable, Equatable {
           },
           {
             "heading": "Group trips and sharing where you are",
-            "body": "A group trip is a link. Anyone holding it can open the trip, put in a name, and see the trip's map — so share it only with the people you mean to. The others in the trip see the name you put in. Joining does not share your position: that is a separate switch, off until you turn it on, and turning it off erases the position we hold rather than merely hiding it. While it is on, your device sends its position every few seconds so the others in that trip see you move; it does this only while Odyssey is open on your screen, never in the background. We keep exactly one position per person and overwrite it each time, so nobody — not the host, not us, not anyone who ever got hold of our database — can reconstruct your route. A position we have not heard updated for a few minutes stops being shown at all. A trip can also hold one day plan for everyone in it: its stops and times, and the name of who added it, but not where that person started from."
+            "body": "A group trip is a link. Anyone holding it can open the trip, put in a name, and see the trip's map — so share it only with the people you mean to. The others in the trip see the name you put in. Joining does not share your position: that is a separate switch, off until you turn it on, and turning it off erases the position we hold rather than merely hiding it. While it is on, your device sends its position every few seconds so the others in that trip see you move; it does this only while Odyssey is open on your screen, never in the background. We keep exactly one position per person and overwrite it each time, so nobody — not the host, not us, not anyone who ever got hold of our database — can reconstruct your route. A position we have not heard updated for a few minutes stops being shown at all. Sharing also stops by itself the moment the trip is over, for everyone at once, and the positions are erased then. A trip is over when its last day ends by the clock at the place, or, when the group is still out after midnight, at the end of the last stop. Whoever starts the trip sets the last day and can change it, and a day that someone adds for a later date moves it there. If a trip goes on after it was over, that puts nobody back on the map: each person has to turn sharing on again. Besides the last day and its time zone, a trip can hold one day plan for everyone in it: its stops and times, and the name of who added it, but not where that person started from."
           },
           {
             "heading": "Plans you share as a link",
@@ -243,7 +243,7 @@ public struct LegalContent: Codable, Sendable, Equatable {
           },
           {
             "heading": "Why we may use it",
-            "body": "The law asks us to name a reason, the lawful basis, for each thing we use. Answering a search uses your location because that is the service you asked for at that moment. An account exists to provide the features you signed in for. Sharing your position in a group trip rests on your consent: you give it by turning sharing on, and you withdraw it by turning sharing off, leaving the trip, or closing the app — each as easy as the other, and none of them harder than giving it in the first place. The day kept on your own device is there because you made it and would otherwise lose it. Your browser or phone asking whether to share location is a separate consent you give to your device, and you can withdraw it there at any time. Odyssey still works without location access: you can type a place instead."
+            "body": "The law asks us to name a reason, the lawful basis, for each thing we use. Answering a search uses your location because that is the service you asked for at that moment. An account exists to provide the features you signed in for. Sharing your position in a group trip rests on your consent: you give it by turning sharing on, and you withdraw it by turning sharing off, leaving the trip, or closing the app — each as easy as the other, and none of them harder than giving it in the first place. It ends by itself when the trip is over. The day kept on your own device is there because you made it and would otherwise lose it. Your browser or phone asking whether to share location is a separate consent you give to your device, and you can withdraw it there at any time. Odyssey still works without location access: you can type a place instead."
           },
           {
             "heading": "Who else sees it",
@@ -251,11 +251,11 @@ public struct LegalContent: Codable, Sendable, Equatable {
           },
           {
             "heading": "How long anything is kept",
-            "body": "A group trip and everything in it — the members, their names, their last positions — are deleted 30 days after the trip is created, automatically and whether or not anyone remembers. The host can end a trip sooner, which deletes it immediately, and leaving a trip, or deleting your account, removes your name and your last position from it at once. Your account stays until you delete it. A plan shared as a link is deleted 30 days after it is shared. Search answers, travel times and routes expire in about fifteen minutes, and the names of places in a day. The day kept on your own device goes at the end of the day after the one it is for, as described above. Review text from venues is never cached or stored. Server logs record that a request happened, not what it contained: Odyssey never puts coordinates into its own addresses or its logs."
+            "body": "The last positions in a group trip are erased when the trip is over. The trip and everything else in it — the members, their names, the day plan — are deleted 30 days after its last day, automatically and whether or not anyone remembers; if the last day changes, so does that date. A trip without a last day, such as one started in an older version of the app, is over and deleted 30 days after it was started. The host can end a trip sooner, which deletes it immediately, and leaving a trip, or deleting your account, removes your name and your last position from it at once. Your account stays until you delete it. A plan shared as a link is deleted 30 days after it is shared. Search answers, travel times and routes expire in about fifteen minutes, and the names of places in a day. The day kept on your own device goes at the end of the day after the one it is for, as described above. Review text from venues is never cached or stored. Server logs record that a request happened, not what it contained: Odyssey never puts coordinates into its own addresses or its logs."
           },
           {
             "heading": "Your rights",
-            "body": "Under the GDPR and similar laws you may ask for access to, correction of, or erasure of your personal data, and may object to its processing or ask for it to be restricted or ported. You can do the important ones yourself, immediately and without asking us: turn sharing off, leave a trip, clear your day, or delete your account in the Menu, under Your account — which erases the account, every trip you started with everyone's position inside it, and your name and position in the trips you joined, and cannot be undone. For anything else, write to us through the contact form at https://eugenebednik.com/#contact. You may also complain to your local data protection authority."
+            "body": "Under the GDPR and similar laws you may ask for access to, correction of, or erasure of your personal data, and may object to its processing or ask for it to be restricted or ported. You can do the important ones yourself, immediately and without asking us: turn sharing off, leave a trip, clear your day, or delete your account in the Menu, under Your account — which erases the account, every trip you started with everyone's position inside it, and your name and position in the trips you joined with that account or on that device, and cannot be undone. For anything else, write to us through the contact form at https://eugenebednik.com/#contact. You may also complain to your local data protection authority."
           },
           {
             "heading": "Children",
@@ -263,7 +263,7 @@ public struct LegalContent: Codable, Sendable, Equatable {
           },
           {
             "heading": "Changes and contact",
-            "body": "This version is from December 23, 2026. If the policy changes, Odyssey shows you the new version as soon as it could load it; without a connection you see the newest one your device has. The current one is always on the website. For any privacy question, or to exercise any of the rights above, write to us through the contact form at https://eugenebednik.com/#contact. We will answer within one month, as the GDPR requires."
+            "body": "This version is from December 24, 2026. If the policy changes, Odyssey shows you the new version as soon as it could load it; without a connection you see the newest one your device has. The current one is always on the website. For any privacy question, or to exercise any of the rights above, write to us through the contact form at https://eugenebednik.com/#contact. We will answer within one month, as the GDPR requires."
           }
         ]
       },
@@ -310,7 +310,7 @@ public struct LegalContent: Codable, Sendable, Equatable {
             "name": "Trip pass",
             "kind": "On your device · first-party",
             "purpose": "One per group trip you have joined or started, kept with the code of its link, and for the trip you last opened with its name. It tells the trip that you are the person who already joined, so that opening Odyssey again does not add you a second time, and it lets Odyssey show you the way back to the trip. It carries no position and grants nothing beyond that one trip.",
-            "retention": "Until the trip is over: Odyssey removes it the next time you open it after that. Sooner if you leave the trip, sign out, delete your account or clear your data."
+            "retention": "Until the trip is deleted, 30 days after its last day: Odyssey removes it the next time you open it after that. Sooner if you leave the trip, sign out, delete your account or clear your data."
           },
           {
             "name": "The trip you left",

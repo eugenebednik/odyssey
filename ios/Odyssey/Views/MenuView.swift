@@ -25,8 +25,8 @@ struct MenuView: View {
                 if planner.keptUntil != nil {
                     section("Your day") { KeptLine(planner: planner).padding(.vertical, 4) }
                 }
-                if let account = trips.account {
-                    section("Your account") { yours(account) }
+                if trips.isSignedIn {
+                    section("Your account") { yours(trips.account) }
                 } else {
                     section("Sign in") {
                         Text("Only needed to start a group trip.").odyLine().padding(.bottom, 10)
@@ -65,11 +65,11 @@ struct MenuView: View {
         section("Your group trips") {
             ForEach(others) { trip in
                 if trip.code != others.first?.code { Divider1() }
-                ListRow(symbol: "person.2", title: trip.name, detail: "\(Format.plural(trip.members.count, "person", "people")), until \(Format.lastDay(trip.expiresAt))") { open(trip.code) }
+                ListRow(symbol: "person.2", title: trip.name, detail: trips.line(of: trip)) { open(trip.code) }
             }
             if let opened {
                 if !others.isEmpty { Divider1() }
-                ListRow(symbol: "person.2", title: opened.name) { open(opened.code) }
+                ListRow(symbol: "person.2", title: opened.name, detail: trips.line(of: opened)) { open(opened.code) }
             }
             if let left {
                 if !others.isEmpty || opened != nil { Divider1() }
@@ -86,9 +86,10 @@ struct MenuView: View {
 
     // MARK: Account
 
-    private func yours(_ account: Account) -> some View {
+    /// Nil = there is a sign-in on this phone, and nobody could be asked yet whose it is.
+    private func yours(_ account: Account?) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("\(account.displayName), signed in with \(account.provider == "apple" ? "Apple" : "Google")").odyLine()
+            Text(account.map { "\($0.displayName), signed in with \($0.provider == "apple" ? "Apple" : "Google")" } ?? "You are signed in.").odyLine()
             Button("Sign out", action: signOut).buttonStyle(LinkButtonStyle())
             if planner.keptUntil != nil {
                 Text("This also clears the day kept on this \(DeviceName.current).").odyQuiet().padding(.top, -6).padding(.bottom, 6)
@@ -98,7 +99,7 @@ struct MenuView: View {
     }
 
     private func signOut() {
-        let inTrip = trips.trip != nil
+        let inTrip = trips.trip != nil || trips.opened != nil
         Task {
             await trips.signOut()
             planner.tell(Message(text: inTrip ? "You are signed out. Your group trip is closed on this \(DeviceName.current)." : "You are signed out.", seconds: 6))
@@ -159,7 +160,7 @@ struct DeleteAccountSheet: View {
     private func delete() {
         Task {
             await app.trips.deleteAccount()
-            if app.trips.account == nil, app.trips.error == nil { app.planner.tell(Message(text: "Your account is deleted.", seconds: 6)) }
+            if !app.trips.isSignedIn, app.trips.error == nil { app.planner.tell(Message(text: "Your account is deleted.", seconds: 6)) }
         }
     }
 }

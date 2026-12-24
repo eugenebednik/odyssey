@@ -100,8 +100,8 @@ button at the bottom is the next thing to do, and the map lies behind.
   start is the only thing that is never sent along with a day somebody shares.
 - **Group trips** (`/t/CODE`) and **days sent as a link** (`/p/ID`) open in the app through
   Associated Domains, for people without an account too. A trip that was open is found again when
-  Odyssey is opened again. Showing yourself on the map never starts by itself and ends when the app
-  is closed.
+  Odyssey is opened again. Showing yourself on the map never starts by itself, and ends when the
+  app is closed and at the moment the trip is over, wherever the phone is and with or without a signal.
 - **Signing in** (Apple or Google) is needed only to start a group trip. Deleting the account:
   Menu, *Delete my account*.
 - **Texts** — about, privacy, cookies and terms come from `GET /v1/legal`, at most once per launch,
@@ -113,7 +113,7 @@ button at the bottom is the next thing to do, and the map lies behind.
 | What | Where | How long |
 |---|---|---|
 | The day on screen, with the places picked and its start | one file in Application Support, `day.json`: readable only while the phone is unlocked, not in backups | until the day after it, or *Clear my day*, or signing out |
-| Passes of group trips, and code and name of the trip opened last | `UserDefaults` | until the trip is left or over |
+| Passes of group trips, and code, name and end of the trip opened last | `UserDefaults` | until the trip is left or deleted, 30 days after its last day |
 | The trip that was just left, to open it again | `UserDefaults` | until the next trip |
 | The sign-in | keychain, this device only | until signing out; one from an earlier install is forgotten |
 | Units, clock, °C or °F, how far | `UserDefaults` | until the app is deleted |

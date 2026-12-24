@@ -139,7 +139,7 @@ public final class PlanLinkModel {
 
     /// The stop the day is at, or due at next; the first one before it begins. Nil = it is over.
     public var nextIndex: Int? {
-        link.flatMap { DayPlanning.nextStopIndex($0.plan.stops, date: $0.plan.date, at: localNow) }
+        link.flatMap { DayPlanning.nextStopIndex($0.plan, at: localNow) }
     }
 
     public func rows(_ format: TimeFormat) -> [SharedStopRow] {
@@ -163,7 +163,7 @@ public final class PlanLinkModel {
     /// It is that day, by the clock at the place.
     private func isOn(_ plan: TripPlan) -> Bool {
         guard let date = plan.date else { return false }
-        return DayPlanning.minutes(into: date, at: localNow) >= 0 && !DayPlanning.hasPassed(plan.stops, date: date, at: localNow)
+        return DayPlanning.minutes(into: date, at: localNow) >= 0 && !DayPlanning.hasPassed(plan, at: localNow)
     }
 
     /// On the day itself the way to the next stop; else a day of one's own.

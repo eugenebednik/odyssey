@@ -422,6 +422,24 @@ struct PlannerUnderWayTests {
         #expect(!planner.dayChanged)
     }
 
+    /// Another time chosen while it is being put back: the stop comes along, and goes again when that
+    /// does not work.
+    @Test func anotherTimeWhileAStopIsPutBackKeepsTheDayAsItWas() async {
+        let rig = await marketLeftOut(), planner = rig.planner
+        let day = planner.day
+        rig.api.plans.wait()
+        planner.message?.action?.run()
+        await settle()
+        rig.api.plans.fail(APIError.offline)
+        planner.setWhen(.local("2026-12-24T10:00"))
+        await settle()
+        #expect(rig.lastPlan.stops.map(\.id) == [market.id, art.id, design.id])
+        #expect(planner.day == day)
+        #expect(rig.pickNames == [art.name, design.name])
+        #expect(!planner.dayChanged)
+        #expect(planner.message?.text == "That change didn't work. You seem to be offline. Your day is as it was.")
+    }
+
     /// From another place it is another day in any case, and "Try again" still means all of the stops.
     @Test func putBackFromAnotherPlaceAndTriedAgainItIsStillThere() async {
         let rig = await marketLeftOut(), planner = rig.planner
@@ -494,6 +512,21 @@ struct PlannerUnderWayTests {
         await settle()
         #expect(list.api.searches.last?.localTime == "\(Fixtures.date)T13:25")
         #expect(list.planner.message?.text == "1\(nb)PM has passed, so this is for now.")
+    }
+
+    @Test func aPassedTimeIsNotSaidAboutTheGroup() async {
+        let rig = await Rig.withList(), planner = rig.planner
+        planner.setWhen(.local("\(Fixtures.date)T13:00"))
+        rig.pass(minutes: 45)
+        let answer = rig.api.searches.wait()
+        planner.say("lunch")
+        // It arrives before the search has got that far.
+        planner.tell(Message(text: "Cara joined the trip."))
+        await settle()
+        #expect(planner.message?.text == "1\(nb)PM has passed, so this is for now.")
+        #expect(planner.message?.own == true)
+        answer.resolve(Fixtures.response())
+        await settle()
     }
 
     @Test func aStoppedPlanSaysSo() async {

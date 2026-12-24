@@ -26,7 +26,7 @@ extension PlannerModel {
 
     /// The number of the stop the day is at, or due at next. Nil = all of them are over.
     public var nextStop: Int? {
-        day.flatMap { DayPlanning.nextStopIndex($0.response.stops, date: $0.response.date, at: localNow) }.map { $0 + 1 }
+        day.flatMap { DayPlanning.nextStopIndex($0.response, at: localNow) }.map { $0 + 1 }
     }
 
     /// The place a day starts from, by its latest name.
@@ -39,7 +39,7 @@ extension PlannerModel {
     /// Its date has passed, and one would be back by now.
     public var dayOver: Bool {
         guard let day, day.response.date < today else { return false }
-        let last = DayPlanning.timeline(day.response.stops).last?.depart ?? 0
+        let last = DayPlanning.timeline(day.response).last?.depart ?? 0
         var back = HoursLogic.minutes(day.response.endTime) ?? 0
         while back < last { back += 1440 }
         return DayPlanning.minutes(into: day.response.date, at: localNow) >= back
@@ -58,7 +58,7 @@ extension PlannerModel {
     var doneStops: Set<String> {
         guard let day, !notSetOff else { return [] }
         let now = DayPlanning.minutes(into: day.response.date, at: localNow)
-        return Set(zip(day.response.stops, DayPlanning.timeline(day.response.stops)).filter { $0.1.depart <= now }.map(\.0.id))
+        return Set(zip(day.response.stops, DayPlanning.timeline(day.response)).filter { $0.1.depart <= now }.map(\.0.id))
     }
 
     // MARK: Working it out
@@ -86,6 +86,8 @@ extension PlannerModel {
     /// `anew`: the day begins now. `putBack`: also the stops that are over, because somebody wants them.
     func plan(from: PlanFrom, anew: Bool = false, putBack: LeftOut? = nil) {
         guard place != nil, canPlan else { return }
+        // Another time chosen while they are being put back: they still are.
+        let putBack = putBack ?? (dayWork == .making ? planHow.putBack : nil)
         planHow = (anew, putBack)
         cancelEditRequest()
         planAbort?.abort()
@@ -97,30 +99,11 @@ extension PlannerModel {
         dismissMessage()
         startSlow()
         let wanted = (when: when, dayMode: dayMode)
-        let passed = dropPastTime()
-        // What was made by hand is put back with the stop: the order, the stays and what was said of it.
-        let old = putBack?.day ?? day, taps = putBack == nil ? draft : putBack?.draft
-        let started = day?.started == true
-        if let putBack { picks = putBack.picks }
-        // Who is under way goes on from here: what is over is not planned a second time.
-        let over = putBack != nil || anew || when != .now ? [] : doneStops
-        let done = picks.filter { over.contains($0.id) }
-        let left = done.count < picks.count ? done : []
-        let places = picks.filter { !left.contains($0) }
-        // The order the person made, with what they tapped a moment ago in it.
-        let order = taps?.order ?? old?.response.stops.map(\.id) ?? []
-        let own = taps != nil || old?.own == true
-        let stays = taps?.dwell ?? old?.dwell ?? [:]
-        announcement = "Putting your \(Format.plural(places.count, "place")) in order"
         let explain: @MainActor (ApiFailure) -> Void = { [weak self] in self?.dayError = $0 }
         let again: @MainActor () -> Void = { [weak self] in
             self?.when = wanted.when
             self?.dayMode = wanted.dayMode
             self?.plan(from: .day, anew: anew, putBack: putBack)
-        }
-        let what = left.count == 1 ? "\(left[0].name) is done, so I left it out." : "\(left.count) stops are done, so I left them out."
-        let leftOut = left.isEmpty ? nil : old.map {
-            LeftOut(picks: picks, day: $0, draft: taps, text: what, link: left.count == 1 ? "Put it back" : "Put them back")
         }
 
         abort.task = Task {
@@ -132,6 +115,25 @@ extension PlannerModel {
             }
             await zoneReady()
             guard !abort.aborted, let at = place else { return }
+            let passed = dropPastTime()
+            // What was made by hand is put back with the stop: the order, the stays and what was said of it.
+            let old = putBack?.day ?? day, taps = putBack == nil ? draft : putBack?.draft
+            let started = day?.started == true
+            if let putBack { picks = putBack.picks }
+            // Who is under way goes on from here: what is over is not planned a second time.
+            let over = putBack != nil || anew || when != .now ? [] : doneStops
+            let done = picks.filter { over.contains($0.id) }
+            let left = done.count < picks.count ? done : []
+            let places = picks.filter { !left.contains($0) }
+            // The order the person made, with what they tapped a moment ago in it.
+            let order = taps?.order ?? old?.response.stops.map(\.id) ?? []
+            let own = taps != nil || old?.own == true
+            let stays = taps?.dwell ?? old?.dwell ?? [:]
+            announcement = "Putting your \(Format.plural(places.count, "place")) in order"
+            let what = left.count == 1 ? "\(left[0].name) is done, so I left it out." : "\(left.count) stops are done, so I left them out."
+            let leftOut = left.isEmpty ? nil : old.map {
+                LeftOut(picks: picks, day: $0, draft: taps, text: what, link: left.count == 1 ? "Put it back" : "Put them back")
+            }
             let asked = chosen
             let basis = basis(at: at.coordinate, with: places)
             let dwell = stays.filter { basis.ids.contains($0.key) }
@@ -420,8 +422,8 @@ extension PlannerModel {
             do {
                 let made = try await api.createPlanLink(title: title, plan: TripPlan(day.response, timeZone: day.basis.zone ?? zone))
                 guard let url = URL(string: made.shareUrl) else { throw APIError(code: "decoding_failed", status: 200) }
-                // Cleared, or signed out, while it was being made.
-                guard self.day != nil else { return }
+                // Cleared, or another day by now, while it was being made.
+                guard self.day?.response == day.response else { return }
                 let link = DayLink(url: url, until: Format.lastDay(made.expiresAt, in: deviceTimeZone))
                 self.link = (link, day.response)
                 handOver = .link(link)
@@ -443,7 +445,7 @@ extension PlannerModel {
             defer { exporting = false }
             do {
                 let data = try await api.planPdf(request)
-                guard self.day != nil else { return }
+                guard self.day?.response == day.response else { return }
                 // Our own name for it: what the server calls it is nothing to build a path from.
                 handOver = .pdf(data: data, filename: "odyssey-day-\(day.response.date).pdf")
             } catch {

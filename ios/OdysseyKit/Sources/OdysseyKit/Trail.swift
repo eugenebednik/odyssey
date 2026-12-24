@@ -12,7 +12,7 @@ public enum Screen: String, Codable, CaseIterable, Sendable {
 
 /// Everything that lies over a screen. Those of a group trip are here too: Back closes them alike.
 public enum Sheet: String, Codable, CaseIterable, Sendable {
-    case `where`, when, reach, mode, newDay, share, sent, signIn, tripName, menu
+    case `where`, when, reach, mode, newDay, share, sent, signIn, tripName, lastDay, menu
     case deleteAccount, leaveTrip, endTrip, removePlan
 }
 

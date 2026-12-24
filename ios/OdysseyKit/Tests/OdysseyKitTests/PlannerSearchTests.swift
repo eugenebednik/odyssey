@@ -362,15 +362,43 @@ struct PlannerTimeTests {
         #expect(rig.api.searches.count == 1)
     }
 
-    @Test func aChosenTimeNeedsNoZoneAndNeitherDoesWhereThePhoneIs() async {
-        let typed = Rig()
-        typed.api.contexts.hang()
-        typed.planner.setPlace(Fixtures.lisbon)
-        typed.planner.setWhen(.local("2026-12-24T10:00"))
-        typed.planner.say("museums")
+    /// 4 PM is over in Lisbon and still to come by this phone's clock, 12:40.
+    @Test func aChosenTimeIsNotJudgedByTheWrongClock() async {
+        let rig = Rig(), planner = rig.planner
+        let zone = rig.api.contexts.wait()
+        planner.setPlace(Fixtures.lisbon)
+        planner.setWhen(.local("\(Fixtures.date)T16:00"))
+        planner.say("museums")
         await settle()
-        #expect(typed.api.searches.last?.localTime == "2026-12-24T10:00")
+        #expect(rig.api.searches.count == 0)
+        zone.resolve(Fixtures.context(zone: Fixtures.lisbonZone))
+        await settle()
+        #expect(rig.api.searches.last?.localTime == "\(Fixtures.date)T17:40")
+        #expect(planner.message?.text == "4\(nb)PM has passed, so this is for now.")
 
+        // The other way round, for the day as well: 10 AM is over here, and still to come in Honolulu.
+        let honolulu = LocationResult(label: "Waikiki · Honolulu", city: "Honolulu", lat: 21.28, lng: -157.83)
+        for answer in ["Pacific/Honolulu", nil] {
+            let far = Rig(), planner = far.planner
+            far.api.contexts.hang()
+            planner.setPlace(honolulu)
+            #expect(planner.setWhen(.local("\(Fixtures.date)T10:00")))
+            let late = far.api.contexts.wait()
+            planner.say("museums")
+            await settle()
+            if answer != nil { late.resolve(Fixtures.context(zone: answer)) }
+            await far.timers.advance(PlannerModel.zoneWait)
+            #expect(far.api.searches.last?.localTime == "\(Fixtures.date)T10:00")
+            far.pick(Fixtures.art, Fixtures.design)
+            planner.openDay()
+            await far.timers.advance(PlannerModel.zoneWait)
+            #expect(far.lastPlan.localTime == "\(Fixtures.date)T10:00")
+            #expect(planner.when == .local("\(Fixtures.date)T10:00"))
+            #expect(planner.message == nil)
+        }
+    }
+
+    @Test func whereThePhoneIsNeedsNoZone() async {
         let phone = Rig(permission: .granted)
         phone.api.contexts.hang()
         phone.planner.say("museums")

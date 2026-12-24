@@ -19,11 +19,11 @@ struct DayTimesTests {
     private let late = [stop("22:30", "23:40"), stop("23:55", "00:50"), stop("01:10", "02:00")]
 
     private func next(_ stops: [TripStop], _ date: String?, _ now: String) throws -> Int? {
-        DayPlanning.nextStopIndex(stops, date: date, at: try #require(WallClock(string: now)))
+        DayPlanning.nextStopIndex(TripPlan(date: date, stops: stops), at: try #require(WallClock(string: now)))
     }
 
     @Test func onlyGoForward() throws {
-        let times = DayPlanning.timeline(late)
+        let times = DayPlanning.timeline(TripPlan(stops: late))
         #expect(times.map(\.arrive) == [1350, 1435, 1510])
         #expect(times.map(\.depart) == [1420, 1490, 1560])
         #expect(DayPlanning.minutes(into: Fixtures.date, at: try #require(WallClock(string: "2026-12-24T00:30"))) == 1470)
@@ -38,10 +38,25 @@ struct DayTimesTests {
         #expect(try next(late, Fixtures.date, now) == index)
     }
 
+    /// The first stop is on the next morning already, which only the time to set off tells.
+    @Test func aDayThatSetsOffBeforeMidnightIsReadRight() throws {
+        let night = TripPlan(date: Fixtures.date, startTime: "23:55", stops: [stop("00:05", "01:05"), stop("01:15", "02:15")])
+        #expect(DayPlanning.timeline(night).map(\.arrive) == [1445, 1515])
+        #expect(DayPlanning.timeline(night).map(\.depart) == [1505, 1575])
+        func at(_ time: String) throws -> WallClock { try #require(WallClock(string: time)) }
+        #expect(DayPlanning.nextStopIndex(night, at: try at("2026-12-23T23:55")) == 0)
+        #expect(DayPlanning.nextStopIndex(night, at: try at("2026-12-24T01:05")) == 1)
+        #expect(!DayPlanning.hasPassed(night, at: try at("2026-12-24T00:10")))
+        #expect(DayPlanning.hasPassed(night, at: try at("2026-12-24T03:00")))
+    }
+
     @Test func aDayWithoutADateIsTonightsUntilTheNightIsNearerThanTheNextEvening() throws {
         #expect(try next(late, nil, "2026-12-24T00:30") == 1)
         #expect(try next(late, nil, "2026-12-24T03:00") == nil)
         #expect(try next(late, nil, "2026-12-24T18:00") == 0)
+        // The next evening begins when it sets off, not at its first stop.
+        let night = TripPlan(startTime: "22:00", stops: [stop("00:30", "02:30")])
+        #expect(DayPlanning.nextStopIndex(night, at: try #require(WallClock(string: "2026-12-24T12:20"))) == 0)
     }
 
     @Test func stopsWithoutTimesAreNeverOverAndNoStopsAreNoNextOne() throws {

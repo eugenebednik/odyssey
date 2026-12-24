@@ -46,6 +46,10 @@ public struct TripMember: Codable, Sendable, Equatable, Identifiable {
 
     /// Beside the name.
     public var status: String { position != nil ? "On the map" : "Not on the map" }
+
+    var offTheMap: TripMember {
+        TripMember(id: id, displayName: displayName, isHost: isHost, isYou: isYou, sharing: false, position: nil)
+    }
 }
 
 /// One stop of a day a trip is sharing, or of one sent as a link.
@@ -105,6 +109,11 @@ public struct TripPlan: Codable, Sendable, Equatable {
             )
         })
     }
+
+    /// The same day on that clock, unless it is on one of its own.
+    func on(clockOf zone: TimeZone) -> TripPlan {
+        TripPlan(date: date, mode: mode, timeZone: timeZone ?? zone.identifier, startTime: startTime, stops: stops)
+    }
 }
 
 /// A member's own way to where the group is going.
@@ -143,11 +152,23 @@ public struct Trip: Codable, Sendable, Equatable, Identifiable {
     public let code: String
     public let name: String
     public let shareUrl: String
+    /// When it is deleted, and every pass to it with it.
     public let expiresAt: String
+    /// "2026-12-28". A date at the place, so it reads the same in every country. Nil = none was set.
+    public internal(set) var lastDay: String?
+    /// The zone that date is in.
+    public internal(set) var timeZone: String?
+    /// The moment it is over, for everybody at once. The server works it out; to be measured against
+    /// `now`.
+    public internal(set) var endsAt: Date?
+    /// That moment had passed when the server answered.
+    public internal(set) var over: Bool?
+    /// The server's time as it answered: a phone's own clock may be wrong.
+    public internal(set) var now: Date?
     public let youAreHost: Bool
     /// Absent on older responses, so decoding must not depend on it.
     public let sharedPlan: SharedPlan?
-    public let members: [TripMember]
+    public internal(set) var members: [TripMember]
 
     public var id: String { code }
 
@@ -157,12 +178,28 @@ public struct Trip: Codable, Sendable, Equatable, Identifiable {
     public var you: TripMember? { members.first(where: { $0.isYou }) }
 
     public var shareURL: URL? { URL(string: shareUrl) }
+
+    /// The trip once it is over: nobody is on its map.
+    var ended: Trip {
+        var trip = self
+        trip.over = true
+        trip.members = members.map(\.offTheMap)
+        return trip
+    }
 }
 
 /// Joining or creating hands back the pass that proves membership on later calls.
 public struct TripResponse: Codable, Sendable, Equatable {
     public let trip: Trip
     public let tripToken: String
+}
+
+/// Every other answer that carries the trip. `tripToken` is a new pass, to be kept in place of the
+/// old one: the day the trip is deleted has moved, and a pass ends with it. Nil = the old one is
+/// still right.
+public struct TripAnswer: Codable, Sendable, Equatable {
+    public let trip: Trip
+    public var tripToken: String?
 }
 
 /// What the sign-in endpoint hands back: a session token that carries the account.

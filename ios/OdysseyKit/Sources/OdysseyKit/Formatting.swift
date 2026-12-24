@@ -132,6 +132,13 @@ public enum Format {
         }
     }
 
+    /// For somebody who is far away: `17 km`, `5,570 km`.
+    public static func roughDistance(meters: Double, unit: DistanceUnit) -> String {
+        let far = meters / unit.metersPerUnit
+        if far < 10 { return distance(meters: meters, unit: unit) }
+        return "\(grouped(far < 100 ? Int(far.rounded()) : Int((far / 10).rounded()) * 10)) \(unit.rawValue)"
+    }
+
     /// `45 min`, `1 h`, `1 h 15 min`
     public static func minutes(_ minutes: Int) -> String {
         let total = max(0, minutes)
@@ -255,8 +262,9 @@ public enum Format {
     }
 
     /// Google Maps directions. Without `from` Google starts where the phone is, which is what
-    /// somebody on the way wants, and keeps their position out of the link.
-    public static func directionsURL(to: MapPlace, mode: TravelMode, from: MapPlace? = nil) -> URL? {
+    /// somebody on the way wants, and keeps their position out of the link. Without `mode` it offers
+    /// every way of travelling, a flight included.
+    public static func directionsURL(to: MapPlace, mode: TravelMode?, from: MapPlace? = nil) -> URL? {
         func text(_ at: Coordinate) -> String { "\(at.lat),\(at.lng)" }
         var items = [URLQueryItem(name: "api", value: "1")]
         if let from {
@@ -265,7 +273,7 @@ public enum Format {
         }
         items.append(URLQueryItem(name: "destination", value: text(to.coordinate)))
         if let id = to.placeID { items.append(URLQueryItem(name: "destination_place_id", value: id)) }
-        items.append(URLQueryItem(name: "travelmode", value: mode.googleMapsValue))
+        if let mode { items.append(URLQueryItem(name: "travelmode", value: mode.googleMapsValue)) }
         var components = URLComponents(string: "https://www.google.com/maps/dir/")
         components?.queryItems = items
         return components?.url

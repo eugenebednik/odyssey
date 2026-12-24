@@ -117,7 +117,7 @@ extension PlannerModel {
 
     private func onArrival(_ id: String, in plan: DayPlan) -> PlaceStatus? {
         guard let index = plan.stops.firstIndex(where: { $0.id == id }) else { return nil }
-        return status(of: id, on: plan.date, at: DayPlanning.timeline(plan.stops)[index].arrive)
+        return status(of: id, on: plan.date, at: DayPlanning.timeline(plan)[index].arrive)
     }
 
     /// Not one of them can be visited when one would get there.
@@ -151,7 +151,7 @@ extension PlannerModel {
         let plan = day.response
         let doneStops = doneStops, nothingOpen = nothingOpen, linkStart = linkStart
         let stops = Dictionary(plan.stops.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let times = Dictionary(zip(plan.stops.map(\.id), DayPlanning.timeline(plan.stops)), uniquingKeysWith: { first, _ in first })
+        let times = Dictionary(zip(plan.stops.map(\.id), DayPlanning.timeline(plan)), uniquingKeysWith: { first, _ in first })
         let order = (draft?.order ?? plan.stops.map(\.id)).filter { stops[$0] != nil }
         func changedStay(_ id: String) -> Bool { draft != nil && draft?.dwell[id] != day.dwell[id] }
         // Any change before a stop moves its times. A shorter day (the last stop taken out) moves none.
@@ -190,7 +190,7 @@ extension PlannerModel {
         switch status.kind {
         case .closed, .later: return ""
         case .unknown: return ", hours unknown"
-        case .open, .soon: return status.closes.map { ", open until \(clockText($0))" } ?? ", open 24 hours"
+        case .open, .soon: return status.closes.map { ", open until \(clockText($0))" } ?? (status.neverCloses ? ", open 24 hours" : ", open past midnight")
         }
     }
 
@@ -318,12 +318,12 @@ extension PlannerModel {
         if dayChanged { return .update(text: "Update my day · \(Format.plural(picks.count, "place"))") }
         if dayOver { return .newDay(text: "Plan a new day") }
         let plan = day.response
-        if case .hosting(let theirs) = groupPlan, dayWork == .none, !DayPlanning.isSame(plan, as: theirs) {
+        if case .hosting(let theirs) = groupPlan, dayWork == .none, !DayPlanning.isLongBefore(plan.date, theirs), !DayPlanning.isSame(plan, as: theirs) {
             return .sendToGroup(text: "Send the new day to the group")
         }
         let now = DayPlanning.minutes(into: plan.date, at: localNow)
         guard let number = nextStop else {
-            if now - (DayPlanning.timeline(plan.stops).last?.depart ?? 0) < Self.homewardMinutes {
+            if now - (DayPlanning.timeline(plan).last?.depart ?? 0) < Self.homewardMinutes {
                 return .directionsBack(
                     text: "Directions back to \(start.shortName ?? "the start")",
                     url: Format.directionsURL(to: MapPlace(start.coordinate), mode: plan.mode)

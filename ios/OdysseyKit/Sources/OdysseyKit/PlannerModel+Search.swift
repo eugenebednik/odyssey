@@ -263,8 +263,9 @@ extension PlannerModel {
             if !abort.aborted { await zoneReady() }
             guard !abort.aborted, let place else { return }
             if let passed = dropPastTime() {
-                // "New day in Lisbon." stands there already, with its Undo.
-                if var said = message {
+                // "New day in Lisbon." stands there already, with its Undo. One about the group is about
+                // something else.
+                if var said = message, said.own {
                     said.text += " \(passed)"
                     tell(said)
                 } else {
@@ -393,6 +394,18 @@ extension PlannerModel {
         if isPicked(venue.id) {
             let before = picks, ground = ground
             picks = before.filter { $0.id != venue.id }
+            // An old day without places is nothing to update with places from somewhere else.
+            if picks.isEmpty, let day {
+                let base = editBase ?? Before(day: day, picks: before)
+                cancelEditRequest()
+                editBase = nil
+                draft = nil
+                self.day = nil
+                return tell(Message(text: "\(venue.name) taken out. Your day is empty.", undo: { [weak self] in
+                    self?.putBack(ground)
+                    self?.putBack(base, showIt: false)
+                }, own: true))
+            }
             // Its row goes with it, when it is in no list on screen: nothing but this brings it back.
             if screen != .pick || shown?.venues.contains(where: { $0.id == venue.id }) != true {
                 tell(Message(text: "\(venue.name) taken out.", undo: { [weak self] in

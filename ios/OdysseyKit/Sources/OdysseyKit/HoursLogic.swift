@@ -12,22 +12,25 @@ public struct PlaceStatus: Sendable, Equatable {
     public var date: String
     /// `HH:mm`, for `later`.
     public var opens: String?
-    /// `HH:mm`: when it closes or, for `closed`, since when it is. Nil = open 24 hours, or closed
-    /// all day.
+    /// `HH:mm`: when it closes or, for `closed`, since when it is. Nil = not today and not tomorrow,
+    /// or closed all day.
     public var closes: String?
+    /// Open around the clock on every day that is known, not only today and tomorrow.
+    public var neverCloses: Bool
 
-    public init(kind: StatusKind, date: String, opens: String? = nil, closes: String? = nil) {
+    public init(kind: StatusKind, date: String, opens: String? = nil, closes: String? = nil, neverCloses: Bool = false) {
         self.kind = kind
         self.date = date
         self.opens = opens
         self.closes = closes
+        self.neverCloses = neverCloses
     }
 
     /// `today` is the date at the place now: "Closed today" is not for another day.
     public func text(today: String, _ format: TimeFormat) -> String {
         let closes = closes.map { Format.clock($0, format) }
         switch kind {
-        case .open: return closes.map { "Open until \($0)" } ?? "Open 24 hours"
+        case .open: return closes.map { "Open until \($0)" } ?? (neverCloses ? "Open 24 hours" : "Open past midnight")
         case .soon: return "Closes soon, at \(closes ?? "")"
         case .later: return "Opens at \(opens.map { Format.clock($0, format) } ?? ""), closes \(closes ?? "")"
         case .closed:
@@ -86,14 +89,19 @@ public enum HoursLogic {
             ?? hours.usual?.first { $0.weekday == CalendarDay.weekday(of: date) }?.windows
     }
 
-    /// The day before or after, from the same list as the day itself: a holiday beats the ordinary
-    /// week on both sides.
-    private static func neighbour(_ hours: Hours, of date: String, _ days: Int) -> [HoursWindow] {
-        let other = CalendarDay.adding(days, to: date)
+    /// The day before, from the same list as the day itself: a holiday beats the ordinary week.
+    private static func dayBefore(_ hours: Hours, _ date: String) -> [HoursWindow] {
+        let other = CalendarDay.adding(-1, to: date)
         if let week = hours.week, week.contains(where: { $0.date == date }) {
             return week.first { $0.date == other }?.windows ?? []
         }
         return windows(hours, on: other) ?? []
+    }
+
+    /// Said of all the days that can be asked about next, so it has to be true of each of them.
+    private static func neverCloses(_ hours: Hours) -> Bool {
+        let known = (hours.week ?? []).map(\.windows) + (hours.usual ?? []).map(\.windows)
+        return known.isEmpty ? hours.alwaysOpen : known.allSatisfy { spans($0).contains { $0.open == 0 && $0.close >= minutesPerDay } }
     }
 
     /// Whether a place is open on `date` at `minutes` after midnight, by the clock at the place.
@@ -103,23 +111,26 @@ public enum HoursLogic {
             PlaceStatus(kind: kind, date: date, opens: opens.map(clockText), closes: closes.map(clockText))
         }
 
+        let open = PlaceStatus(kind: .open, date: date, neverCloses: neverCloses(hours))
         // The date's own hours come first: a place that never closes can be shut on a holiday.
-        guard let windows = windows(hours, on: date) else { return status(hours.alwaysOpen ? .open : .unknown) }
-        if hours.alwaysOpen, spans(windows).contains(where: { $0.open == 0 && $0.close >= minutesPerDay }) { return status(.open) }
+        guard let windows = windows(hours, on: date) else { return hours.alwaysOpen ? open : status(.unknown) }
+        if open.neverCloses { return open }
 
         // The night before can still be going on: a bar that closes at 2 is open at 1.
-        let lastNight = spans(neighbour(hours, of: date, -1))
+        let lastNight = spans(dayBefore(hours, date))
             .map { Span(open: $0.open - minutesPerDay, close: $0.close - minutesPerDay) }
             .filter { $0.close > 0 }
         let all = lastNight + spans(windows)
 
         if let current = all.filter({ minutes >= $0.open && minutes < $0.close }).max(by: { $0.close < $1.close }) {
             var close = current.close
-            // Midnight is not the end where the next day begins open.
-            if close == minutesPerDay, let goesOn = spans(neighbour(hours, of: date, 1)).first(where: { $0.open == 0 }) {
+            // Midnight is not the end where the next day begins open. After the last dated day that is
+            // the ordinary week's.
+            let tomorrow = HoursLogic.windows(hours, on: CalendarDay.adding(1, to: date)) ?? []
+            if close == minutesPerDay, let goesOn = spans(tomorrow).first(where: { $0.open == 0 }) {
                 close += goesOn.close
             }
-            if close >= 2 * minutesPerDay { return status(.open) }
+            if close >= 2 * minutesPerDay { return open }
             return status(close - minutes <= closingSoonMinutes ? .soon : .open, closes: close)
         }
 

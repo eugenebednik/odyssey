@@ -56,12 +56,25 @@ struct HoursLogicTests {
     @Test func shutOnAHolidayAlsoWhenItNeverClosesOtherwise() throws {
         var hours = Fixtures.hours([("00:00", "24:00")], onDates: ["2026-12-25": []])
         hours.alwaysOpen = true
-        #expect(says(hours, at(12)) == "Open 24 hours")
+        #expect(says(hours, at(12)) == "Open past midnight")
         let christmas = try #require(WallClock(string: "2026-12-25T12:00"))
         #expect(HoursLogic.status(hours, at: christmas).kind == .closed)
         let stop = PlanRequestStop(venue: Fixtures.venue(hours: hours), at: christmas)
         #expect(!stop.hours.alwaysOpen)
         #expect(stop.hours.status == .closed)
+    }
+
+    @Test func openPastMidnightIsNotOpen24Hours() {
+        // Around the clock today and tomorrow, and shut the day after.
+        let kiosk = Fixtures.hours([("00:00", "24:00")], onDates: ["2026-12-25": []])
+        #expect(says(kiosk, at(12)) == "Open past midnight")
+        #expect(says(kiosk, at(12), on: "2026-12-24") == "Open until 12 AM")
+        // The day after the last dated one is the ordinary week's.
+        #expect(says(kiosk, at(12), on: "2026-12-29") == "Open past midnight")
+        // Shut every Sunday, and nothing in the dated week says so.
+        var weekly = Fixtures.hours([("00:00", "24:00")], onWeekdays: [7: []])
+        weekly.week = weekly.week?.filter { !$0.windows.isEmpty }
+        #expect(says(weekly, at(12)) == "Open past midnight")
     }
 
     @Test func aDayInTwoHalves() {

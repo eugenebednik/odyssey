@@ -192,15 +192,11 @@ struct DayBar: View {
     private func tellGroup() {
         guard let day = planner.day, let title = planner.dayTexts?.title, !trips.busy else { return }
         planner.dismissMessage()
-        // The trip itself says it when one day takes the place of another.
-        let first = trips.hosted?.sharedPlan == nil
         Task {
-            await trips.sharePlan(title: title, plan: TripPlan(day.response, timeZone: day.basis.zone ?? planner.zone))
+            await trips.sharePlan(title: title, plan: TripPlan(day.response, timeZone: day.basis.zone ?? planner.zone), said: TripModel.groupSeesIt)
             if let error = trips.error {
                 trips.dismissError()
                 planner.tell(Message(text: error, retry: tellGroup))
-            } else if first, trips.trip?.sharedPlan != nil {
-                planner.tell(Message(text: "The group sees this day now.", seconds: 6))
             }
         }
     }

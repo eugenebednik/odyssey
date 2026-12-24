@@ -12,6 +12,8 @@ import Observation
 //    (`resumeSharing`), but only when the person turned it on since the app was started: starting
 //    Odyssey never starts it.
 //  - Switching sharing off erases the position on the server rather than just stopping the sends.
+//  - The moment the trip is over nobody is on the map any more, and nothing is sent: by itself, on
+//    any screen, with or without a signal. Nothing but the person's own hand turns it on again.
 
 /// What a trip needs to know from the planner, and tells it. `PlannerModel` in the app.
 @MainActor
@@ -21,6 +23,7 @@ public protocol TripSurroundings: AnyObject {
     /// On foot or by car: what a member starts with.
     var mode: TravelMode { get }
     var timeFormat: TimeFormat { get }
+    var units: UnitSystem { get }
     /// The one message strip of the app.
     func tell(_ message: Message)
     /// Signing out hands the phone to whoever is next: the day in it goes too.
@@ -41,8 +44,10 @@ public struct TripCard: Equatable, Sendable {
     public var isNext: Bool
     /// "The group is there 2:21 – 3:06 PM."
     public var time: String?
-    /// "12 min walk for you."
+    /// "12 min walk for you.", or "You're about 5,570 km away."
     public var way: String?
+    /// Too far to walk or drive to it today, or there is no way at all.
+    public var far = false
     public var directions: URL?
 
     public var number: Int { index + 1 }
@@ -63,9 +68,28 @@ public final class TripModel {
     /// The way to the group is measured again once the person is this far from where it was measured.
     nonisolated static let newRouteMeters = 100.0
     nonisolated static let messageSeconds = 6
+    /// Longer than this, a time says less than how far away somebody is.
+    nonisolated static let farMinutes = 180
 
+    /// Said to the host who sends a day.
+    public nonisolated static let groupSeesIt = "The group sees this day now."
+    nonisolated static let offAtTheEnd = "The trip is over, so you're off the map."
     // Says what happened and what to do about it. It is no fault in Odyssey.
     nonisolated static let noPositionInTime = "I couldn't find where you are, so nobody sees you. Check that location is switched on for this phone, then try again."
+
+    /// This phone's place in a trip. The server can hand out a new pass for it while a question is on
+    /// its way.
+    private final class Seat {
+        let code: String
+        var pass: String
+        /// This phone took them off at the end of the trip. The server has to agree.
+        var tookOff = false
+
+        init(_ code: String, _ pass: String) {
+            self.code = code
+            self.pass = pass
+        }
+    }
 
     /// What went wrong, and what it was about: only the same thing working again makes it old news.
     struct Trouble {
@@ -81,8 +105,10 @@ public final class TripModel {
     // MARK: State
 
     public private(set) var account: Account?
+    /// A sign-in is kept on this phone. Whose it is may not be known yet: nobody could be asked.
+    private var holdsSignIn = false
     public private(set) var trip: Trip? { didSet { if trip != oldValue { onChange?() } } }
-    /// The trip opened last. It outlives the app, until the trip is left or over.
+    /// The trip opened last. It outlives the app, until the trip is left or deleted.
     public private(set) var opened: KnownTrip? { didSet { if opened != oldValue { onChange?() } } }
     public private(set) var myTrips: [Trip] = []
     /// This phone is sending where you are, or about to.
@@ -103,6 +129,8 @@ public final class TripModel {
     public private(set) var joining: String?
     /// The link that was opened leads nowhere (any more).
     public private(set) var dead = false
+    /// It was still going on when it was deleted: that was the host.
+    public private(set) var endedByHost = false
     /// A link is being looked into: who this is, and whether they are in the trip already.
     public private(set) var opening = false
     /// The trip's own screen is up. Leaving it leaves the trip running.
@@ -128,6 +156,8 @@ public final class TripModel {
     private var reachedAt: Date?
     private var heardAt = Date.distantPast
     private var clock: Date
+    /// How far the server's clock is ahead of this phone's, which may be wrong.
+    private var ahead: TimeInterval = 0
     /// When the position was sent that was on the map already as this trip was opened here.
     private var oldAt: String?
     private var latest: DeviceFix?
@@ -145,9 +175,10 @@ public final class TripModel {
     @ObservationIgnored private let surroundings: any TripSurroundings
     @ObservationIgnored private let deviceTimeZone: TimeZone
 
-    @ObservationIgnored private var pass: String?
+    @ObservationIgnored private var seat: Seat?
     @ObservationIgnored private var watch: LocationWatch?
     @ObservationIgnored private var refreshTimer: Waiting?
+    @ObservationIgnored private var endTimer: Waiting?
     @ObservationIgnored private var pingTimer: Waiting?
     @ObservationIgnored private var fixDeadline: Waiting?
     /// Odyssey is not on screen: whatever answer still comes in, nothing starts now.
@@ -189,7 +220,9 @@ public final class TripModel {
     /// `retry()` can help with what `error` says.
     public var canRetry: Bool { trouble?.again != nil }
 
-    public var isSignedIn: Bool { account != nil }
+    /// Also while nobody could be asked yet whose sign-in it is: it can be used, and there is
+    /// something to sign out of.
+    public var isSignedIn: Bool { account != nil || holdsSignIn }
     public var members: [TripMember] { trip?.members ?? [] }
     /// Everyone with something worth drawing: the map shows nothing for the rest.
     public var pins: [TripMember] { trip?.pins ?? [] }
@@ -198,18 +231,49 @@ public final class TripModel {
     public var inviteName: String { account?.displayName ?? "" }
     /// Every trip there is something to open of: the open one, and the ones this account started.
     public var trips: [Trip] {
-        guard let trip, !myTrips.contains(where: { $0.code == trip.code }) else { return myTrips }
-        return [trip] + myTrips
+        guard let trip else { return myTrips }
+        guard let index = myTrips.firstIndex(where: { $0.code == trip.code }) else { return [trip] + myTrips }
+        var trips = myTrips
+        // What is known of the open one is newer than the list.
+        trips[index] = trip
+        return trips
     }
 
+    /// By the server's clock, so it is the same moment on every phone.
+    public func isOver(_ trip: Trip) -> Bool {
+        trip.over == true || trip.endsAt.map { serverNow >= $0 } ?? false
+    }
+
+    /// The open trip is over: nobody is on the map, and nobody can be.
+    public var over: Bool { trip.map(isOver) ?? false }
+
+    private var serverNow: Date { clock.addingTimeInterval(ahead) }
+
     /// The trip this phone is in, for the strip over the three steps: also after Odyssey was closed,
-    /// and not any more once its day has passed.
+    /// and between two of its days, until it is over.
     public var running: KnownTrip? {
-        guard let trip else { return opened }
-        if let plan, let date = plan.date, DayPlanning.hasPassed(plan.stops, date: date, at: localTime(clock, of: plan)) {
-            return nil
+        guard let trip else {
+            guard let opened, opened.until.map({ serverNow < $0 }) ?? true else { return nil }
+            return KnownTrip(code: opened.code, name: opened.name)
         }
-        return KnownTrip(code: trip.code, name: trip.name)
+        return isRunning(trip) ? KnownTrip(code: trip.code, name: trip.name) : nil
+    }
+
+    /// One without a last day goes with its day, but never while this phone is on its map.
+    private func isRunning(_ trip: Trip) -> Bool {
+        if isOver(trip) { return false }
+        guard trip.lastDay == nil, !wanted, !stuck, let plan = trip.sharedPlan?.plan else { return true }
+        return !DayPlanning.hasPassed(plan, at: localTime(clock, of: plan))
+    }
+
+    /// The strip over the three steps. It says so for as long as the others see where this person
+    /// is, or will again with the next signal.
+    public var strip: String? {
+        guard let running else { return nil }
+        switch switchState {
+        case .on, .paused, .stuck: return "You're on the group's map: \(running.name)"
+        case .off, .waiting, .old, .blocked: return "You're in a group trip: \(running.name)"
+        }
     }
 
     /// That trip, when this person started it: the day being planned is its day.
@@ -236,23 +300,56 @@ public final class TripModel {
         return WallClock(date: at.addingTimeInterval(Self.lostAfter), in: deviceTimeZone).clockText(surroundings.timeFormat)
     }
 
+    /// Under the name of a trip in the Menu: "4 people, until Dec 28".
+    public func line(of trip: Trip) -> String {
+        if isOver(trip) { return "Over" }
+        return "\(Format.plural(trip.members.count, "person", "people")), until \(trip.lastDay.map(CalendarDay.monthDay) ?? Format.lastDay(trip.expiresAt, in: deviceTimeZone))"
+    }
+
+    /// The same for the one opened last, while nothing more is known of it.
+    public func line(of known: KnownTrip) -> String? {
+        guard let until = known.until, until > .distantPast, serverNow >= until else { return nil }
+        return "Over"
+    }
+
     // The plan, by the clock at its place.
 
     public var plan: TripPlan? { trip?.sharedPlan?.plan }
 
-    private func localTime(_ moment: Date, of plan: TripPlan) -> WallClock {
-        WallClock(date: moment, in: plan.timeZone.flatMap(TimeZone.init(identifier:)) ?? deviceTimeZone)
+    private func localTime(_ moment: Date, in timeZone: String?) -> WallClock {
+        WallClock(date: moment.addingTimeInterval(ahead), in: timeZone.flatMap(TimeZone.init(identifier:)) ?? deviceTimeZone)
     }
+
+    /// A day that does not say which clock it is on is on that of the trip.
+    private func localTime(_ moment: Date, of plan: TripPlan) -> WallClock {
+        localTime(moment, in: plan.timeZone ?? trip?.timeZone)
+    }
+
+    /// Which day it is where the group is.
+    public var today: String { localTime(clock, in: plan?.timeZone ?? trip?.timeZone).dateKey }
 
     /// The stop the group is at, or due at next. Nil = no plan, or all of it is over.
     public var nextIndex: Int? {
-        plan.flatMap { DayPlanning.nextStopIndex($0.stops, date: $0.date, at: localTime(clock, of: $0)) }
+        plan.flatMap { DayPlanning.nextStopIndex($0, at: localTime(clock, of: $0)) }
     }
     public var cardIndex: Int? {
         if let picked, let plan, plan.stops.indices.contains(picked) { return picked }
         return nextIndex
     }
     public var dayDone: Bool { plan != nil && cardIndex == nil }
+
+    /// The day on the trip is done, and it is not the last one.
+    public var awaitsNextDay: Bool {
+        guard dayDone, !over, let plan, let lastDay = trip?.lastDay else { return false }
+        return plan.date ?? today < lastDay
+    }
+
+    /// The days a trip with this day on it can end on. Which one is today is asked on the clock of
+    /// the trip.
+    public func lastDays(for day: TripPlan?, in timeZone: String? = nil) -> ClosedRange<String> {
+        DayPlanning.lastDays(day, at: localTime(clock, in: timeZone ?? day?.timeZone))
+    }
+
     public var mode: TravelMode { ownMode ?? surroundings.mode }
 
     public var stopRows: [SharedStopRow] {
@@ -273,10 +370,17 @@ public final class TripModel {
         if let arrive = stop.arrive, let depart = stop.depart {
             time = "The group is there \(Format.clockRange(arrive, depart, surroundings.timeFormat))."
         }
+        let far = way.map { $0.estimated || $0.minutes > Self.farMinutes } ?? false
         return TripCard(
             stop: stop, index: index, isNext: index == nextIndex, time: time,
-            way: way.map { "\(Format.travel(minutes: $0.minutes, mode: mode)) for you." },
-            directions: Format.directionsURL(to: MapPlace(stop.coordinate), mode: mode)
+            way: way.map {
+                far ? "You're about \(Format.roughDistance(meters: $0.distanceMeters, unit: surroundings.units.distanceUnit)) away."
+                    : "\(Format.travel(minutes: $0.minutes, mode: mode)) for you."
+            },
+            far: far,
+            // From another country neither on foot nor by car is the answer: Google Maps knows the
+            // flights.
+            directions: Format.directionsURL(to: MapPlace(stop.coordinate), mode: far ? nil : mode)
         )
     }
 
@@ -333,6 +437,21 @@ public final class TripModel {
         ["trip_not_found", "not_a_member"].contains((error as? APIError)?.code)
     }
 
+    /// That the trip is gone, or over, is news and not a failed request, whatever was asked. False =
+    /// it is something else.
+    private func isNews(_ error: Error, of code: String) -> Bool {
+        if Self.isEnded(error) {
+            noteEnded(code)
+        } else if Self.isOut(error) {
+            noteGone(code)
+        } else if (error as? APIError)?.code == "trip_over" {
+            if trip?.code == code { atTheEnd() }
+        } else {
+            return false
+        }
+        return true
+    }
+
     /// Everything the person asks for goes through here. `again` is the whole of it, with what they
     /// gave the first time; `code` is the trip it is about. Nil means it did not happen, and that
     /// whatever there was to say about it has been said. `opening` = which trip opened it belongs
@@ -354,15 +473,16 @@ public final class TripModel {
             return isWaitedFor ? result : nil
         } catch {
             guard asker == person else { return nil }
-            // An ended trip is news, not a failed request, wherever it surfaces: reopening it from
-            // the menu, sending a position, or the five-second refresh.
-            if Self.isEnded(error) {
-                if isWaitedFor { noteEnded(code ?? trip?.code) } else if let code { forgetTrip(code) }
+            guard isWaitedFor else {
+                if let code, Self.isEnded(error) { forgetTrip(code) }
                 return nil
             }
-            guard isWaitedFor else { return nil }
+            if let code, isNews(error, of: code) { return nil }
             // The client has let go of a sign-in the server no longer takes, so the screen does too.
-            if (error as? APIError)?.code == "sign_in_required", await !api.isSignedIn, asker == person { account = nil }
+            if ["sign_in_required", "token_expired"].contains((error as? APIError)?.code), await !api.isSignedIn, asker == person {
+                account = nil
+                holdsSignIn = false
+            }
             guard isWaitedFor else { return nil }
             fail(error, .action, again)
             return nil
@@ -371,14 +491,29 @@ public final class TripModel {
 
     /// Every answer that carries the trip comes through here, whatever was asked, so a plan that was
     /// changed or taken off is noticed no matter which request heard of it first. `asOf` is what
-    /// `changes` was when it was asked. `mine` = it is what this person just did, so it is no news.
-    private func show(_ next: Trip, _ held: String, asOf: Int, mine: Bool = false) {
-        // Closed or signed out meanwhile, or asked before something we have changed since.
-        guard pass == held, asOf == changes else { return }
-        let before = trip
+    /// `changes` was when it was asked. `mine` = it is what this person just did, so it is no news:
+    /// `said` is what there is to say about it.
+    private func show(_ answer: TripAnswer, _ held: Seat, asOf: Int, mine: Bool = false, said: String? = nil) {
+        // Closed or signed out meanwhile.
+        guard seat === held else { return }
+        if let pass = answer.tripToken {
+            held.pass = pass
+            passes.setPass(pass, for: held.code)
+        }
+        // Asked before something we have changed since.
+        guard asOf == changes else { return }
+        let before = trip, seen = isSeen, next = heard(answer.trip)
         trip = next
-        heard()
+        // The host may have made it shorter: the end is not only a matter of the clock.
+        if over { stopForGood() } else { watchEnd() }
 
+        // The server has taken them off, and not merely lost them: it was over for a while, or this
+        // was turned off on another phone. Only the person's own hand puts them back.
+        if wanted, reachedAt != nil, you?.sharing == false {
+            wanted = false
+            reachedAt = nil
+            stopWatching()
+        }
         // Sharing is on and the others have lost you all the same: say that it is looking again.
         if sharing, you?.position == nil { awaitingFix = true }
         // It has gone by itself, or on another device: there is nothing left to take off.
@@ -393,19 +528,39 @@ public final class TripModel {
         }
 
         // The plan changed under us: the old route goes to the wrong place, or to no place at all.
-        if next.sharedPlan?.setAt != before?.sharedPlan?.setAt {
+        let changed = next.sharedPlan?.setAt != before?.sharedPlan?.setAt
+        if changed {
             picked = nil
             dropRoute()
-            if !mine, before != nil {
-                tell(next.sharedPlan.map { "\($0.setBy) changed the day." } ?? "The day was taken off the trip.")
-            }
         }
+        if let before {
+            var news = [mine ? said : changed ? Self.news(of: next.sharedPlan, after: before.sharedPlan) : nil].compactMap { $0 }
+            if let lastDay = next.lastDay, lastDay != before.lastDay { news.append("The last day is now \(CalendarDay.text(lastDay)).") }
+            if !news.isEmpty { tell(news.joined(separator: " ")) }
+        }
+        if over, seen, !viewing { tell(Self.offAtTheEnd) }
         keepRoute()
     }
 
-    private func heard() {
+    private static func news(of day: SharedPlan?, after before: SharedPlan?) -> String {
+        guard let day else { return "The day was taken off the trip." }
+        let isNew = day.plan.date != nil && day.plan.date != before?.plan.date
+        return isNew ? "\(day.setBy) added a new day." : "\(day.setBy) changed the day."
+    }
+
+    /// The trip as it is kept here. What time it was is no part of it: with that, every answer would
+    /// be a change.
+    private func heard(_ next: Trip) -> Trip {
         clock = timers.now
         heardAt = clock
+        learnTime(next)
+        var next = next
+        next.now = nil
+        return isOver(next) ? next.ended : next
+    }
+
+    private func learnTime(_ from: Trip?) {
+        if let now = from?.now { ahead = now.timeIntervalSince(timers.now) }
     }
 
     // MARK: Account
@@ -416,6 +571,7 @@ public final class TripModel {
             let account = try await api.signIn(provider: provider, idToken: idToken, name: name)
             guard asker == person else { return }
             self.account = account
+            holdsSignIn = true
             await loadMyTrips()
         }
     }
@@ -424,10 +580,17 @@ public final class TripModel {
     /// screens call this as they appear; what is known is not asked for again.
     public func restore() async {
         if left == nil { left = leftTrips.left() }
+        async let who: Void = knowWho()
+        async let found: Void = findAgain()
+        _ = await (who, found)
+    }
+
+    /// Who is signed in, and how one can: asked until it is known. The first time there may have been
+    /// no connection.
+    func knowWho() async {
         async let providers: Void = loadProviders()
         async let account: Void = loadAccount()
-        async let found: Void = findAgain()
-        _ = await (providers, account, found)
+        _ = await (providers, account)
     }
 
     /// The first thing after the app was started: what this phone remembers, without what is over.
@@ -448,7 +611,7 @@ public final class TripModel {
         let seq = openSeq
         do {
             let found = try await api.trip(code: code, pass: held)
-            if seq == openSeq { adopt(found, held, quietly: true) }
+            if seq == openSeq { adopt(found.trip, found.tripToken ?? held) }
         } catch where Self.isEnded(error) || Self.isOut(error) {
             if seq == openSeq { forgetTrip(code) }
         } catch {
@@ -485,15 +648,20 @@ public final class TripModel {
     /// Who is signed in, asked once however many need to know. Throws only when it could not be
     /// asked: a sign-in that has run out is an answer, and the answer is nobody.
     private func knowAccount() async throws {
-        guard account == nil, await api.isSignedIn, account == nil else { return }
+        guard account == nil else { return }
         let asker = person
+        let held = await api.isSignedIn
+        guard asker == person, account == nil else { return }
+        holdsSignIn = held
+        guard held else { return }
         let asked = accountAsked ?? Task {
             defer { accountAsked = nil }
             do {
                 let me = try await api.me()
                 if asker == person { account = me }
             } catch let error as APIError where !error.canRetry {
-                return
+                let held = await api.isSignedIn
+                if asker == person { holdsSignIn = held }
             }
         }
         accountAsked = asked
@@ -504,8 +672,10 @@ public final class TripModel {
     /// not the open trip, and not a pass that would let them see everyone in it, or end it. Nor does
     /// the day that was being put together.
     public func signOut() async {
-        let code = trip?.code, held = pass
-        let seen = sharing || sending != nil || you?.position != nil
+        // Also of a trip that was not found again since Odyssey was closed: the others may still see
+        // where this phone was last. When nobody could be asked whether they do, they are taken to.
+        let held = seat ?? opened.flatMap { last in passes.pass(for: last.code).map { Seat(last.code, $0) } }
+        let seen = trip == nil || sharing || sending != nil || you?.position != nil
         let last = sending
         forgetPerson()
         surroundings.forgetDay()
@@ -516,32 +686,36 @@ public final class TripModel {
         if asker == person { providers = known }
         // Off the map while the pass is still in hand. If it does not get through, the position goes
         // by itself in a few minutes, as it does for an app that was closed.
-        if let code, let held, seen {
+        if let held, seen {
             await last?.value
-            _ = try? await api.stopSharing(code: code, pass: held)
+            _ = try? await api.stopSharing(code: held.code, pass: held.pass)
         }
     }
 
+    /// The passes go along: a trip joined before signing in is known only to this phone, and the
+    /// server takes the person out of it in the same step. Everything goes, or nothing does.
     public func deleteAccount() async {
         let deleted: Bool? = await attempt(again: { [weak self] in await self?.deleteAccount() }) {
-            try await api.deleteAccount()
+            let signedIn = await api.isSignedIn
+            do {
+                try await api.deleteAccount(passes: Array(passes.all().values))
+            } catch let error as APIError where signedIn && error.code == "sign_in_required" {
+                // There is no such account any more: an earlier try got through, and its answer was
+                // lost.
+            }
             return true
         }
         guard deleted == true else { return }
-        let held = passes.all(), last = sending
         forgetPerson()
         surroundings.forgetDay()
         await api.signOut()
-        // The server has taken them out of the trips it knows this account is in. A trip joined
-        // before signing in is known only to this phone, by its pass.
-        await last?.value
-        for (code, pass) in held { _ = try? await api.leaveTrip(code: code, pass: pass) }
     }
 
     /// Whoever was here is gone.
     private func forgetPerson() {
         person += 1
         account = nil
+        holdsSignIn = false
         myTrips = []
         openSeq += 1
         close()
@@ -560,29 +734,32 @@ public final class TripModel {
         let asker = person
         // Signed out, or not reachable: nothing to list.
         let mine = (try? await api.myTrips()) ?? []
-        if asker == person { myTrips = mine }
+        guard asker == person else { return }
+        learnTime(mine.first)
+        myTrips = mine
     }
 
     // MARK: Hosting and joining
 
+    /// One without a day yet, and only for today.
     public func create(name: String) async {
-        await started(name) { [weak self] in await self?.create(name: name) }
+        await started(name, lastDays(for: nil).lowerBound, nil) { [weak self] in await self?.create(name: name) }
     }
 
     /// False = it could not be started, or another trip has been opened since.
     @discardableResult
-    private func started(_ name: String, again: @escaping @MainActor () async -> Void) async -> Bool {
+    private func started(_ name: String, _ lastDay: String, _ timeZone: String?, again: @escaping @MainActor () async -> Void) async -> Bool {
         openSeq += 1
         let asker = person
         let created = await attempt(opening: openSeq, again: again) {
-            let answer = try await api.createTrip(name: name)
+            let answer = try await api.createTrip(name: name, lastDay: lastDay, timeZone: timeZone ?? deviceTimeZone.identifier)
             // It is theirs, also when they have gone on to another trip meanwhile.
             if asker == person { passes.setPass(answer.tripToken, for: answer.trip.code) }
             return answer
         }
         if let created {
-            adopt(created.trip, created.tripToken)
             viewing = true
+            adopt(created.trip, created.tripToken)
         }
         if asker == person { await loadMyTrips() }
         return created != nil
@@ -599,13 +776,17 @@ public final class TripModel {
         let seq = openSeq
         joining = nil
         dead = false
+        endedByHost = false
         if trip?.code == code {
             opening = false
+            keepRoute()
             return await refresh()
         }
         opening = true
         await enter(code, seq)
-        if seq == openSeq { opening = false }
+        guard seq == openSeq else { return }
+        opening = false
+        keepRoute()
     }
 
     private enum Looked { case mine, open, dead }
@@ -614,7 +795,7 @@ public final class TripModel {
         let again: @MainActor () async -> Void = { [weak self] in await self?.open(code: code) }
 
         if let existing = passes.pass(for: code) {
-            let opened = await attempt(about: code, opening: seq, again: again) { () async throws -> Trip? in
+            let opened = await attempt(about: code, opening: seq, again: again) { () async throws -> TripAnswer? in
                 do {
                     return try await api.trip(code: code, pass: existing)
                 } catch where Self.isOut(error) {
@@ -624,7 +805,7 @@ public final class TripModel {
             }
             // Over, or not reachable: said, and nothing to be invited to.
             guard let opened else { return }
-            if let trip = opened { return adopt(trip, existing) }
+            if let opened { return adopt(opened.trip, opened.tripToken ?? existing) }
         }
 
         // Who this is comes first: the host does not get invited to their own trip, and a name that
@@ -681,7 +862,7 @@ public final class TripModel {
         return true
     }
 
-    private func adopt(_ next: Trip, _ token: String, quietly: Bool = false) {
+    private func adopt(_ next: Trip, _ token: String) {
         // Sharing was turned on for the people in the other trip, not for these.
         if next.code != trip?.code {
             wanted = false
@@ -692,11 +873,11 @@ public final class TripModel {
         }
         dead = false
         dropRoute()
-        pass = token
-        trip = next
+        seat = Seat(next.code, token)
+        trip = heard(next)
         oldAt = you?.position?.at
-        heard()
         passes.setPass(token, for: next.code)
+        if over { stopForGood() } else { watchEnd() }
         keepOpened()
         if next.code == left?.code { remember(nil) }
         // No look at once: this is the current trip, from the answer that has just come.
@@ -704,16 +885,16 @@ public final class TripModel {
         keepRefreshing()
         // Opening somebody else's trip, the first question is "where am I supposed to be?", so it is
         // answered without waiting for a refresh or a tap.
-        if !quietly { askRoute() }
+        keepRoute()
     }
 
     public func leave() async {
-        guard let trip, let held = pass else { return }
+        guard let trip, let held = seat else { return }
         let code = trip.code, name = trip.name
         let me = you?.displayName ?? inviteName
         // Still in it as long as the server has not heard: closing the trip here and dropping the
         // pass would leave them on everyone's map with nothing to leave by.
-        guard await unlessOut(code, again: { [weak self] in await self?.leave() }, { try await api.leaveTrip(code: code, pass: held) }) else { return }
+        guard await unlessOut(code, again: { [weak self] in await self?.leave() }, { try await api.leaveTrip(code: code, pass: held.pass) }) else { return }
         forgetPass(code)
         // Remembered so leaving is reversible from the app rather than only from whoever still has
         // the link. The row and the position are gone from the server either way.
@@ -743,6 +924,7 @@ public final class TripModel {
         guard trip?.code == code else { return }
         remember(nil)
         viewing = true
+        keepRoute()
     }
 
     private func remember(_ next: KnownTrip?) {
@@ -751,9 +933,9 @@ public final class TripModel {
     }
 
     public func end() async {
-        guard let code = trip?.code, let held = pass else { return }
-        guard await unlessOut(code, again: { [weak self] in await self?.end() }, { try await api.endTrip(code: code, pass: held) }) else { return }
-        forgetTrip(code)
+        guard let held = seat else { return }
+        guard await unlessOut(held.code, again: { [weak self] in await self?.end() }, { try await api.endTrip(code: held.code, pass: held.pass) }) else { return }
+        forgetTrip(held.code)
         viewing = false
         tell("The trip has ended for everyone.")
         await loadMyTrips()
@@ -764,36 +946,47 @@ public final class TripModel {
     /// Created and filled in one step rather than making someone start a trip, find it, and come
     /// back for the plan. True = the trip is there, and its screen is up.
     @discardableResult
-    public func createAround(name: String, title: String, plan: TripPlan) async -> Bool {
-        guard await started(name, again: { [weak self] in _ = await self?.createAround(name: name, title: title, plan: plan) }) else { return false }
+    public func createAround(name: String, title: String, plan: TripPlan, lastDay: String? = nil) async -> Bool {
+        let lastDay = lastDay ?? lastDays(for: plan).lowerBound
+        guard await started(name, lastDay, plan.timeZone, again: { [weak self] in
+            _ = await self?.createAround(name: name, title: title, plan: plan, lastDay: lastDay)
+        }) else { return false }
         await sharePlan(title: title, plan: plan)
         return true
     }
 
-    /// Puts the day on the trip. One day per trip: adding another replaces it, which is the same
-    /// thing the API does, so the screen never has to reconcile two.
-    public func sharePlan(title: String, plan: TripPlan) async {
-        let first = trip?.sharedPlan == nil
-        let done = await change(again: { [weak self] in await self?.sharePlan(title: title, plan: plan) }) { code, held in
-            try await api.sharePlan(code: code, pass: held, title: title, plan: plan)
+    /// The host moves the end of the trip, in either direction, also when it is over already.
+    public func changeLastDay(to lastDay: String) async {
+        guard let trip, lastDay != trip.lastDay else { return }
+        let zone = trip.timeZone ?? plan?.timeZone ?? deviceTimeZone.identifier
+        await change(again: { [weak self] in await self?.changeLastDay(to: lastDay) }, said: nil) {
+            try await api.changeLastDay(code: $0.code, pass: $0.pass, lastDay: lastDay, timeZone: zone)
         }
-        if done, !first { tell("The group sees this day now.") }
+    }
+
+    /// Puts the day on the trip. One day per trip: adding another replaces it, which is the same
+    /// thing the API does, so the screen never has to reconcile two. The first one is news only where
+    /// the trip is not on screen: `said`.
+    public func sharePlan(title: String, plan: TripPlan, said: String? = nil) async {
+        let news = said ?? (trip?.sharedPlan == nil ? nil : Self.groupSeesIt)
+        // Its clock is what "today" and the end of the trip are read by, so there is always one.
+        let sent = plan.on(clockOf: deviceTimeZone)
+        await change(again: { [weak self] in await self?.sharePlan(title: title, plan: plan, said: said) }, said: news) {
+            try await api.sharePlan(code: $0.code, pass: $0.pass, title: title, plan: sent)
+        }
     }
 
     public func unsharePlan() async {
-        let done = await change(again: { [weak self] in await self?.unsharePlan() }) { code, held in
-            try await api.unsharePlan(code: code, pass: held)
+        await change(again: { [weak self] in await self?.unsharePlan() }, said: "The day was taken off the trip.") {
+            try await api.unsharePlan(code: $0.code, pass: $0.pass)
         }
-        if done { tell("The day was taken off the trip.") }
     }
 
     /// Something the person changes in the open trip. The answer is the trip as it is now.
-    private func change(again: @escaping @MainActor () async -> Void, _ ask: @MainActor (String, String) async throws -> Trip) async -> Bool {
-        guard let code = trip?.code, let held = pass else { return false }
-        guard let changed = await attempt(about: code, again: again, { try await ask(code, held) }) else { return false }
+    private func change(again: @escaping @MainActor () async -> Void, said: String?, _ ask: @MainActor (Seat) async throws -> TripAnswer) async {
+        guard let held = seat, let changed = await attempt(about: held.code, again: again, { try await ask(held) }) else { return }
         changes += 1
-        show(changed, held, asOf: changes, mine: true)
-        return true
+        show(changed, held, asOf: changes, mine: true, said: said)
     }
 
     // MARK: The way to the group
@@ -814,17 +1007,18 @@ public final class TripModel {
     }
 
     /// Asks again when the answer on screen is about another stop than the card (the group has moved
-    /// on), or about somewhere this person no longer is. Called often, asks seldom: each is paid for.
+    /// on), or about somewhere this person no longer is. Called often, asks seldom: each is paid for,
+    /// and says where this person is. So only while somebody looks at it.
     public func keepRoute() {
-        guard let from = hereNow, let to = cardIndex, !routing else { return }
+        guard viewing, !opening, joining == nil, !over, let from = hereNow, let to = cardIndex, !routing else { return }
         if let routedFrom, routedTo == to, routedFrom.distance(to: from) < Self.newRouteMeters { return }
         askRoute()
     }
 
     @discardableResult
     private func askRoute() -> Task<Void, Never>? {
-        guard let code = trip?.code, let pass else { return nil }
-        guard let from = hereNow, let to = cardIndex, let plan else {
+        guard let held = seat else { return nil }
+        guard !over, let from = hereNow, let to = cardIndex, let plan else {
             // Nowhere to route from, or to. Not an error: the phone simply has not said where it is
             // yet, or the group has no plan, or has done it.
             dropRoute()
@@ -841,13 +1035,12 @@ public final class TripModel {
             defer { if seq == routeSeq { routing = false } }
             do {
                 // The stop is always named: the way has to be the way to the one in the card.
-                let next = try await api.memberRoute(code: code, pass: pass, origin: from, mode: mode, localTime: time, stopIndex: to)
+                let next = try await api.memberRoute(code: held.code, pass: held.pass, origin: from, mode: mode, localTime: time, stopIndex: to)
                 guard seq == routeSeq else { return }
                 route = next
                 works(.route)
             } catch {
-                guard seq == routeSeq else { return }
-                if Self.isEnded(error) { return noteEnded(code) }
+                guard seq == routeSeq, !isNews(error, of: held.code) else { return }
                 // Taken off a moment ago, and we have not heard yet. Nothing went wrong.
                 if (error as? APIError)?.code == "no_shared_plan" {
                     dropRoute()
@@ -889,8 +1082,10 @@ public final class TripModel {
         wanted = false
         stopWatching()
         stopRefreshing()
+        endTimer?.cancel()
+        endTimer = nil
         dropRoute()
-        pass = nil
+        seat = nil
         trip = nil
         picked = nil
         reachedAt = nil
@@ -898,7 +1093,7 @@ public final class TripModel {
         blocked = false
     }
 
-    /// A trip that is over is forgotten: no pass, no line in the menu, no "join again".
+    /// A trip that is gone is forgotten: no pass, no line in the menu, no "join again".
     private func forgetTrip(_ code: String) {
         forgetPass(code)
         if left?.code == code { remember(nil) }
@@ -911,9 +1106,13 @@ public final class TripModel {
         if opened?.code == code { rememberOpened(nil) }
     }
 
-    /// The open trip is the one to come back to, for as long as its day has not passed.
+    /// The open trip is the one to come back to: by the strip while it goes on, and by the Menu until
+    /// it is deleted.
     private func keepOpened() {
-        if running != opened { rememberOpened(running) }
+        guard let trip else { return }
+        // Without a last day it goes with its day, and that is no moment the server knows.
+        let next = KnownTrip(code: trip.code, name: trip.name, until: trip.lastDay != nil || isRunning(trip) ? trip.endsAt : .distantPast)
+        if next != opened { rememberOpened(next) }
     }
 
     private func rememberOpened(_ next: KnownTrip?) {
@@ -921,27 +1120,72 @@ public final class TripModel {
         passes.rememberOpened(next)
     }
 
-    /// The trip was ended while we were in it, or since we last looked.
-    private func noteEnded(_ code: String?) {
-        let wasOpen = trip != nil && trip?.code == code
-        if let code { forgetTrip(code) }
+    /// The trip was deleted while we were in it, or since we last looked.
+    private func noteEnded(_ code: String) {
+        let wasOpen = trip?.code == code
+        // Of one that was over, or that nothing is known of, nobody can say that it was the host.
+        endedByHost = trips.first { $0.code == code }.map { !isOver($0) } ?? false
+        forgetTrip(code)
         trouble = nil
         // Its screen has nothing else to show; anywhere else the message is enough.
         dead = viewing
-        if wasOpen || !viewing { surroundings.tell(Message(text: "The host ended this trip.")) }
+        if wasOpen || !viewing { surroundings.tell(Message(text: endedByHost ? "The host ended this trip." : "This trip has ended.")) }
     }
 
     /// The link leads nowhere any more, and nobody can say why.
     private func noteGone(_ code: String) {
+        endedByHost = false
         forgetTrip(code)
         dead = viewing
         if !viewing { tell("Your group trip is over.") }
     }
 
+    /// The others have this person on their map, or did a moment ago.
+    private var isSeen: Bool { stuck || reachedAt != nil || you?.position != nil }
+
+    /// The moment has come: by the server's clock, or because it says so itself. Nobody has to be
+    /// asked for this.
+    private func atTheEnd() {
+        guard let open = trip else { return }
+        let seen = isSeen
+        trip = open.ended
+        stopForGood()
+        keepOpened()
+        if seen, !viewing { tell(Self.offAtTheEnd) }
+        seat?.tookOff = seen
+        // The host may have made it longer a moment ago. That puts nobody back on the map.
+        Task { await refresh() }
+    }
+
+    /// What this phone was doing for its place on the map. Nothing but the person's own hand starts
+    /// it again.
+    private func stopForGood() {
+        wanted = false
+        reachedAt = nil
+        stuck = false
+        stopWatching()
+        dropRoute()
+        works(.position)
+        endTimer?.cancel()
+        endTimer = nil
+    }
+
+    /// To the moment. Should the phone sleep through it, `tick` sees it, and so does every position
+    /// before it is sent.
+    private func watchEnd() {
+        endTimer?.cancel()
+        endTimer = nil
+        guard !away, !over, let end = trip?.endsAt else { return }
+        endTimer = timers.after(.seconds(end.timeIntervalSince(timers.now) - ahead)) { [weak self] in
+            self?.endTimer = nil
+            self?.atTheEnd()
+        }
+    }
+
     // MARK: Sharing where you are
 
     public func startSharing() {
-        guard trip != nil, pass != nil, watch == nil else { return }
+        guard seat != nil, watch == nil, !over else { return }
         trouble = nil
         wanted = true
         blocked = false
@@ -954,7 +1198,7 @@ public final class TripModel {
     /// switch may have been on before the app was started, or on another device; that is not this
     /// phone's to start again.
     public func resumeSharing() {
-        guard wanted, trip != nil, pass != nil, watch == nil else { return }
+        guard wanted, seat != nil, watch == nil, !over else { return }
         startWatching()
     }
 
@@ -1027,22 +1271,25 @@ public final class TripModel {
     }
 
     private func flush() async {
-        guard let code = trip?.code, let held = pass, let latest, sending == nil else { return }
+        // When the trip is over by now, this stops the watch, and there is no position left to send.
+        tick()
+        // One sent while the last is being taken off could stay on the map after another "off".
+        guard let held = seat, let latest, sending == nil, !switching else { return }
         let request = Task {
-            await send(code, held, latest)
+            await send(held, latest)
             sending = nil
         }
         sending = request
         await request.value
     }
 
-    private func send(_ code: String, _ held: String, _ fix: DeviceFix) async {
+    private func send(_ held: Seat, _ fix: DeviceFix) async {
         let asOf = changes
         do {
             let answer = try await api.putPosition(
-                code: code, pass: held, lat: fix.coordinate.lat, lng: fix.coordinate.lng, accuracyM: fix.accuracy
+                code: held.code, pass: held.pass, lat: fix.coordinate.lat, lng: fix.coordinate.lng, accuracyM: fix.accuracy
             )
-            guard pass == held else { return }
+            guard seat === held else { return }
             show(answer, held, asOf: asOf)
             changes += 1
             // Turned off, refused or hidden while this was on its way: what is said now is about
@@ -1053,8 +1300,7 @@ public final class TripModel {
             awaitingFix = false
             clearDeadline()
         } catch {
-            guard pass == held else { return }
-            if Self.isEnded(error) { return noteEnded(code) }
+            guard seat === held, !isNews(error, of: held.code) else { return }
             if sharing { fail(error, .position) { [weak self] in await self?.flush() } }
         }
     }
@@ -1074,22 +1320,21 @@ public final class TripModel {
         wanted = false
         reachedAt = nil
         stopWatching()
-        guard let code = trip?.code, let held = pass, !switching else { return }
+        guard let held = seat, !switching else { return }
         switching = true
         defer { switching = false }
         do {
             // A position still on its way would arrive after the erasing and put them back.
             await sending?.value
-            let answer = try await api.stopSharing(code: code, pass: held)
-            guard pass == held else { return }
+            let answer = try await api.stopSharing(code: held.code, pass: held.pass)
+            guard seat === held else { return }
             changes += 1
             stuck = false
             show(answer, held, asOf: changes)
         } catch {
-            guard pass == held else { return }
+            guard seat === held, !isNews(error, of: held.code) else { return }
             // Said by the switch itself, and tried again with the next look at the trip. Unless they
             // have turned it on again meanwhile.
-            if Self.isEnded(error) { return noteEnded(code) }
             stuck = !wanted
             keepRefreshing()
         }
@@ -1111,7 +1356,7 @@ public final class TripModel {
 
     // MARK: Seeing everyone else
 
-    /// Its day has not passed, or its screen is up. Or this person is still to be taken off its map.
+    /// It is not over, or its screen is up. Or this person is still to be taken off its map.
     private var isWorthAsking: Bool { trip != nil && (running != nil || viewing || stuck) }
 
     /// Nobody sees anything of a trip that is over: one look when Odyssey comes back is enough.
@@ -1134,38 +1379,59 @@ public final class TripModel {
         away = true
         stopWatching()
         stopRefreshing()
+        endTimer?.cancel()
+        endTimer = nil
     }
 
-    /// The clock moves on, also while no trip is open: a day that has passed is not a running trip.
+    /// The clock moves on, also while no trip is open: one that is over by now is not a running trip.
     func tick() {
         clock = timers.now
+        if let trip, trip.over != true, !away, isOver(trip) { atTheEnd() }
+        keepOpened()
     }
 
+    /// Asks at once what the others see by now, and only then goes on with what was turned on here.
+    /// The trip can have ended meanwhile, by the clock or because the host made it shorter, and then
+    /// not one more position goes out.
     func backOnScreen() async {
         away = false
-        tick()
-        resumeSharing()
+        clock = timers.now
         // What could not be found for want of a signal may be found now.
-        guard trip != nil else { return await findAgain() }
+        guard let open = trip else { return await findAgain() }
+        let endedMeanwhile = open.over != true && isOver(open), seen = isSeen
+        if endedMeanwhile {
+            trip = open.ended
+            stopForGood()
+            keepOpened()
+            seat?.tookOff = seen
+        } else {
+            watchEnd()
+        }
         keepRefreshing()
         await refresh()
+        // Not of one that was made longer meanwhile: it goes on, only without them on the map.
+        if endedMeanwhile, seen, over, !viewing { tell(Self.offAtTheEnd) }
+        resumeSharing()
     }
 
     public func refresh() async {
-        guard let code = trip?.code, let held = pass else { return }
+        guard let held = seat else { return }
         clock = timers.now
         if stuck { return await withdraw() }
         let asOf = changes
         do {
-            show(try await api.trip(code: code, pass: held), held, asOf: asOf)
+            show(try await api.trip(code: held.code, pass: held.pass), held, asOf: asOf)
             // Whatever the message on screen is about, it is not this: a refresh that works says
             // nothing about a location that is blocked or a plan that could not be shared.
+            guard seat === held, held.tookOff else { return }
+            held.tookOff = false
+            // For the server a trip that was made longer in time never ended: it still shows them.
+            if !wanted, you?.position != nil { await withdraw() }
         } catch {
-            guard pass == held else { return }
+            guard seat === held else { return }
             // Only a trip that is genuinely gone closes the view. Everything else (a blip, a cold
             // start, a 500) is transient, and the next look in five seconds will sort it out.
-            if Self.isEnded(error) { return noteEnded(code) }
-            if Self.isOut(error) { noteGone(code) }
+            _ = isNews(error, of: held.code)
         }
     }
 
@@ -1176,7 +1442,8 @@ public final class TripModel {
     public var mapScene: MapScene? {
         guard let trip else { return nil }
         let rows = stopRows, card = cardIndex, others = pins.filter { !$0.isYou }
-        let you = hereNow ?? you?.position?.coordinate
+        // "Nobody is on the map any more" is true of this phone too.
+        let you = over ? nil : hereNow ?? you?.position?.coordinate
         var scene = MapScene(step: "trip \(trip.code) \(trip.sharedPlan?.setAt ?? "")")
         scene.pins = rows.map {
             ScenePin(
@@ -1186,7 +1453,11 @@ public final class TripModel {
         }
         scene.people = others.compactMap { member in member.position.map { ScenePerson(id: member.id, at: $0.coordinate, name: member.displayName) } }
         scene.marks = you.map { [MapScene.Mark(label: "You", at: $0)] } ?? []
-        scene.fit = scene.pins.map(\.at) + scene.people.map(\.at) + scene.marks.map(\.at)
+        // Somebody still in another country would make a dot of the group's day. "Show everyone" shows
+        // them.
+        scene.fit = scene.pins.map(\.at) + (scene.people.map(\.at) + scene.marks.map(\.at)).filter { at in
+            rows.isEmpty || rows.contains { $0.stop.coordinate.distance(to: at) <= Reach.farMeters }
+        }
         scene.focus = picked.flatMap { _ in card.map { "stop-\($0)" } }
         scene.path = routePath
         return scene.fit.isEmpty ? nil : scene

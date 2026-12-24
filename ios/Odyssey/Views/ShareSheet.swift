@@ -14,7 +14,7 @@ struct ShareSheet: View {
     /// A change made a moment ago is still being worked out: what would be sent is the day before it.
     private var waits: Bool { planner.dayWork != .none }
     /// Whoever has started a trip goes together already.
-    private var hosted: Trip? { app.trips.hosted }
+    private var hosted: Trip? { app.groupTrip }
 
     var body: some View {
         SheetFrame(planner: planner, title: "Share this day") {
@@ -176,6 +176,7 @@ struct TripNameSheet: View {
     let app: AppModel
 
     @State private var name = ""
+    @State private var lastDay = ""
     @FocusState private var isFocused: Bool
 
     private static let longest = 60
@@ -197,6 +198,10 @@ struct TripNameSheet: View {
             OdyTextField(label: "Name of the trip", placeholder: start.map { String($0.title.prefix(Self.longest)) } ?? "", text: $name, isFocused: $isFocused, submit: begin)
                 .padding(.trailing, 12)
                 .odyField(isFocused: isFocused)
+            if let start {
+                LastDayField(days: app.trips.lastDays(for: start.plan), timeZone: start.plan.timeZone, day: $lastDay).padding(.top, 14)
+                Text("Going for several days? Choose the last one. After it, nobody is shown on the map.").odyQuiet().padding(.top, 6)
+            }
             if let error = app.trips.error { WrongText("I couldn't start the trip. \(error)").padding(.top, 10) }
         } foot: {
             Button(app.trips.busy ? "Starting the trip" : "Start the trip", action: begin).buttonStyle(OdyButtonStyle(.glow)).disabled(app.trips.busy)
@@ -204,6 +209,7 @@ struct TripNameSheet: View {
         .onAppear {
             app.trips.dismissError()
             name = start.map { String($0.title.prefix(Self.longest)) } ?? ""
+            lastDay = app.trips.lastDays(for: start?.plan).lowerBound
         }
         .onChange(of: name) { if name.count > Self.longest { name = String(name.prefix(Self.longest)) } }
     }
@@ -211,10 +217,71 @@ struct TripNameSheet: View {
     private func begin() {
         guard let start, !app.trips.busy else { return }
         let typed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Midnight can have passed with the sheet open.
+        let lastDay = max(lastDay, app.trips.lastDays(for: start.plan).lowerBound)
         Task {
-            guard await app.trips.createAround(name: typed.isEmpty ? String(start.title.prefix(Self.longest)) : typed, title: start.title, plan: start.plan) else { return }
+            guard await app.trips.createAround(
+                name: typed.isEmpty ? String(start.title.prefix(Self.longest)) : typed, title: start.title, plan: start.plan, lastDay: lastDay
+            ) else { return }
             app.links.close()
             app.planner.closeSheet()
+        }
+    }
+}
+
+/// Dates at the place, whatever calendar day it is where this phone is.
+struct LastDayField: View {
+    let days: ClosedRange<String>
+    let timeZone: String?
+    @Binding var day: String
+
+    private var zone: TimeZone { timeZone.flatMap(TimeZone.init(identifier:)) ?? .autoupdatingCurrent }
+
+    var body: some View {
+        DatePicker(
+            "Last day", selection: Binding { noon(day) } set: { day = WallClock(date: $0, in: zone).dateKey },
+            in: noon(days.lowerBound)...noon(days.upperBound), displayedComponents: .date
+        )
+        .datePickerStyle(.compact)
+        .odyFont(16)
+        .foregroundStyle(Theme.text)
+        .environment(\.timeZone, zone)
+    }
+
+    private func noon(_ day: String) -> Date { WallClock(dateKey: day, minutes: 12 * 60).date(in: zone) ?? .now }
+}
+
+/// "Change", for the host: beside the last day on the trip's screen.
+struct LastDaySheet: View {
+    let app: AppModel
+
+    @State private var day = ""
+
+    private var trips: TripModel { app.trips }
+    private var zone: String? { trips.trip?.timeZone ?? trips.plan?.timeZone }
+    private var days: ClosedRange<String> { trips.lastDays(for: trips.plan, in: zone) }
+
+    var body: some View {
+        SheetFrame(planner: app.planner, title: "What is the last day?") {
+            Text("After it, nobody is shown on the map.").odyLine().padding(.bottom, 12)
+            LastDayField(days: days, timeZone: zone, day: $day)
+            if let error = trips.error { WrongText("That didn't work. \(error)").padding(.top, 10) }
+        } foot: {
+            Button(trips.busy ? "Saving" : "Save", action: save).buttonStyle(OdyButtonStyle(.glow)).disabled(trips.busy)
+        }
+        .onAppear {
+            trips.dismissError()
+            let days = days
+            day = min(max(trips.trip?.lastDay ?? "", days.lowerBound), days.upperBound)
+        }
+        .onDisappear { trips.dismissError() }
+    }
+
+    private func save() {
+        let day = max(day, days.lowerBound)
+        Task {
+            await trips.changeLastDay(to: day)
+            if trips.error == nil { app.planner.closeSheet() }
         }
     }
 }

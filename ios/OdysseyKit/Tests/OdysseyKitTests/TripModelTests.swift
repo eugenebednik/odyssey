@@ -26,6 +26,7 @@ final class FakeSurroundings: TripSurroundings {
     var here: Coordinate?
     var mode: TravelMode = .walk
     var timeFormat: TimeFormat = .h12
+    var units: UnitSystem = .metric
     private(set) var told: [Message] = []
     private(set) var forgotten = 0
     var texts: [String] { told.map(\.text) }
@@ -58,22 +59,26 @@ final class MemoryLeftTrip: LeftTripStoring, @unchecked Sendable {
 
 /// A phone in a group trip, at 1:30 PM in New York.
 @MainActor
-private final class TripRig {
+final class TripRig {
     let api = FakeAPI()
-    let timers = FakeTimers(now: Fixtures.moment("2026-12-23T18:30:00Z"))
+    let timers: FakeTimers
     let location: FakeLocation
     let passes = MemoryPasses()
     let leftTrips = MemoryLeftTrip()
     let around: FakeSurroundings
     let model: TripModel
 
-    init(trip: Trip = Fixtures.trip(), signedIn: Bool = false, mine: [Trip] = [], permission: LocationPermission = .granted, at: Coordinate? = FakeLocation.here) {
+    init(
+        trip: Trip = Fixtures.trip(), signedIn: Bool = false, mine: [Trip] = [], permission: LocationPermission = .granted,
+        at: Coordinate? = FakeLocation.here, now: Date = Fixtures.moment("2026-12-23T18:30:00Z"), device: TimeZone = Fixtures.newYork
+    ) {
+        timers = FakeTimers(now: now)
         api.trip = trip
         api.isSignedIn = signedIn
         api.mine.usual = { _ in mine }
         location = FakeLocation(permission)
         around = FakeSurroundings(here: at)
-        model = TripModel(api: api, location: location, surroundings: around, passes: passes, leftTrips: leftTrips, timers: timers, deviceTimeZone: Fixtures.newYork)
+        model = TripModel(api: api, location: location, surroundings: around, passes: passes, leftTrips: leftTrips, timers: timers, deviceTimeZone: device)
     }
 
     static let ben = Fixtures.member("member-ben", "Ben", host: false, you: false)
@@ -93,6 +98,7 @@ private final class TripRig {
     /// Ben, who came by the link, in a trip that has a day.
     static func guest(plan: SharedPlan? = shared(), at: Coordinate? = FakeLocation.here) async -> TripRig {
         let rig = TripRig(trip: guestTrip(plan), at: at)
+        await rig.model.open(code: code)
         await rig.model.join(code: code, displayName: "Ben")
         await settle()
         return rig
@@ -106,7 +112,7 @@ private final class TripRig {
         return rig
     }
 
-    func move(to at: Coordinate = fix, accuracy: Int = 12) async {
+    func move(to at: Coordinate = Coordinate(lat: 40.7241, lng: -74.0012), accuracy: Int = 12) async {
         location.move(to: at, accuracy: accuracy)
         await settle()
     }
@@ -132,7 +138,7 @@ private final class TripRig {
     }
 
     func change(members: [TripMember]) {
-        api.trip = Fixtures.trip(api.trip.code, host: api.trip.youAreHost, plan: api.trip.sharedPlan, members: members)
+        api.trip.members = members
     }
 
     /// Where the server has this phone's person.
@@ -365,7 +371,10 @@ struct TripFoundAgainTests {
         #expect(model.running?.code == code)
         await rig.later(minutes: 11 * 60) // half past midnight at the place
         #expect(model.running == nil)
-        #expect(rig.passes.last == nil)
+        // Nor is it one after a start without a signal, though the Menu still leads to it.
+        let offline = await again(rig, now: rig.timers.now) { $0.api.tripsRead.fail(APIError.offline) }
+        #expect(offline.model.running == nil)
+        #expect(offline.model.opened?.code == code)
         // It is still in the list of trips, for somebody who wants to look.
         #expect(model.trips.map(\.code) == [code])
         // Another day for the group brings it back.
@@ -985,6 +994,7 @@ struct TripDayTests {
     @Test func aWayThatCouldNotBeFoundDoesNotCostTheTripAndCanBeTriedAgain() async {
         let rig = TripRig(trip: TripRig.guestTrip()), model = rig.model
         rig.api.routes.fail(APIError.broken)
+        await model.open(code: code)
         await model.join(code: code, displayName: "Ben")
         await settle()
         #expect(model.card?.number == 2)
@@ -1086,7 +1096,7 @@ struct TripDayTests {
     @Test func startedAroundADayInOneStep() async {
         let rig = TripRig(signedIn: true), model = rig.model
         #expect(await model.createAround(name: "Museums with Ben", title: "SoHo, Dec 23", plan: day))
-        #expect(rig.api.created.asked == ["Museums with Ben"])
+        #expect(rig.api.created.asked == [TripAsked(name: "Museums with Ben", lastDay: Fixtures.date, timeZone: Fixtures.newYorkZone)])
         #expect(model.plan == day)
         // Its screen is up: there is nothing to look for.
         #expect(model.viewing)
@@ -1099,7 +1109,7 @@ struct TripDayTests {
         #expect(model.trip == nil)
         #expect(!model.viewing)
         await model.retry()
-        #expect(rig.api.created.asked == ["Museums with Ben", "Museums with Ben"])
+        #expect(rig.api.created.asked.map(\.name) == ["Museums with Ben", "Museums with Ben"])
         #expect(model.plan == day)
     }
 
@@ -1110,6 +1120,7 @@ struct TripDayTests {
             Fixtures.member(you: false, at: Coordinate(lat: 40.73, lng: -74)), Fixtures.member("member-ben", "Ben", host: false),
             TripMember(id: "member-cleo", displayName: "Cleo", isHost: false, isYou: false, sharing: true, position: nil),
         ]))
+        await rig.model.open(code: code)
         await rig.model.join(code: code, displayName: "Ben")
         await settle()
         // Cleo has it on but has gone quiet: in the list, not on the map.
@@ -1273,6 +1284,7 @@ struct TripEndTests {
 
     @Test func aTripNobodyCanSayAnythingAboutAnyMoreIsOverAsWell() async {
         let rig = await TripRig.guest()
+        rig.model.leaveView()
         rig.api.tripsRead.usual = { _ in throw gone }
         await rig.tick()
         #expect(rig.model.trip == nil)
@@ -1542,19 +1554,47 @@ struct TripAccountTests {
         let rig = await signedInHost(), model = rig.model
         // Joined before signing in: the server does not know that this is the same person.
         rig.passes.kept["AAAA2222"] = "pass-old"
-        let api = rig.api
-        var accountsGoneFirst = true
-        api.leaves.usual = { sent in
-            accountsGoneFirst = accountsGoneFirst && api.deletions.count == 1
-            if sent.code == code { throw gone } // went with the account
-            return true
-        }
         await model.deleteAccount()
-        #expect(accountsGoneFirst)
-        #expect(api.leaves.asked.map { "\($0.code) \($0.pass)" }.sorted() == ["AAAA2222 pass-old", "\(code) pass-host"])
+        // In one step with the account: nothing is left to do that could fail.
+        #expect(rig.api.deletions.asked == [["pass-host", "pass-old"]])
+        #expect(rig.api.leaves.count == 0)
         #expect(rig.passes.kept.isEmpty && rig.passes.last == nil)
-        #expect(model.running == nil)
+        #expect(model.running == nil && !model.isSignedIn)
         #expect(rig.around.texts.isEmpty)
+    }
+
+    /// The first try got through, and the answer to it did not: there is no such account any more.
+    @Test func aLostAnswerToTheDeletionIsADeletion() async {
+        let rig = await signedInHost(), model = rig.model, api = rig.api
+        api.deletions.fail(APIError.tooSlow)
+        await model.deleteAccount()
+        #expect(model.error == "It took too long.")
+        #expect(model.account != nil && !rig.passes.kept.isEmpty && rig.around.forgotten == 0)
+        api.deletions.fail(APIError.says("sign_in_required", 401))
+        await model.deleteAccount()
+        #expect(model.error == nil)
+        #expect(model.account == nil && !model.isSignedIn && !api.isSignedIn)
+        #expect(model.trip == nil && model.trips.isEmpty)
+        #expect(rig.passes.kept.isEmpty)
+        #expect(rig.around.forgotten == 1)
+    }
+
+    @Test func aFailedDeletionKeepsEverything() async {
+        // The last: the sign-in has run out, and the client has let go of it. The account is still there.
+        for answer in [APIError.offline, APIError.broken, APIError.says("token_expired", 401)] {
+            let rig = await signedInHost(), model = rig.model, api = rig.api
+            let runOut = answer.code == "token_expired"
+            api.deletions.usual = { _ in
+                if runOut { api.isSignedIn = false }
+                throw answer
+            }
+            await model.deleteAccount()
+            #expect(model.error == answer.userMessage)
+            #expect(model.isSignedIn == !runOut)
+            #expect(model.trip?.code == code)
+            #expect(rig.passes.kept.count == 2)
+            #expect(rig.around.forgotten == 0)
+        }
     }
 
     @Test func soDoesDeletingTheAccountOnceItHasReallyHappened() async {

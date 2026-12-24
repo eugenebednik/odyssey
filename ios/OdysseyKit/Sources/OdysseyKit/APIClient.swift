@@ -53,12 +53,13 @@ public struct APIError: Error, Equatable, Sendable {
 
         // Group trips and accounts. The API writes these for people to read, so the useful ones are
         // worth saying rather than flattening.
-        case "trip_ended": return "The host ended this trip."
+        case "trip_ended": return "This trip has ended."
         case "trip_not_found": return "This invite doesn't work any more."
         case "not_a_member": return "Open the invite link again to rejoin this trip."
-        case "not_the_host": return "Only the person who started this trip can end it."
+        case "not_the_host": return "Only the person who started this trip can do that."
         case "trip_full": return "This trip is full. Ask your friend to make room."
         case "sign_in_required": return "Sign in to start a group trip."
+        case "token_expired": return "Your sign-in has run out. Sign in again, then try once more."
         case "sign_in_unavailable": return "That way of signing in is not set up yet."
         case "identity_rejected": return "That sign-in could not be verified. Try again."
 
@@ -141,19 +142,25 @@ public protocol TripAPI: Sendable {
     func signIn(provider: String, idToken: String, name: String?) async throws -> Account
     func signOut() async
     func me() async throws -> Account
-    func deleteAccount() async throws
-    func createTrip(name: String) async throws -> TripResponse
+    /// Takes the person out of every trip these passes are for as well, in the same step. When it
+    /// throws, the account is still there, but for one answer: `sign_in_required` to somebody who was
+    /// signed in means that there is no such account any more.
+    func deleteAccount(passes: [String]) async throws
+    /// `timeZone` is the clock `lastDay` is on.
+    func createTrip(name: String, lastDay: String, timeZone: String) async throws -> TripResponse
     func myTrips() async throws -> [Trip]
     func joinTrip(code: String, displayName: String) async throws -> TripResponse
     /// Whether an invite still leads anywhere, asked before anybody types a name for it.
     func tripIsOpen(code: String) async throws -> Bool
-    func trip(code: String, pass: String) async throws -> Trip
-    func putPosition(code: String, pass: String, lat: Double, lng: Double, accuracyM: Int?) async throws -> Trip
-    func stopSharing(code: String, pass: String) async throws -> Trip
+    func trip(code: String, pass: String) async throws -> TripAnswer
+    func putPosition(code: String, pass: String, lat: Double, lng: Double, accuracyM: Int?) async throws -> TripAnswer
+    func stopSharing(code: String, pass: String) async throws -> TripAnswer
     func leaveTrip(code: String, pass: String) async throws
     func endTrip(code: String, pass: String) async throws
-    func sharePlan(code: String, pass: String, title: String, plan: TripPlan) async throws -> Trip
-    func unsharePlan(code: String, pass: String) async throws -> Trip
+    /// The host only. `timeZone` counts for a trip that has none of its own.
+    func changeLastDay(code: String, pass: String, lastDay: String, timeZone: String) async throws -> TripAnswer
+    func sharePlan(code: String, pass: String, title: String, plan: TripPlan) async throws -> TripAnswer
+    func unsharePlan(code: String, pass: String) async throws -> TripAnswer
     func memberRoute(code: String, pass: String, origin: Coordinate, mode: TravelMode, localTime: String, stopIndex: Int?) async throws -> MemberRoute
 }
 
@@ -170,6 +177,8 @@ public actor APIClient: OdysseyAPI, TripAPI {
     static let slowTimeout: TimeInterval = 35
     /// The first request of a launch can find the API asleep.
     static let sessionTimeout: TimeInterval = 30
+    /// So many trip passes the deletion of an account takes along.
+    static let mostPasses = 50
 
     private let baseURL: URL
     private let transport: HTTPTransport
@@ -246,16 +255,24 @@ public actor APIClient: OdysseyAPI, TripAPI {
         return try Self.decode(Wrapper.self, from: data).account
     }
 
-    /// Erasure: the account, its trips, and everyone's positions inside them.
-    public func deleteAccount() async throws {
-        _ = try await send("v1/me", payload: nil, method: "DELETE")
-        signOut()
+    /// Erasure: the account, its trips, and everyone's positions inside them. Asked once and with the
+    /// sign-in only, unlike `send`: an anonymous session would be told `sign_in_required` as well, and
+    /// that would look like an account that is gone.
+    public func deleteAccount(passes: [String]) async throws {
+        guard let accountToken else { throw APIError(code: "token_expired", status: 401) }
+        let payload = try JSONEncoder().encode(["tripTokens": Array(passes.prefix(Self.mostPasses))])
+        let (data, response) = try await perform(makeRequest("v1/me", payload: payload, token: accountToken, method: "DELETE"))
+        if (200..<300).contains(response.statusCode) { return signOut() }
+        let error = Self.error(from: data, response: response)
+        // The sign-in has run out. The account is still there, and signing in again is the way to it.
+        if response.statusCode == 401, error.code != "sign_in_required" { signOut() }
+        throw error
     }
 
     // MARK: Group trips
 
-    public func createTrip(name: String) async throws -> TripResponse {
-        let payload = try JSONEncoder().encode(["name": String(name.prefix(60))])
+    public func createTrip(name: String, lastDay: String, timeZone: String) async throws -> TripResponse {
+        let payload = try JSONEncoder().encode(["name": String(name.prefix(60)), "lastDay": lastDay, "timeZone": timeZone])
         let (data, _) = try await send("v1/trips", payload: payload)
         return try Self.decode(TripResponse.self, from: data)
     }
@@ -282,26 +299,23 @@ public actor APIClient: OdysseyAPI, TripAPI {
         }
     }
 
-    public func trip(code: String, pass: String) async throws -> Trip {
-        struct Wrapper: Decodable { let trip: Trip }
+    public func trip(code: String, pass: String) async throws -> TripAnswer {
         let (data, _) = try await send("\(Self.path(ofTrip: code))", payload: nil, method: "GET", headers: Self.pass(pass))
-        return try Self.decode(Wrapper.self, from: data).trip
+        return try Self.decode(TripAnswer.self, from: data)
     }
 
     /// Overwrites the one position held for you. There is no second row to write.
-    public func putPosition(code: String, pass: String, lat: Double, lng: Double, accuracyM: Int?) async throws -> Trip {
+    public func putPosition(code: String, pass: String, lat: Double, lng: Double, accuracyM: Int?) async throws -> TripAnswer {
         struct Body: Encodable { let lat: Double; let lng: Double; let accuracyM: Int? }
-        struct Wrapper: Decodable { let trip: Trip }
         let payload = try JSONEncoder().encode(Body(lat: lat, lng: lng, accuracyM: accuracyM))
         let (data, _) = try await send("\(Self.path(ofTrip: code))/me/position", payload: payload, method: "PUT", headers: Self.pass(pass))
-        return try Self.decode(Wrapper.self, from: data).trip
+        return try Self.decode(TripAnswer.self, from: data)
     }
 
     /// Withdrawing: the coordinates are erased on the server, not merely no longer sent.
-    public func stopSharing(code: String, pass: String) async throws -> Trip {
-        struct Wrapper: Decodable { let trip: Trip }
+    public func stopSharing(code: String, pass: String) async throws -> TripAnswer {
         let (data, _) = try await send("\(Self.path(ofTrip: code))/me/position", payload: nil, method: "DELETE", headers: Self.pass(pass))
-        return try Self.decode(Wrapper.self, from: data).trip
+        return try Self.decode(TripAnswer.self, from: data)
     }
 
     public func leaveTrip(code: String, pass: String) async throws {
@@ -312,14 +326,19 @@ public actor APIClient: OdysseyAPI, TripAPI {
         _ = try await send("\(Self.path(ofTrip: code))", payload: nil, method: "DELETE", headers: Self.pass(pass))
     }
 
+    public func changeLastDay(code: String, pass: String, lastDay: String, timeZone: String) async throws -> TripAnswer {
+        let payload = try JSONEncoder().encode(["lastDay": lastDay, "timeZone": timeZone])
+        let (data, _) = try await send("\(Self.path(ofTrip: code))", payload: payload, method: "PATCH", headers: Self.pass(pass))
+        return try Self.decode(TripAnswer.self, from: data)
+    }
+
     /// Puts the day plan on the trip, where everyone in it sees the same one. A trip holds one,
     /// so this replaces whatever was there.
-    public func sharePlan(code: String, pass: String, title: String, plan: TripPlan) async throws -> Trip {
+    public func sharePlan(code: String, pass: String, title: String, plan: TripPlan) async throws -> TripAnswer {
         struct Body: Encodable { let title: String; let plan: TripPlan }
-        struct Wrapper: Decodable { let trip: Trip }
         let payload = try JSONEncoder().encode(Body(title: String(title.prefix(80)), plan: plan))
         let (data, _) = try await send("\(Self.path(ofTrip: code))/plan", payload: payload, method: "PUT", headers: Self.pass(pass))
-        return try Self.decode(Wrapper.self, from: data).trip
+        return try Self.decode(TripAnswer.self, from: data)
     }
 
     /// Your own way to where the group is going. Without `stopIndex` the server reads the plan's
@@ -345,10 +364,9 @@ public actor APIClient: OdysseyAPI, TripAPI {
         return try Self.decode(MemberRoute.self, from: data)
     }
 
-    public func unsharePlan(code: String, pass: String) async throws -> Trip {
-        struct Wrapper: Decodable { let trip: Trip }
+    public func unsharePlan(code: String, pass: String) async throws -> TripAnswer {
         let (data, _) = try await send("\(Self.path(ofTrip: code))/plan", payload: nil, method: "DELETE", headers: Self.pass(pass))
-        return try Self.decode(Wrapper.self, from: data).trip
+        return try Self.decode(TripAnswer.self, from: data)
     }
 
     private static func pass(_ token: String) -> [String: String] {

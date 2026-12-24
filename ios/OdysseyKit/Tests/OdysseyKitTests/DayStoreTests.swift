@@ -331,6 +331,42 @@ struct KeptDayTests {
         #expect(rig.stored?.picks.count == 3)
     }
 
+    /// The day from before is still kept while the first search of a new one is under way.
+    @Test func clearingWorksDuringASearch() async {
+        let rig = await Rig.withDay(), planner = rig.planner
+        let answer = rig.api.searches.wait()
+        planner.goTo(.pick)
+        planner.setPlace(Fixtures.lisbon)
+        planner.startNewDay()
+        await settle()
+        #expect(planner.searching)
+        #expect(planner.picks.isEmpty && planner.day == nil)
+        #expect(planner.keptUntil == "Dec 24")
+        planner.openSheet(.menu)
+        planner.clearDay()
+        #expect(rig.store.data == nil)
+        #expect(planner.keptUntil == nil)
+        #expect(planner.message?.text == "Your day is cleared.")
+        answer.resolve(Fixtures.response())
+        await settle()
+        #expect(planner.screen == .say)
+        #expect(!planner.searching)
+        #expect(rig.store.data == nil)
+        #expect(planner.message?.text == "Your day is cleared.")
+    }
+
+    @Test func aPlaceThatIsForgottenDoesNotComeBackWithItsWeather() async {
+        let rig = Rig(), planner = rig.planner
+        let weather = rig.api.contexts.wait()
+        planner.setPlace(Fixtures.soho)
+        await settle()
+        planner.forgetDay()
+        weather.resolve(Fixtures.context())
+        await settle()
+        #expect(planner.contexts.isEmpty)
+        #expect(planner.context == nil)
+    }
+
     @Test func clearedAndPutBackTheDayAfterItIsKeptNoLonger() async {
         let rig = await Rig.withDay(), planner = rig.planner
         rig.pass(minutes: 24 * 60)

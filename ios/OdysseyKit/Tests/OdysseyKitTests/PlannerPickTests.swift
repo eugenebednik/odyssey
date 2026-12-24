@@ -210,4 +210,37 @@ struct PlannerPickTests {
         rig.pick(Fixtures.art)
         #expect(planner.bar.kind == .back)
     }
+
+    /// The day in SoHo is no day to update with a place in Lisbon.
+    @Test(arguments: [Screen.say, .pick])
+    func theLastPlaceTakesTheOldDayWithIt(from screen: Screen) async {
+        let rig = await Rig.withDay([Fixtures.art, Fixtures.design]), planner = rig.planner
+        planner.setOff()
+        let before = (day: planner.day, picks: planner.picks)
+        planner.goTo(screen)
+        rig.pick(Fixtures.art, Fixtures.design)
+        #expect(planner.day == nil)
+        #expect(planner.message?.text == "Museum of Design taken out. Your day is empty.")
+        #expect(planner.message?.seconds == nil)
+        planner.undo()
+        #expect(planner.day == before.day)
+        #expect(rig.pickNames == [Fixtures.design.name])
+        #expect(planner.screen == screen)
+        rig.pick(Fixtures.art)
+        #expect(planner.day == before.day)
+
+        rig.pick(Fixtures.art, Fixtures.design)
+        planner.setPlace(Fixtures.lisbon)
+        await settle()
+        #expect(planner.sheet == nil)
+        planner.say("museums")
+        await settle()
+        rig.pick(Fixtures.market)
+        #expect(planner.bar.text == "1 place added. Add 1 more to plan your day.")
+        rig.pick(Fixtures.design)
+        #expect(planner.bar.text == "Plan my day · 2 places")
+        planner.openDay()
+        await settle()
+        #expect(planner.day?.started == false)
+    }
 }

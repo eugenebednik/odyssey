@@ -21,8 +21,8 @@ struct PlannerPage: View {
             StepBar(planner: planner)
         } content: {
             VStack(alignment: .leading, spacing: 0) {
-                if let trip = app.trips.running {
-                    Strip(text: "You're in a group trip: \(trip.name)") {
+                if let trip = app.trips.running, let strip = app.trips.strip {
+                    Strip(text: strip) {
                         Button("Open it") { Task { await app.trips.open(code: trip.code) } }
                     }
                     .padding(.bottom, 12)

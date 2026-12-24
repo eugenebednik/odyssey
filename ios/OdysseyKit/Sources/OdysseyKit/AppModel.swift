@@ -50,7 +50,7 @@ public final class AppModel {
         if planner.groupPlan != group { planner.groupPlan = group }
         // Seeing a trip is reason enough to know the way to it, but not to ask for the location:
         // only where that is allowed already.
-        if trips.trip != nil, trips.viewing, onScreen, planner.permission == .granted { planner.follow() }
+        if trips.trip != nil, !trips.over, trips.viewing, onScreen, planner.permission == .granted { planner.follow() }
     }
 
     // MARK: On screen and off
@@ -77,6 +77,7 @@ public final class AppModel {
             if first { await trips.restore() }
             // It may have gone again meanwhile.
             if onScreen { await trips.backOnScreen() }
+            if !first, onScreen { await trips.knowWho() }
         }
     }
 
@@ -89,6 +90,28 @@ public final class AppModel {
         ticking = nil
         planner.offScreen()
         trips.offScreen()
+    }
+
+    // MARK: From a trip to the three steps
+
+    /// The trip the day being planned is for: the one this person started, unless the group's day is
+    /// more than a week later than this one.
+    public var groupTrip: Trip? {
+        guard let trip = trips.hosted else { return nil }
+        let isEarlier = planner.day.map { DayPlanning.isLongBefore($0.response.date, trip.sharedPlan?.plan) } ?? false
+        return isEarlier ? nil : trip
+    }
+
+    /// This person has a day with something left of it to do.
+    public var hasOwnDay: Bool { planner.day != nil && !planner.dayOver && planner.nextStop != nil }
+
+    /// For the group's next day, or for one of this person's own. Their old one goes when there is
+    /// nothing left of it to do.
+    public func planAnotherDay() {
+        trips.leaveView()
+        guard planner.day != nil else { return }
+        guard hasOwnDay else { return planner.clearDay() }
+        if planner.canOpen(.day) { planner.goTo(.day) }
     }
 
     // MARK: Links

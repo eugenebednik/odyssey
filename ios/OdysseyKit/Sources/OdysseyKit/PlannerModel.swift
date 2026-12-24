@@ -797,8 +797,10 @@ public final class PlannerModel {
         contextRequest = Task {
             // A line that is not there interrupts nobody.
             if let answer = try? await api.context(location: at, localTime: time) {
+                // Another place by now, or nobody's phone: nothing of this one is kept.
+                guard seq == contextSeq else { return }
                 contexts = contexts.suffix(4) + [(at: at, answer: answer, since: now)]
-                if seq == contextSeq { use(answer) }
+                use(answer)
             }
             if seq == contextSeq { contextRequest = nil }
         }
@@ -814,12 +816,15 @@ public final class PlannerModel {
         if localNow != before { orderAt = chosen }
     }
 
+    /// The phone's own clock is right for where the phone is.
+    private var clockKnown: Bool { zone != nil || placeSource == .device || place == nil }
+
     /// Waits, briefly, until we know what time it is at the place. Asking "what is open" by the
     /// clock in the visitor's hand gets a certain-looking wrong answer: at 7 AM in Los Angeles every
-    /// museum in Lisbon was "closed" at 3 in the afternoon. A time the person picked needs no zone,
-    /// and the phone's own clock is right for where the phone is.
+    /// museum in Lisbon was "closed" at 3 in the afternoon. A time the person picked waits too: only
+    /// that clock says whether it has passed.
     func zoneReady() async {
-        guard when == .now, placeSource == .typed, zone == nil else { return }
+        guard !clockKnown else { return }
         // Nothing under way: the last attempt failed, so this is also the moment to ask again.
         if contextRequest == nil { loadContext() }
         guard let request = contextRequest else { return }
@@ -840,7 +845,7 @@ public final class PlannerModel {
 
     /// A chosen time that is over: what is asked for next is asked for now. Says so, when it was.
     func dropPastTime() -> String? {
-        guard case .at(let time) = when, time.minutes(to: localNow) > Self.lateMinutes else { return nil }
+        guard clockKnown, case .at(let time) = when, time.minutes(to: localNow) > Self.lateMinutes else { return nil }
         when = .now
         return "\(time.clockText(timeFormat)) has passed, so this is for now."
     }
@@ -850,7 +855,7 @@ public final class PlannerModel {
     /// False = that time is over.
     @discardableResult
     public func setWhen(_ next: When) -> Bool {
-        if case .at(let time) = next, time.hasPassed(at: localNow) { return false }
+        if clockKnown, case .at(let time) = next, time.hasPassed(at: localNow) { return false }
         let again = when == next && !startLate
         when = next
         orderAt = chosen
@@ -1020,7 +1025,9 @@ public final class PlannerModel {
 
     /// "Clear my day". Undo brings it back as long as the message is there.
     public func clearDay() {
-        if picks.isEmpty, day == nil { return }
+        let nothing = picks.isEmpty && day == nil
+        // During the first search of a new day the one from before is still kept.
+        if nothing, kept == nil { return }
         // A list or a day that is still being worked out takes its settings with it.
         cancelSearch()
         cancelPlan()
@@ -1032,8 +1039,12 @@ public final class PlannerModel {
         when = .now
         dayError = nil
         link = nil
+        dayStore.clear()
+        kept = nil
         go(.say, replace: true)
-        tell(Message(text: "Your day is cleared.", undo: { [weak self] in
+        let text = "Your day is cleared."
+        if nothing { return tellPlain(text) }
+        tell(Message(text: text, undo: { [weak self] in
             self?.putBack(ground)
             self?.putBack(base, showIt: true)
         }, own: true))

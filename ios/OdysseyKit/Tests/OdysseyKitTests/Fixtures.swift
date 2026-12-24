@@ -155,6 +155,14 @@ enum Fixtures {
         )
     }
 
+    /// The moment that day is over in that zone.
+    static func midnight(after day: String, _ zone: String) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: zone)!
+        let parts = CalendarDay.adding(1, to: day).split(separator: "-").map { Int($0)! }
+        return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))!
+    }
+
     static func trip(
         _ code: String = "K7M2PQ4T", name: String = "SoHo, Dec 23", host: Bool = true, plan: SharedPlan? = nil, members: [TripMember] = [member()]
     ) -> Trip {
@@ -278,6 +286,12 @@ struct PositionSent: Equatable {
     var accuracy: Int?
 }
 
+struct TripAsked: Equatable {
+    var name: String
+    var lastDay: String
+    var timeZone: String
+}
+
 struct RouteAsked: Equatable {
     var origin: Coordinate
     var mode: TravelMode
@@ -334,8 +348,12 @@ final class FakeAPI: OdysseyAPI, TripAPI {
     let providersAsked = Endpoint<Void, [String]> { ["apple", "google"] }
     let signIns = Endpoint<(provider: String, idToken: String, name: String?), Account> { _ in Fixtures.ana }
     let accounts = Endpoint<Void, Account> { Fixtures.ana }
-    let deletions = Endpoint<Void, Bool> { true }
-    lazy var created = Endpoint<String, TripResponse> { [unowned self] _ in TripResponse(trip: trip, tripToken: "pass-host") }
+    /// With the passes that were sent along.
+    let deletions = Endpoint<[String], Bool> { _ in true }
+    lazy var created = Endpoint<TripAsked, TripResponse> { [unowned self] asked in
+        if trip.lastDay != nil { end(on: asked.lastDay, asked.timeZone) }
+        return TripResponse(trip: trip, tripToken: "pass-host")
+    }
     let mine = Endpoint<Void, [Trip]> { [] }
     lazy var joins = Endpoint<(code: String, name: String), TripResponse> { [unowned self] _ in TripResponse(trip: trip, tripToken: "pass-joined") }
     let openness = Endpoint<String, Bool> { _ in true }
@@ -350,8 +368,14 @@ final class FakeAPI: OdysseyAPI, TripAPI {
     }
     let leaves = Endpoint<(code: String, pass: String), Bool> { _ in true }
     let ends = Endpoint<(code: String, pass: String), Bool> { _ in true }
+    lazy var lastDays = Endpoint<(lastDay: String, timeZone: String), Trip> { [unowned self] sent in
+        end(on: sent.lastDay, sent.timeZone)
+        return trip
+    }
     lazy var shared = Endpoint<(title: String, plan: TripPlan), Trip> { [unowned self] sent in
         setPlan(sent.plan, title: sent.title)
+        // A later day moves the last one.
+        if let lastDay = trip.lastDay, let date = sent.plan.date, date > lastDay { end(on: date, sent.plan.timeZone ?? "UTC") }
         return trip
     }
     lazy var unshared = Endpoint<Void, Trip> { [unowned self] in
@@ -371,30 +395,55 @@ final class FakeAPI: OdysseyAPI, TripAPI {
         )
     }
 
+    /// A new pass, in the next answer that carries the trip.
+    var newPass: String?
+    /// What the clock of the server says. Nil = an answer does not say.
+    var clock: (() -> Date)?
+
+    private func answer(_ trip: Trip) -> TripAnswer {
+        defer { newPass = nil }
+        return TripAnswer(trip: timed(trip), tripToken: newPass)
+    }
+
+    /// As the server sends it at that moment: over or not, and then with nobody on the map.
+    private func timed(_ trip: Trip) -> Trip {
+        guard let clock else { return trip }
+        var trip = trip
+        trip.now = clock()
+        trip.over = trip.endsAt.map { clock() >= $0 } ?? false
+        if trip.over == true { trip.members = trip.members.map(\.offTheMap) }
+        return trip
+    }
+
+    /// The end of that day, by the clock there.
+    func end(on lastDay: String, _ timeZone: String) {
+        trip.lastDay = lastDay
+        trip.timeZone = timeZone
+        trip.endsAt = Fixtures.midnight(after: lastDay, timeZone)
+    }
+
     /// Puts this phone's person somewhere on the server's map, or takes them off it.
     func put(_ at: Coordinate?) {
-        trip = Fixtures.trip(trip.code, host: trip.youAreHost, plan: trip.sharedPlan, members: trip.members.map {
-            $0.isYou ? Fixtures.member($0.id, $0.displayName, host: $0.isHost, at: at) : $0
-        })
+        trip.members = trip.members.map { $0.isYou ? Fixtures.member($0.id, $0.displayName, host: $0.isHost, at: at) : $0 }
     }
 
     /// The same, sent at another moment than the usual one.
     func change(positionAt moment: String, _ at: Coordinate) {
-        put(at)
-        trip = Fixtures.trip(trip.code, host: trip.youAreHost, plan: trip.sharedPlan, members: trip.members.map {
+        trip.members = trip.members.map {
             $0.isYou ? TripMember(
                 id: $0.id, displayName: $0.displayName, isHost: $0.isHost, isYou: true, sharing: true,
                 position: TripPosition(lat: at.lat, lng: at.lng, accuracyM: 12, at: moment)
             ) : $0
-        })
+        }
     }
 
     private var plansSet = 0
     func setPlan(_ plan: TripPlan?, title: String = "SoHo, Dec 23", by: String = "Ana") {
         plansSet += 1
-        trip = Fixtures.trip(
-            trip.code, host: trip.youAreHost, plan: plan.map { SharedPlan(title: title, setBy: by, setAt: "2026-12-23T17:40:0\(plansSet)Z", plan: $0) },
-            members: trip.members
+        let next = plan.map { SharedPlan(title: title, setBy: by, setAt: "2026-12-23T17:40:0\(plansSet)Z", plan: $0) }
+        trip = Trip(
+            code: trip.code, name: trip.name, shareUrl: trip.shareUrl, expiresAt: trip.expiresAt, lastDay: trip.lastDay, timeZone: trip.timeZone,
+            endsAt: trip.endsAt, youAreHost: trip.youAreHost, sharedPlan: next, members: trip.members
         )
     }
 
@@ -409,23 +458,32 @@ final class FakeAPI: OdysseyAPI, TripAPI {
     }
     func signOut() async { isSignedIn = false }
     func me() async throws -> Account { try await accounts.answer(()) }
-    func deleteAccount() async throws {
-        _ = try await deletions.answer(())
+    func deleteAccount(passes: [String]) async throws {
+        _ = try await deletions.answer(passes.sorted())
         isSignedIn = false
     }
-    func createTrip(name: String) async throws -> TripResponse { try await created.answer(name) }
-    func myTrips() async throws -> [Trip] { try await mine.answer(()) }
-    func joinTrip(code: String, displayName: String) async throws -> TripResponse { try await joins.answer((code, displayName)) }
-    func tripIsOpen(code: String) async throws -> Bool { try await openness.answer(code) }
-    func trip(code: String, pass: String) async throws -> Trip { try await tripsRead.answer((code, pass)) }
-    func putPosition(code: String, pass: String, lat: Double, lng: Double, accuracyM: Int?) async throws -> Trip {
-        try await positions.answer(PositionSent(code: code, pass: pass, at: Coordinate(lat: lat, lng: lng), accuracy: accuracyM))
+    func createTrip(name: String, lastDay: String, timeZone: String) async throws -> TripResponse {
+        let answer = try await created.answer(TripAsked(name: name, lastDay: lastDay, timeZone: timeZone))
+        return TripResponse(trip: timed(answer.trip), tripToken: answer.tripToken)
     }
-    func stopSharing(code: String, pass: String) async throws -> Trip { try await stops.answer((code, pass)) }
+    func myTrips() async throws -> [Trip] { try await mine.answer(()).map(timed) }
+    func joinTrip(code: String, displayName: String) async throws -> TripResponse {
+        let answer = try await joins.answer((code, displayName))
+        return TripResponse(trip: timed(answer.trip), tripToken: answer.tripToken)
+    }
+    func tripIsOpen(code: String) async throws -> Bool { try await openness.answer(code) }
+    func trip(code: String, pass: String) async throws -> TripAnswer { answer(try await tripsRead.answer((code, pass))) }
+    func putPosition(code: String, pass: String, lat: Double, lng: Double, accuracyM: Int?) async throws -> TripAnswer {
+        answer(try await positions.answer(PositionSent(code: code, pass: pass, at: Coordinate(lat: lat, lng: lng), accuracy: accuracyM)))
+    }
+    func stopSharing(code: String, pass: String) async throws -> TripAnswer { answer(try await stops.answer((code, pass))) }
     func leaveTrip(code: String, pass: String) async throws { _ = try await leaves.answer((code, pass)) }
     func endTrip(code: String, pass: String) async throws { _ = try await ends.answer((code, pass)) }
-    func sharePlan(code: String, pass: String, title: String, plan: TripPlan) async throws -> Trip { try await shared.answer((title, plan)) }
-    func unsharePlan(code: String, pass: String) async throws -> Trip { try await unshared.answer(()) }
+    func changeLastDay(code: String, pass: String, lastDay: String, timeZone: String) async throws -> TripAnswer {
+        answer(try await lastDays.answer((lastDay, timeZone)))
+    }
+    func sharePlan(code: String, pass: String, title: String, plan: TripPlan) async throws -> TripAnswer { answer(try await shared.answer((title, plan))) }
+    func unsharePlan(code: String, pass: String) async throws -> TripAnswer { answer(try await unshared.answer(())) }
     func memberRoute(code: String, pass: String, origin: Coordinate, mode: TravelMode, localTime: String, stopIndex: Int?) async throws -> MemberRoute {
         try await routes.answer(RouteAsked(origin: origin, mode: mode, localTime: localTime, stopIndex: stopIndex))
     }

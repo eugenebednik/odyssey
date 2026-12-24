@@ -111,6 +111,42 @@ struct AppScreenTests {
         #expect(phone.location.isWatched)
     }
 
+    /// Started on a train, in a tunnel: nobody could be asked who this is.
+    @Test func theAccountIsLoadedWhenOdysseyComesBack() async {
+        let phone = Phone(signedIn: true)
+        phone.api.accounts.fail(APIError.offline)
+        phone.api.providersAsked.fail(APIError.offline)
+        await phone.start()
+        #expect(phone.trips.account == nil)
+        // There is a sign-in all the same, to use and to sign out of.
+        #expect(phone.trips.isSignedIn)
+        phone.app.leftScreen()
+        phone.app.cameOnScreen()
+        await settle()
+        #expect(phone.trips.account == Fixtures.ana)
+        #expect(phone.trips.providers == ["apple", "google"])
+        // Known by now: not asked again.
+        phone.app.leftScreen()
+        phone.app.cameOnScreen()
+        await settle()
+        #expect(phone.api.accounts.count == 2)
+
+        // The Menu asks as well, as it opens.
+        let menu = Phone(signedIn: true)
+        menu.api.accounts.fail(APIError.offline)
+        await menu.start()
+        await menu.trips.restore()
+        #expect(menu.trips.account == Fixtures.ana)
+        // A sign-in that is not taken any more is none.
+        let refused = Phone(signedIn: true)
+        refused.api.accounts.usual = { [api = refused.api] _ in
+            api.isSignedIn = false
+            throw APIError.says("sign_in_required", 401)
+        }
+        await refused.start()
+        #expect(!refused.trips.isSignedIn)
+    }
+
     // Answers come when they come, also after the app has gone to the background.
     @Test func anAnswerThatComesOffScreenStartsNothing() async {
         let phone = Phone(signedIn: true, inTrip: true)
@@ -229,6 +265,56 @@ struct AppScreenTests {
         phone.api.trip = Fixtures.trip(host: false)
         await phone.trips.refresh()
         #expect(phone.planner.groupPlan == .noTrip)
+    }
+}
+
+@Suite("The app: from a trip to the steps")
+@MainActor
+struct AppTripDayTests {
+    private func day(_ date: String) -> TripPlan {
+        TripPlan(date: date, mode: .walk, timeZone: Fixtures.newYorkZone, stops: [TripStop(name: "Market Hall", lat: 40.726276, lng: -73.999308, arrive: "09:00", depart: "10:00")])
+    }
+
+    /// The host has a day on the trip, and a last day after it.
+    private func host(_ date: String = Fixtures.date) async -> Phone {
+        let phone = Phone(inTrip: true)
+        phone.api.setPlan(day(date))
+        phone.api.end(on: "2027-06-30", Fixtures.newYorkZone)
+        await phone.start()
+        await phone.planDay()
+        await phone.openTrip()
+        return phone
+    }
+
+    @Test func theNextDayOfTheGroupStartsWithoutTheOneThatIsOver() async {
+        let phone = await host()
+        #expect(phone.trips.awaitsNextDay)
+        // Something is left of it to do: it is kept.
+        #expect(phone.app.hasOwnDay)
+        phone.app.planAnotherDay()
+        #expect(!phone.trips.viewing)
+        #expect(phone.planner.day != nil)
+
+        await phone.openTrip()
+        phone.timers.now = Fixtures.moment("2026-12-24T04:00:00Z") // eleven in the evening
+        phone.app.leftScreen()
+        phone.app.cameOnScreen()
+        await settle()
+        #expect(!phone.app.hasOwnDay)
+        phone.app.planAnotherDay()
+        #expect(!phone.trips.viewing)
+        #expect(phone.planner.day == nil && phone.planner.screen == .say)
+        #expect(phone.app.message?.undo != nil)
+    }
+
+    /// A trip for the summer, started in winter: today is not the group's business.
+    @Test func aDayLongBeforeTheOneOfTheGroupIsPlannedAsIfThereWereNoTrip() async {
+        let near = await host("2026-12-30"), far = await host("2026-12-31")
+        #expect(near.app.groupTrip?.code == code)
+        #expect(near.planner.mainAction == .sendToGroup(text: "Send the new day to the group"))
+        #expect(far.trips.hosted?.code == code)
+        #expect(far.app.groupTrip == nil)
+        #expect(far.planner.mainAction != .sendToGroup(text: "Send the new day to the group"))
     }
 }
 

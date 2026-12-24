@@ -7,10 +7,14 @@ import Foundation
 public struct KnownTrip: Codable, Sendable, Equatable {
     public let code: String
     public let name: String
+    /// Of the one opened last: when it is over, so that it is no longer called a trip they are in
+    /// after that, also without a signal. From then on only the Menu leads to it.
+    public let until: Date?
 
-    public init(code: String, name: String) {
+    public init(code: String, name: String, until: Date? = nil) {
         self.code = code
         self.name = name
+        self.until = until
     }
 }
 
@@ -29,7 +33,7 @@ public protocol TripPassStoring: Sendable {
 }
 
 public enum TripPass {
-    /// When a pass stops working, which is when its trip is over. The app does not check a pass, it
+    /// When a pass stops working, which is when its trip is deleted. The app does not check a pass, it
     /// only reads this from it; nil when it says nothing.
     static func expiry(of pass: String) -> Date? {
         struct Claims: Decodable { var exp: Double? }

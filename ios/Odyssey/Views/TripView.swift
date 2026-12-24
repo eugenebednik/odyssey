@@ -15,6 +15,8 @@ struct TripPage: View {
     @State private var open: String?
     /// "Show" beside a name: the map is about this person until something else is asked for.
     @State private var person: String?
+    /// "Show everyone": also somebody who is far from the group's day.
+    @State private var everyone = false
     /// They were in it a moment ago: for them it is no invite that does not work.
     @State private var wasIn = false
 
@@ -55,25 +57,42 @@ struct TripPage: View {
 
     private var alone: Bool { trips.members.count == 1 && trips.trip?.youAreHost == true }
 
+    /// The one next thing, for the bar.
+    private enum Next { case ownDay, nextDay, invite, directions(TripCard) }
+
+    private var next: Next? {
+        if trips.over { return .ownDay }
+        if trips.awaitsNextDay, trips.trip?.youAreHost == true { return .nextDay }
+        if alone { return .invite }
+        return trips.card.map(Next.directions)
+    }
+
     private func inside(_ trip: Trip) -> some View {
         PanelFrame(
             message: app.message, shape: .sheet, scene: scene, camera: camera, step: "trip \(trip.code)", share: (0.62, 0.66), size: $size, open: open,
-            hasBar: alone || trips.card != nil, onPress: press
+            hasBar: next != nil, onPress: press
         ) {
             StepBar(planner: planner, title: trip.name, ownDay: planner.day != nil || !planner.picks.isEmpty ? { myDay() } : nil)
         } content: {
             TripView(app: app, trip: trip, alone: alone, showPerson: show, showEveryone: showEveryone, showStop: showStop)
         } bar: {
-            if alone {
+            switch next {
+            case .ownDay: BottomBar(text: app.hasOwnDay ? "Back to my day" : "Plan a day of my own") { app.planAnotherDay() }
+            case .nextDay: BottomBar(text: "Plan the next day") { app.planAnotherDay() }
+            case .invite:
                 InviteLink(trip: trip) { BarLabel(text: "Send the invite", symbol: Symbols.share) }
                     .buttonStyle(OdyButtonStyle(.glow, minHeight: window.sideways ? 46 : 50))
-            } else if let card = trips.card {
+            case .directions(let card):
                 BottomBar(
                     text: card.isNext ? "Directions to the group" : "Directions to stop \(card.number)", detail: card.stop.name, symbol: Symbols.directions
                 ) { if let url = card.directions { openURL(url) } }
+            case nil: EmptyView()
             }
         }
-        .onChange(of: trip.sharedPlan?.setAt) { person = nil }
+        .onChange(of: trip.sharedPlan?.setAt) {
+            person = nil
+            everyone = false
+        }
         // Where this phone is comes in a moment after the stops, and belongs in view like the others.
         .onChange(of: scene?.marks.isEmpty) {
             guard !camera.hasPannedAway else { return }
@@ -89,6 +108,8 @@ struct TripPage: View {
         if let person, let at = trips.pins.first(where: { $0.id == person })?.position?.coordinate {
             scene.focus = MapScene.focus(on: person)
             scene.fit = [at]
+        } else if everyone {
+            scene.fit = scene.pins.map(\.at) + scene.people.map(\.at) + scene.marks.map(\.at)
         }
         return scene
     }
@@ -108,6 +129,7 @@ struct TripPage: View {
 
     private func show(_ id: String) {
         person = id
+        everyone = false
         showMap()
         // Also when it is the one that is shown already, and the map was moved since.
         camera.show(scene)
@@ -116,6 +138,7 @@ struct TripPage: View {
 
     private func showEveryone() {
         person = nil
+        everyone = true
         showMap()
         camera.show(scene)
         camera.showAll()
@@ -123,6 +146,7 @@ struct TripPage: View {
 
     private func showStop(_ index: Int) {
         person = nil
+        everyone = false
         open = TripView.card(index)
         Task { await trips.showStop(index) }
     }
@@ -145,7 +169,7 @@ struct TripPage: View {
             case .failed:
                 Notice(title: "I couldn't open this trip", text: trips.error, button: "Try again", out: (OwnDay.title(planner), leave)) { Task { await trips.retry() } }
             case .dead where wasIn && trips.trip == nil:
-                Notice(title: "The host ended this trip", text: "Everyone's place on the map is deleted, and the link doesn't work any more.", button: OwnDay.title(planner), action: leave)
+                Notice(title: trips.endedByHost ? "The host ended this trip" : "This trip has ended", text: "Everyone's place on the map is deleted, and the link doesn't work any more.", button: OwnDay.title(planner), action: leave)
             case .dead:
                 Notice(
                     title: "This invite doesn't work any more", text: "The trip has ended, or part of the link is missing. Ask your friend to send it again.",
@@ -227,8 +251,16 @@ struct TripView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            nextStop
-            SharingSwitch(trips: trips).padding(.top, 10)
+            if trips.over {
+                card {
+                    name("The trip is over")
+                    Text("Nobody is on the map any more.").odyLine()
+                }
+            } else {
+                nextStop
+                SharingSwitch(trips: trips).padding(.top, 10)
+            }
+            lastDay.padding(.top, 10)
             if let error = trips.error, planner.sheet == nil {
                 ProblemBox {
                     Text("That didn't work. \(error)").odyFont(14).lineSpacing(2).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
@@ -245,16 +277,21 @@ struct TripView: View {
     // MARK: The card
 
     private var nextStop: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        return VStack(alignment: .leading, spacing: 3) {
-            if alone, trips.card?.isNext != false {
+        card {
+            if trips.awaitsNextDay {
+                name("This day is over")
+                Text("The next one shows here once it is added.").odyLine()
+            } else if alone, trips.card?.isNext != false {
                 name("Your trip is ready")
                 Text("Send the link to the people coming with you. They only type a name.").odyLine()
             } else if let card = trips.card {
                 Text(card.isNext ? "Next stop for everyone" : "Stop \(card.number)").odyQuiet()
                 name(card.stop.name)
                 if let range = range(card) { range.odyLine() }
-                if card.way != nil || trips.routing {
+                if card.far, trips.mode == .drive, let way = card.way {
+                    // Further than a car goes in three hours is no way on foot.
+                    Text(way).odyFont(14).foregroundStyle(Theme.textTertiary)
+                } else if card.way != nil || trips.routing {
                     let other: TravelMode = trips.mode == .walk ? .drive : .walk
                     SentenceWithLink(text: card.way ?? "Working out your way.", link: other == .drive ? "Go by car" : "Go on foot", color: Theme.textTertiary, size: 14) {
                         Task { await trips.setMode(other) }
@@ -267,23 +304,32 @@ struct TripView: View {
                 Text("It shows here by itself when someone adds one.").odyLine()
             }
         }
-        .padding(EdgeInsets(top: 12, leading: 14, bottom: 13, trailing: 14))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background { shape.fill(Theme.accent(0.07)) }
-        .overlay { shape.strokeBorder(Theme.accent(0.55), lineWidth: 1) }
         .scrollRow(Self.card(trips.card?.index ?? -1))
         .focusTarget(.item(Self.card(trips.card?.index ?? -1)))
     }
 
-    private func name(_ text: String) -> some View {
-        Text(text).odyHeading(19).stepHeading()
+    private func card(@ViewBuilder _ content: () -> some View) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return VStack(alignment: .leading, spacing: 3, content: content)
+            .padding(EdgeInsets(top: 12, leading: 14, bottom: 13, trailing: 14))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background { shape.fill(Theme.accent(0.07)) }
+            .overlay { shape.strokeBorder(Theme.accent(0.55), lineWidth: 1) }
     }
 
-    /// The clock of the day, which need not be the one on this phone.
-    private var today: String {
-        // Looks again when the clock moves on.
-        _ = planner.localNow
-        return WallClock(date: .now, in: trips.plan?.timeZone.flatMap(TimeZone.init(identifier:)) ?? .autoupdatingCurrent).dateKey
+    /// The same date for everybody, in every country. Only the host can move it.
+    @ViewBuilder
+    private var lastDay: some View {
+        let text = "Last day: \(trip.lastDay.map(CalendarDay.text) ?? "not set")"
+        if trip.youAreHost {
+            SentenceWithLink(text: text, link: "Change", color: Theme.textTertiary, size: 14) { planner.openSheet(.lastDay) }
+        } else if trip.lastDay != nil {
+            Text(text).odyFont(14).foregroundStyle(Theme.textTertiary)
+        }
+    }
+
+    private func name(_ text: String) -> some View {
+        Text(text).odyHeading(19).stepHeading()
     }
 
     private func range(_ stop: TripStop) -> String? {
@@ -295,7 +341,7 @@ struct TripView: View {
         guard let range = range(card.stop) else { return nil }
         let done = trips.stopRows.first { $0.index == card.index }?.state == .done
         // Without the day, somebody would set out for tomorrow's stop now.
-        let day = trips.plan?.date.flatMap { $0 == today ? nil : "\(CalendarDay.text($0)), " } ?? ""
+        let day = trips.plan?.date.flatMap { $0 == trips.today ? nil : "\(CalendarDay.text($0)), " } ?? ""
         return Text(done ? "The group was there " : "The group is there ") + Text(day + range).fontWeight(.semibold).foregroundStyle(Theme.text) + Text(".")
     }
 
@@ -312,7 +358,8 @@ struct TripView: View {
                 if member.id != trip.members.first?.id { Divider1() }
                 row(member).scrollRow(member.id)
             }
-            if !alone {
+            // Alone, it is what the bar is for.
+            if !trips.over, !alone || trips.awaitsNextDay {
                 InviteLink(trip: trip) { Label("Invite more people", systemImage: "plus").labelStyle(TightLabelStyle()) }.buttonStyle(LinkButtonStyle())
             }
         }
@@ -381,7 +428,7 @@ struct TripView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Stop \(row.number), \(row.stop.name). \(when)")
-                .accessibilityHint("Shows it at the top")
+                .accessibilityHint(trips.over ? "Shows it on the map" : "Shows it at the top")
                 .accessibilityAddTraits(row.shown ? .isSelected : [])
             }
             .padding(.horizontal, -8)
@@ -392,7 +439,7 @@ struct TripView: View {
 
     private var waysOut: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if !trip.youAreHost, !ownDay { Button(OwnDay.title(planner)) { trips.leaveView() } }
+            if !trip.youAreHost, !ownDay, !trips.over { Button(OwnDay.title(planner)) { trips.leaveView() } }
             if trips.canTakeOff { Button("Take this day off the trip") { planner.openSheet(.removePlan) } }
             if trip.youAreHost {
                 Button("End the trip for everyone") { planner.openSheet(.endTrip) }
@@ -424,7 +471,7 @@ struct SharingSwitch: View {
         switch trips.switchState {
         case .off: Look(title: "Show me on the map", line: "Off. The others see only your name.", isOn: false)
         case .waiting: Look(title: "Show me on the map", line: "Finding you. Nobody sees you yet.", isOn: false, waits: true)
-        case .on: Look(title: "You're on the map", line: "The others see you while Odyssey is open.", isOn: true)
+        case .on: Look(title: "You're on the map", line: "The others see you while Odyssey is open, until the trip is over.", isOn: true)
         case .paused: Look(title: "You're on the map", line: "Paused: no signal. The others don't see you right now.", isOn: true, waits: true)
         case .old:
             Look(title: "Show me on the map", line: "Off since Odyssey was closed. The others see your last place until \(trips.seenUntil ?? "it is 5 minutes old").", isOn: false)

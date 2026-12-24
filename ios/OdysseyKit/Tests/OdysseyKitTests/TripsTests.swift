@@ -24,6 +24,19 @@ struct TripDecodingTests {
         #expect(trip.members.map(\.status) == ["On the map", "Not on the map"])
     }
 
+    @Test func whenATripIsOverIsReadAsAMoment() throws {
+        let trip = try APIClient.decode(Trip.self, from: Data("""
+        {"code":"K7M2PQ4T","name":"x","shareUrl":"u","expiresAt":"2027-01-28T05:00:00Z","lastDay":"2026-12-28","timeZone":"America/New_York",
+         "endsAt":"2026-12-29T05:00:00Z","over":true,"now":"2026-12-29T05:00:01.000Z","youAreHost":false,"members":[]}
+        """.utf8))
+        #expect(trip.lastDay == "2026-12-28" && trip.timeZone == "America/New_York" && trip.over == true)
+        #expect(trip.endsAt == Fixtures.moment("2026-12-29T05:00:00Z"))
+        #expect(trip.now == Fixtures.moment("2026-12-29T05:00:01Z"))
+        // None was set: over and deleted at the same moment.
+        let open = try APIClient.decode(Trip.self, from: Data(#"{"code":"K7M2PQ4T","name":"x","shareUrl":"u","expiresAt":"2027-01-22T17:40:00Z","lastDay":null,"timeZone":null,"endsAt":"2027-01-22T17:40:00Z","over":false,"now":"2026-12-23T17:40:00Z","youAreHost":false,"members":[]}"#.utf8))
+        #expect(open.lastDay == nil && open.timeZone == nil && open.over == false)
+    }
+
     // Sent by an app from before a plan had a date, a way of getting there or times.
     @Test func anOlderPlanStillReads() throws {
         let plan = try APIClient.decode(TripPlan.self, from: Data(#"{"stops":[{"name":"Market Hall","lat":40.7,"lng":-74}]}"#.utf8))
@@ -88,9 +101,13 @@ struct TripStoresTests {
         try withDefaults { defaults in
             let passes = UserDefaultsTripPasses(defaults: defaults)
             passes.setPass("pass-1", for: "K7M2PQ4T")
-            passes.rememberOpened(KnownTrip(code: "K7M2PQ4T", name: "A day out, Dec 23"))
+            let trip = KnownTrip(code: "K7M2PQ4T", name: "A day out, Dec 23", until: Fixtures.moment("2026-12-24T05:00:00Z"))
+            passes.rememberOpened(trip)
             let again = UserDefaultsTripPasses(defaults: defaults)
             #expect(again.all() == ["K7M2PQ4T": "pass-1"])
+            #expect(again.opened() == trip)
+            // Kept by a version that did not know when it is over.
+            defaults.set(Data(#"{"code":"K7M2PQ4T","name":"A day out, Dec 23"}"#.utf8), forKey: "odyssey.opened-trip")
             #expect(again.opened() == KnownTrip(code: "K7M2PQ4T", name: "A day out, Dec 23"))
             again.clear()
             #expect(again.opened() == nil && again.all().isEmpty)

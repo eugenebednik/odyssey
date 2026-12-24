@@ -396,6 +396,44 @@ struct APIClientTests {
         #expect(transport.requests[0].value(forHTTPHeaderField: "X-Trip-Token") == "old-pass")
     }
 
+    // MARK: Deleting the account
+
+    @Test func theDeletionTakesTheTripPassesAlongFiftyAtMost() async throws {
+        let transport = FakeTransport()
+        transport.enqueue(204, "")
+        let api = signedIn(transport)
+        try await api.deleteAccount(passes: (1...60).map { "pass-\($0)" })
+        #expect(transport.requests[0].httpMethod == "DELETE")
+        #expect(transport.paths == ["/v1/me"])
+        let sent = try JSONSerialization.jsonObject(with: transport.requests[0].httpBody ?? Data()) as? [String: [String]]
+        #expect(sent?["tripTokens"]?.count == 50)
+        #expect(await !api.isSignedIn)
+    }
+
+    /// An anonymous session would be told "sign in" as well, which would look like an account that is
+    /// gone.
+    @Test func aDeletionIsAskedWithTheSignInOnly() async {
+        for code in ["token_expired", "sign_in_required"] {
+            let transport = FakeTransport()
+            transport.enqueue(401, #"{"error":{"code":"\#(code)","message":"x"}}"#)
+            let api = signedIn(transport)
+            #expect(await error { try await api.deleteAccount(passes: ["pass-1"]) }?.code == code)
+            #expect(transport.paths == ["/v1/me"])
+            // It has run out: signing in again is the way to the account, which is still there.
+            if code == "token_expired" {
+                #expect(await !api.isSignedIn)
+                #expect(await error { try await api.deleteAccount(passes: []) }?.code == "token_expired")
+                #expect(transport.requests.count == 1)
+            }
+        }
+        // Nothing came back: still signed in, to try again.
+        let transport = FakeTransport()
+        transport.enqueue(error: URLError(.timedOut))
+        let api = signedIn(transport)
+        #expect(await error { try await api.deleteAccount(passes: []) }?.code == "timeout")
+        #expect(await api.isSignedIn)
+    }
+
     @Test func anAccountThatIsGoneDoes() async {
         let gone = #"{"error":{"code":"sign_in_required","message":"That account no longer exists."}}"#
         let transport = FakeTransport()
@@ -506,6 +544,27 @@ struct APIClientRequestTests {
         #expect(url.pathComponents.count == 5)
         #expect(url.pathComponents.last == "open")
         #expect(!url.absoluteString.contains(".."))
+    }
+
+    // MARK: The last day of a trip
+
+    private let answeredTrip = #"{"code":"K7M2PQ4T","name":"x","shareUrl":"u","expiresAt":"2027-01-28T05:00:00Z","lastDay":"2026-12-28","timeZone":"America/New_York","endsAt":"2026-12-29T05:00:00Z","over":false,"now":"2026-12-23T17:40:00Z","youAreHost":true,"members":[]}"#
+
+    @Test func aTripIsStartedWithItsLastDayAndTheClockOfThePlace() async throws {
+        transport.enqueue(201, #"{"trip":\#(answeredTrip),"tripToken":"pass-1"}"#)
+        let trip = try await api.createTrip(name: "SoHo", lastDay: "2026-12-28", timeZone: "America/New_York").trip
+        #expect(try body(1) as? [String: String] == ["name": "SoHo", "lastDay": "2026-12-28", "timeZone": "America/New_York"])
+        #expect(trip.endsAt == Fixtures.moment("2026-12-29T05:00:00Z") && trip.now == Fixtures.now && trip.over == false)
+    }
+
+    @Test func movingTheLastDayCanComeWithANewPass() async throws {
+        transport.enqueue(200, #"{"trip":\#(answeredTrip),"tripToken":"pass-2"}"#)
+        let answer = try await api.changeLastDay(code: "K7M2PQ4T", pass: "pass-1", lastDay: "2026-12-28", timeZone: "America/New_York")
+        #expect(answer.tripToken == "pass-2" && answer.trip.lastDay == "2026-12-28")
+        #expect(transport.requests[1].httpMethod == "PATCH")
+        #expect(transport.paths.last == "/v1/trips/K7M2PQ4T")
+        #expect(transport.requests[1].value(forHTTPHeaderField: "X-Trip-Token") == "pass-1")
+        #expect(try body(1) as? [String: String] == ["lastDay": "2026-12-28", "timeZone": "America/New_York"])
     }
 
     // MARK: Positions and routes
@@ -642,7 +701,8 @@ struct APIErrorTests {
     // retry that cannot work.
     @Test func namesTheGroupTripFailures() {
         #expect(says("trip_not_found") == "This invite doesn't work any more.")
-        #expect(says("trip_ended") == "The host ended this trip.")
+        #expect(says("trip_ended") == "This trip has ended.")
+        #expect(says("token_expired") == "Your sign-in has run out. Sign in again, then try once more.")
         #expect(says("not_a_member").contains("invite link"))
         #expect(says("not_the_host").contains("started this trip"))
         #expect(says("trip_full") == "This trip is full. Ask your friend to make room.")
