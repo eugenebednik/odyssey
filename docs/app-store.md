@@ -76,8 +76,8 @@ Odyssey under Settings → Apple ID → Sign in with Apple.
 
 Guideline **5.1.1(v)**. An app that creates an account must offer deletion *inside the app* —
 not a web page, not an email. `DELETE /v1/me` erases the account, the trips it started with
-everyone's positions inside them, and the person's name and last position in the trips they joined.
-Right after it the app leaves the trips it still holds a pass for, those joined before signing in.
+everyone's positions inside them, and the person's name and last position in the trips they joined,
+also in those joined on this phone before signing in: the app sends the passes it holds along.
 On the iPhone: **Menu** (top right) → **Your account** → **Delete my account**, which asks first and
 says what goes. That is what review checks. The website has the same, in the same place.
 
@@ -122,8 +122,8 @@ The honest shape of it:
 
 - **On our servers**: planning stores nothing. Signing in stores an account (the provider's id, a name,
   an email address if there is one). A group trip stores the names of its members, the *current*
-  position of those who share it — overwritten, never a history — and one day plan, for 30 days. A day
-  sent as a link is kept for 30 days without where it starts.
+  position of those who share it — overwritten, never a history, and erased when the trip is over — and one
+  day plan, until 30 days after the trip's last day. A day sent as a link is kept for 30 days without where it starts.
 - **On the phone only**: the places picked and the finished day, with where it starts, until the day
   after it. Apple's form asks about data that leaves the phone, so this is not "collected"; the
   privacy policy describes it all the same.
@@ -150,8 +150,8 @@ Put these in **App Review Information → Notes**, or the app comes back:
   trip included, works without. Give the reviewer a **demo
   account**, or state plainly that Sign in with Apple works and they can use their own.
 - Deleting the account: Menu (top right) → Your account → Delete my account.
-- Explain that location sharing is **opt-in per trip**, foreground-only, and that switching it
-  off erases the position.
+- Explain that location sharing is **opt-in per trip**, foreground-only, that switching it off erases
+  the position, and that it stops by itself for everyone when the trip is over.
 - If the reviewer cannot see the feature without a second device, say so and describe it. A trip
   with one member looks like it does nothing.
 

@@ -9,6 +9,7 @@ use App\Models\Trip;
 use App\Models\TripMember;
 use App\Models\User;
 use App\Services\AccountService;
+use App\Services\TokenService;
 use Carbon\CarbonImmutable;
 use Illuminate\Cache\Events\KeyWritten;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -351,13 +352,128 @@ describe('accounts', function () {
         test()->getJson("/v1/trips/{$trip['code']}", pass($host, $hostPass))->assertOk()->assertJsonPath('trip.sharedPlan.setBy', $setBy);
     })->with(['the host' => ['Roman', false], 'another Ana who is still there' => ['Ana', true]]);
 
+    // Joined with a name only, and signed in later: the row is nobody's, and only the pass says whose it is.
+    it('takes them out of a trip they joined before signing in, when the pass comes along', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+        $guest = bearer();
+        $anaPass = joinAs('Ana', $trip['code'], $guest);
+        test()->putJson("/v1/trips/{$trip['code']}/me/position", ['lat' => 38.71, 'lng' => -9.13], pass($guest, $anaPass))->assertOk();
+        test()->putJson("/v1/trips/{$trip['code']}/plan", planBodyFor(), pass($guest, $anaPass))->assertOk()->assertJsonPath('trip.sharedPlan.setBy', 'Ana');
+
+        // Twice the same one changes nothing.
+        test()->deleteJson('/v1/me', ['tripTokens' => [$anaPass, $anaPass]], signedIn('ana', 'Ana'))->assertOk()->assertExactJson(['deleted' => true]);
+
+        $seen = test()->getJson("/v1/trips/{$trip['code']}", pass($host, $hostPass))->assertOk();
+        expect(array_column($seen->json('trip.members'), 'displayName'))->toBe(['Roman'])
+            ->and($seen->json('trip.sharedPlan.setBy'))->toBe('someone who left')
+            ->and(TripMember::whereNotNull('latitude')->count())->toBe(0);
+    });
+
+    it('leaves that row alone when no pass comes along, as for the apps that send none', function () {
+        [, $trip] = hostedTrip();
+        joinAs('Ana', $trip['code'], bearer());
+
+        test()->call('DELETE', '/v1/me', server: $this->transformHeadersToServerVars(signedIn('ana', 'Ana')))->assertOk();
+
+        expect(TripMember::where('display_name', 'Ana')->exists())->toBeTrue()
+            ->and(User::where('display_name', 'Ana')->exists())->toBeFalse();
+    });
+
+    it('ignores a pass to the row of somebody else\'s account', function () {
+        [, $trip, $hostPass] = hostedTrip();
+        $eugenePass = joinAs('Eugene', $trip['code'], signedIn('eugene', 'Eugene'));
+
+        test()->deleteJson('/v1/me', ['tripTokens' => [$hostPass, $eugenePass]], signedIn('ana', 'Ana'))->assertOk();
+
+        expect(TripMember::orderBy('created_at')->pluck('display_name')->all())->toEqualCanonicalizing(['Roman', 'Eugene'])
+            ->and(User::pluck('display_name')->all())->toEqualCanonicalizing(['Roman', 'Eugene']);
+    });
+
+    it('is not stopped by a pass that is no good, and still takes the good one', function () {
+        [$host, $ended, $endedHostPass] = hostedTrip('Porto');
+        $endedPass = joinAs('Ana', $ended['code'], bearer());
+        test()->deleteJson("/v1/trips/{$ended['code']}", [], pass($host, $endedHostPass))->assertOk();
+
+        [, $trip] = hostedTrip();
+        $good = joinAs('Ana', $trip['code'], bearer());
+        joinAs('Bea', $trip['code'], bearer());
+        $bea = TripMember::where('display_name', 'Bea')->sole();
+        $tokens = app(TokenService::class);
+        $inAnHour = CarbonImmutable::now()->addHour();
+        $refused = [
+            'not a token',
+            '',
+            null,
+            ['a list'],
+            7,
+            $endedPass,
+            // Signed by us, and still not a pass to Bea's row: run out, for another trip, of the other type.
+            $tokens->issueTripToken($bea->id, $bea->trip_id, $trip['code'], CarbonImmutable::now()->subMinute()),
+            $tokens->issueTripToken($bea->id, 'another-trip', $trip['code'], $inAnHour),
+            $tokens->issue('web')['token'],
+            substr($tokens->issueTripToken($bea->id, $bea->trip_id, $trip['code'], $inAnHour), 0, -3).'abc',
+            $tokens->issueTripToken('00000000-0000-0000-0000-000000000000', $bea->trip_id, $trip['code'], $inAnHour),
+        ];
+
+        test()->deleteJson('/v1/me', ['tripTokens' => [...$refused, $good]], signedIn('ana', 'Ana'))->assertOk();
+
+        expect(User::where('display_name', 'Ana')->exists())->toBeFalse()
+            ->and(TripMember::pluck('display_name')->all())->toEqualCanonicalizing(['Roman', 'Bea']);
+    });
+
+    it('deletes everything or nothing', function () {
+        [, $trip] = hostedTrip();
+        $guest = bearer();
+        $anaPass = joinAs('Ana', $trip['code'], $guest);
+        test()->putJson("/v1/trips/{$trip['code']}/plan", planBodyFor(), pass($guest, $anaPass))->assertOk();
+        $ana = signedIn('ana', 'Ana');
+        User::deleting(fn () => throw new PDOException('the database went away'));
+
+        test()->deleteJson('/v1/me', ['tripTokens' => [$anaPass]], $ana)->assertStatus(500)->assertJsonPath('error.code', 'server_error');
+
+        expect(User::where('display_name', 'Ana')->exists())->toBeTrue()
+            ->and(TripMember::where('display_name', 'Ana')->exists())->toBeTrue()
+            ->and(Trip::sole()->shared_plan_set_by)->toBe('Ana');
+    });
+
+    it('takes up to fifty passes, which fit into one request', function () {
+        [, $trip] = hostedTrip();
+        $ana = signedIn('ana', 'Ana');
+        $passes = array_map(fn () => joinAs('Ana', $trip['code'], bearer()), range(1, 5));
+        $fifty = array_merge(...array_fill(0, 10, $passes));
+
+        test()->deleteJson('/v1/me', ['tripTokens' => [...$fifty, $passes[0]]], $ana)->assertStatus(422)->assertJsonPath('error.code', 'validation_failed');
+        expect(User::where('display_name', 'Ana')->exists())->toBeTrue();
+
+        test()->deleteJson('/v1/me', ['tripTokens' => $fifty], $ana)->assertOk();
+        expect(TripMember::where('display_name', 'Ana')->exists())->toBeFalse();
+    });
+
+    it('does not take a body it cannot read for no body', function () {
+        test()->call('DELETE', '/v1/me', server: $this->transformHeadersToServerVars(['Content-Type' => 'application/json'] + signedIn()), content: '{"tripTokens": [')
+            ->assertStatus(400)->assertJsonPath('error.code', 'bad_request');
+
+        expect(User::count())->toBe(1);
+    });
+
+    // Also the answer to a second DELETE after the answer to the first got lost.
     it('refuses a token whose account has since been deleted', function () {
         $host = signedIn();
         test()->deleteJson('/v1/me', [], $host)->assertOk();
 
-        test()->getJson('/v1/me', $host)
-            ->assertStatus(401)
-            ->assertJsonPath('error.code', 'sign_in_required');
+        foreach (['GET', 'DELETE'] as $method) {
+            test()->json($method, '/v1/me', [], $host)
+                ->assertStatus(401)
+                ->assertJsonPath('error.code', 'sign_in_required');
+        }
+    });
+
+    it('says that a sign-in has run out in another way, because then the account is still there', function () {
+        $host = signedIn();
+        test()->travel(31)->days();
+
+        test()->deleteJson('/v1/me', [], $host)->assertStatus(401)->assertJsonPath('error.code', 'token_expired');
+        expect(User::count())->toBe(1);
     });
 
     it('turns away a handmade identity token', function () {
@@ -737,6 +853,8 @@ describe('a member\'s own way there', function () {
         routeAt(pass($host, $hostPass), $trip['code'], '2026-12-23T12:00')->assertOk()->assertJsonPath('stop.name', $stop);
     })->with([
         'at 10 PM' => ['2026-12-24 03:00', 'First bar'],
+        'when it sets off' => ['2026-12-24 04:55', 'First bar'],
+        'on the way there, after midnight' => ['2026-12-24 05:05', 'First bar'],
         'in the first' => ['2026-12-24 05:30', 'First bar'],
         'in the last' => ['2026-12-24 06:10', 'Last bar'],
         'the next morning' => ['2026-12-24 15:00', 'Last bar'],

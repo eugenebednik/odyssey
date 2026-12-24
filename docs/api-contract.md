@@ -42,6 +42,7 @@ implementations.
 | 410 | `trip_ended` | the trip is gone and you were in it — see `DELETE /v1/trips/{code}` |
 | 404 | `trip_not_found` | unknown **or expired** trip code (deliberately the same answer) |
 | 409 | `trip_full` | the trip is at its member limit |
+| 409 | `trip_over` | the trip is over, so no position is taken any more. Not a failure: see "When a trip is over" |
 | 410 | `saving_ended` | days are no longer kept in an account, see "Saved plans" |
 | 409 | `no_shared_plan` | the trip has no plan to route anybody to yet |
 | 404 | `not_found` | unknown route, or location search with no match (`location_not_found`) |
@@ -444,42 +445,100 @@ and so is the person's own row, with their name and last position, in every trip
 signed in. A day they added to such a trip stays for the others, and `setBy` then reads
 `someone who left`. `200 { "deleted": true }`.
 
-A membership from before signing in belongs to nobody's account. So a client deletes the account first
-and, right after that, leaves the trips it still holds a pass for (`DELETE /v1/trips/{code}/me`), with an
-ordinary session. Never the other way round: a deletion that fails must not have cost anybody a trip.
+Request *(optional)*: `{ "tripTokens": ["eyJ…", "eyJ…"] }`, the trip passes this device holds, at most 50
+(more is a `422`, and nothing is deleted).
+
+A membership from before signing in belongs to nobody's account; only the pass says whose it is. So the
+client sends the passes along, and the server takes the person out of those trips in the same step as the
+account: everything goes, or nothing does. There is nothing to leave afterwards, and no
+`DELETE /v1/trips/{code}/me` to send. A pass that is expired, broken, of another kind, for a trip that
+is gone, or for the row of somebody else's account is passed over and never stops the deletion. Without a
+body only the account and what belongs to it goes.
+
+What an answer other than `200` means to a client that sent its **sign-in** token:
+
+- `401 sign_in_required`: the account does not exist any more. An earlier request got through and its
+  answer was lost. Treat it as deleted, with the same clean-up and the same words.
+- `401 token_expired`: the sign-in has run out, and **the account is still there**. Do not get an
+  anonymous session and try again, as for other requests: that one would be answered
+  `sign_in_required` too, and look like a deletion that never happened. Ask the person to sign in again.
+- Any other error answer: nothing was deleted. Say that the account is still there.
+- No answer at all: it is not known. Keep everything, treat it as a failure, and let the next try tell.
 
 ## Group trips
 
 A trip is a short code anyone can open. Holding the link is the only thing that grants access,
 so a code is 8 characters from a 30-letter alphabet with the look-alike pairs (0/O, 1/I/L)
-removed entirely. A trip expires 30 days after it is created; an expired code answers exactly
-like an unknown one, so a stranger cannot learn that a code was ever real.
+removed entirely. A trip is deleted 30 days after its last day (`expiresAt`), or 30 days after it was
+started when it has no last day; an expired code answers exactly like an unknown one, so a stranger
+cannot learn that a code was ever real.
 
 Membership is proved by a **trip pass** — a separate token returned when you join, sent as
 `X-Trip-Token` alongside the usual session bearer. It is kept apart from the session so that
 reloading, or signing in halfway through, does not turn one person into a second pin.
 
+A pass ends when the trip is deleted (`expiresAt`). When that day moves, the next answer with a `trip` to
+each member carries a **new `tripToken`** beside it, for that member only. Keep it in place of the old one;
+nobody has to join again. The routes that answer like this: `GET`, `PATCH /v1/trips/{code}`, `PUT` and
+`DELETE …/plan`, `PUT` and `DELETE …/me/position`. No `tripToken` in the answer: the pass is still right.
+
+### When a trip is over
+
+A trip has a **last day**, and it is over at one moment for everybody, wherever they or their phones are.
+It is not over because one of its days is. The server works the moment out and sends it with every trip:
+
+| Field of `trip` | |
+| --- | --- |
+| `lastDay` | `YYYY-MM-DD`, or `null` when none is set. A date at the place: show it as it is, in every country |
+| `timeZone` | the zone that date is in, or `null`. Which date it is "today" for the last day is asked there |
+| `endsAt` | the instant the trip is over (UTC). Never `null`: without a last day it is `expiresAt` |
+| `over` | whether that instant has passed, by the server's clock |
+| `now` | the server's time as it answered (UTC). A phone's clock may be wrong: measure `endsAt` against this |
+
+- `endsAt` is the end of the last day (24:00) on the clock of `timeZone`. When the day shared for that date
+  goes on past midnight, it is the end of its last stop (no later than the end of the day after).
+- `timeZone` is that of the day sent last, also after that day was taken off. Until a day with a zone was
+  sent, it is the one the trip was started with.
+- `endsAt` is worked out anew whenever the day or the last day changes, and `expiresAt` with it: 30 days
+  after `endsAt`, earlier or later than before.
+- **At that instant** clients stop sending and take everyone off their map by themselves. The server takes
+  no more positions (`409 trip_over`), shows none, and erases those it holds: at the next request for the
+  trip, or within a minute by itself while the API is awake. `sharing` is then `false` for everyone.
+- The invite is dead for whoever is not in the trip yet: `join` and `open` answer `404 trip_not_found`.
+  Somebody whose account is in the trip can still open it on another device.
+- When the last day moves, or a later day is added, the trip goes on (`over: false`). That puts nobody back
+  on the map: everyone turns sharing on again.
+- A trip **without a last day** (started before this existed, or by an older app) is as it was: over, and
+  gone, 30 days after it was started, unless the host sets one.
+
 ### `POST /v1/trips` — needs an account
-Request: `{ "name": "Lisbon weekend" }`
+Request: `{ "name": "Lisbon weekend", "lastDay": "2026-09-27", "timeZone": "Europe/Lisbon" }`
+
+- `lastDay` *(optional)*: today or later, at most 365 days ahead, on the clock of `timeZone`. Yesterday is
+  taken too, for a night out that is still going on. Anything else is a `422` on `lastDay`.
+- `timeZone` *(IANA name, required with `lastDay`)*: that of the place, or of the device while the place's
+  is not known.
 
 Response `201`:
 ```json
 { "trip": { "code": "K7M2PQ4T", "name": "Lisbon weekend",
             "shareUrl": "https://odyssey.eugenebednik.com/t/K7M2PQ4T",
-            "expiresAt": "2026-10-25T15:20:00Z", "youAreHost": true,
+            "lastDay": "2026-09-27", "timeZone": "Europe/Lisbon",
+            "endsAt": "2026-09-27T23:00:00Z", "over": false, "now": "2026-09-25T15:20:00Z",
+            "expiresAt": "2026-10-27T23:00:00Z", "youAreHost": true,
             "members": [ { "id": "…", "displayName": "Roman", "isHost": true, "isYou": true,
                            "sharing": false, "position": null } ] },
   "tripToken": "eyJ…" }
 ```
 
 ### `GET /v1/trips` — needs an account
-The trips this account hosts that have not expired: `{ "trips": [ … ] }`.
+The trips this account hosts that have not expired, those that are over included: `{ "trips": [ … ] }`.
 
 ### `GET /v1/trips/{code}/open` — no account, no pass
 Is this invite still alive? Ask before showing the page that asks for a name.
 
-`200 { "open": true }`, or `404 trip_not_found` for a trip that has ended, has expired or never
-existed: the same answer for all three. It says nothing else, not the trip's name, its host or how many
+`200 { "open": true }`, or `404 trip_not_found` for a trip that is over, has ended, has expired or never
+existed: the same answer for all of them. It says nothing else, not the trip's name, its host or how many
 people are in it, so it tells a stranger no more than trying to join does. A trip that is full is open;
 joining it answers `409 trip_full`.
 
@@ -506,11 +565,19 @@ place.
                 "plan": { "date": "2026-10-10", "mode": "walk", "timeZone": "America/Toronto", "stops": [ … ] } }
 ```
 
+### `PATCH /v1/trips/{code}` — host only
+Changes the last day, also of a trip that is over or that has none. Request:
+`{ "lastDay": "2026-09-28", "timeZone": "Europe/Lisbon" }` → the trip. The rules for `lastDay` are those of
+`POST /v1/trips`; it can move in both directions. `timeZone` is used only while the trip has none of its own
+(without either it is a `422` on `timeZone`), so a host far away does not change the clock of the trip: send
+the device's when the trip's is `null`. Anybody but the host gets `403 not_the_host`.
+
 ### `PUT /v1/trips/{code}/me/position` — needs `X-Trip-Token`
 Request: `{ "lat": 38.7118, "lng": -9.13, "accuracyM": 12 }`
 
 Overwrites the one position held for you and returns the whole trip. There is no second row:
-the previous value is gone, not archived.
+the previous value is gone, not archived. `409 trip_over` once the trip is over: "The trip is over. Nobody
+is on the map any more."
 
 ### `DELETE /v1/trips/{code}/me/position` — needs `X-Trip-Token`
 Withdraw. The coordinates are erased rather than hidden; you stay in the trip by name.
@@ -547,6 +614,9 @@ goes to one place at a time.
   what decides which stop is next: see `me/route`. An unknown name is a `422`; leave it out, or send
   `null`, when the zone is not known.
 - `date` *(optional)* is the day the plan is for. Send it: without it the times are read as today's.
+- A plan with a `date` **and** a `timeZone` sets the clock of the trip, and a `date` after the trip's last day
+  moves the last day there. It never makes the trip shorter, and it gives none to a trip without one. More
+  than 365 days ahead is then a `422` on `plan.date`. Without a date or a zone (older apps) neither changes.
 - `startTime` *(optional, `HH:mm`)* is when the day sets off, as in the answer of `POST /v1/plans`. It
   says no place. Send it: the times climb from there, and only it tells that the first stop of a day
   that sets off at 23:55 is on the next morning.
@@ -602,12 +672,16 @@ only unshares it.
 Ends the trip early, deleting every member and position with it. `200 { "ended": true }`.
 
 Everyone else finds out on their next request: once the trip is gone, a member holding a valid
-pass for **that** code gets `410 trip_ended` instead of the usual `404`, and the clients turn
-that into "the host ended this trip" rather than letting the map quietly empty.
+pass for **that** code gets `410 trip_ended` instead of the usual `404`, and the clients say so
+rather than letting the map quietly empty.
 
 Nothing is stored to make that possible, which is the point — the rows really are deleted. The
-pass itself is the evidence: it names the trip it was minted for (`cod`) and expires with it, so
-a pass that still verifies while its trip is missing can only mean the trip was ended early.
+pass itself is the evidence: it names the trip it was minted for (`cod`) and runs until the day the
+trip was to be deleted, so a pass that still verifies while its trip is missing means that the trip went
+before that day. Either the host ended it, or the host made it shorter, its 30 days have passed since, and
+this device was not opened in between to be handed the shorter pass. The answer cannot tell which. So a
+client says "The host ended this trip." only of a trip that was still going on (`endsAt` not reached), and
+"This trip has ended." of one that was over.
 Anyone without such a pass still gets the same `404` as for a code that never existed, so this
 tells a stranger nothing.
 
@@ -651,6 +725,11 @@ Request:
 ```
 `title` up to 80 characters. 1 to 25 stops. `date` (`YYYY-MM-DD`), `mode` (`walk` | `drive`),
 `kind`, `arrive` and `depart` (`HH:MM`) are optional.
+
+`plan.startTime` (`HH:MM`, optional) is when the day sets off. Send it; it is **not kept**, because with the
+time of the first stop it would say how far from there the sharer started. It only tells that the first stop
+of a day that sets off at 23:55 is on the next morning: `date` then becomes that of the first stop, so that
+the times of a link always climb from 00:00 of its `date`.
 
 Response `201`:
 ```json

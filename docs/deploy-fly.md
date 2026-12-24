@@ -61,26 +61,29 @@ Attaching sets `DATABASE_URL` on the API, which `config/database.php` prefers ov
 `DB_*` variables. Migrations run on boot from the container entrypoint, so the first deploy
 after this creates the schema by itself.
 
-Trips and shared plan links delete themselves 30 days out, and that happens on its own:
+The positions of a trip that is over are erased, trips delete themselves 30 days after their last day
+and shared plan links 30 days out, and that happens on its own:
 `PruneExpiredTrips` is a terminable middleware that runs `trips:prune` and `plans:prune-shared`
-after a response has already been sent, at most once an hour, behind an atomic cache lock so two
-machines cannot both start one.
+after a response has already been sent, at most once a minute, behind an atomic cache lock so two
+machines cannot both start one. The first request for a trip that is over erases its positions as well.
 
 That shape is deliberate. The API scales to zero, so `schedule:work` would mean paying for a
-machine to stay awake purely to run one command an hour; this rides on a request that was
+machine to stay awake purely to run one command; this rides on a request that was
 going to wake it anyway and never delays a caller.
 
 It is not a guarantee by itself — an API nobody calls never prunes, and the rows would sit
-there. For a deployment that must delete on time regardless of traffic, add a scheduled
-machine:
+there. While the machine is awake the health check alone is enough. But when a trip ends in the
+night and nobody has used Odyssey for a while, the machine is suspended, and the last positions (which
+nobody is shown any more) stay in the database until the next request of anybody. For a deployment that
+must delete on time regardless of traffic, add a scheduled machine:
 
 ```sh
 flyctl machine run --schedule hourly --app odyssey-planner-api \
   --command "sh -c 'php /app/artisan trips:prune && php /app/artisan plans:prune-shared'" <image>
 ```
 
-An expired trip always *stops working* on time either way — the API refuses it. What pruning
-removes is the stored rows, including every member's last position, which is what the privacy
+A trip that is over takes and shows no position, and an expired one *stops working*, on time either way:
+the API refuses it. What pruning removes is the stored rows, including every member's last position, which is what the privacy
 policy says goes.
 
 Sign-in needs its own configuration: see `docs/sign-in-setup.md`.

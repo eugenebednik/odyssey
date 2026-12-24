@@ -641,14 +641,25 @@ Six reviewers used the finished build. What they found changes these rules. This
 | A change by hand not yet answered | Kept with the day, and worked out when Odyssey is opened again. The only request opening again may cause. | `aChangeUnderWayIsKept` |
 | Title of a sent day | `A day out, Dec 24`: for the link, for the group and as the name a trip starts with. Never the place the day starts from. | `theTitleDoesNotSayWhereTheDayStarts` |
 | Directions links | The start is left out of the link when it is where the device is; Google Maps then starts from there. | `directionsKeepTheDevicesPositionOut` |
-| A group trip | The strip reads `You're in a group trip: {name}` + `Open it`, for host and guests, also after opening Odyssey again, until the trip is left, over, or its day has passed. The device remembers the code and the name of the trip last opened, next to its pass. The Menu lists it too. A host's kept day belongs to that trip (`Send the new day to the group`), and Share offers `Open your group trip` instead of `Go together as a group`. | `aTripIsFoundAgainAfterAReload`, `aTripWhoseDayHasPassedIsNotRunning` |
+| A group trip | The strip reads `You're in a group trip: {name}` + `Open it`, for host and guests, also after opening Odyssey again, until the trip is left or over (section 16); without a last day also until its day has passed. The device remembers the code and the name of the trip last opened, next to its pass. The Menu lists it too. A host's kept day belongs to that trip (`Send the new day to the group`), and Share offers `Open your group trip` instead of `Go together as a group`. | `aTripIsFoundAgainAfterAReload`, `aTripWhoseDayHasPassedIsNotRunning` |
 | The switch, after opening again | While the others still see an older position and nothing is sent from here: `Show me on the map` · `Off since this page was loaded again. The others see your last place until 4:26 PM.` (apps: `Off since Odyssey was closed. ...`), switch off. Opening again never starts sharing. | `anOldPositionIsNotOn` |
-| Passes of trips that are over | Removed at every start. | `passesOfTripsThatAreOverGo` |
+| Passes of trips that are deleted | Removed at every start, once the trip's `expiresAt` has passed. A trip that is only over keeps its pass: the Menu still opens it (section 16). | `passesOfTripsThatAreOverGo` |
 | Two trips opened quickly | Only the answer for the one opened last counts. | `onlyTheTripOpenedLastCounts` |
-| Delete my account | `Your account and the trips you started are deleted at once, and you leave the trips you joined. This can't be undone.` First the account is deleted, and the server removes the person from every trip they joined with it. Right after that the device leaves the trips it still holds a pass for. If the deletion fails, nothing is left. | `deletingTheAccountLeavesEveryTrip` |
+| Delete my account | `Your account and the trips you started are deleted at once, and you leave the trips you joined. This can't be undone.` The passes this device holds go along with the deletion, so the server takes the person out of everything in one step, and nothing is left to leave afterwards. `sign_in_required`, sent with a sign-in, means that an earlier try got through and its answer was lost: the account is gone, with the same clean-up (passes, trips, kept day, session) and the same `Your account is deleted.` Any other failure, a sign-in that has run out included, keeps everything as it was: `Your account is still there. {reason}` | `deletingTheAccountLeavesEveryTrip`, `aLostAnswerToTheDeletionIsADeletion`, `aFailedDeletionKeepsEverything` |
 | Messages about the own day | Shown on the three steps only, not over a sent day or a group trip. | `aMessageAboutTheDayStaysOnTheSteps` |
 | Two presses on the bottom button | After a press on it, the button ignores another one for 0.7 s once it has become a different one, so that a double tap on `Plan my day` does not press `Stop`. Only a press on the button itself starts this: after `Add`, `Update my day` hears at once. | - |
-| A request cut off while the app was away | The phone cuts the connections of an app that is not on screen. A search or plan that ended like that is asked once more, by itself, as soon as Odyssey is back, and nothing is said. Only when that fails too is it a failure. | - |
+| A request cut off while the app was away | A phone cuts the connections of an app, or of a page, that is not on screen. A search or plan that ended like that is asked once more, by itself, as soon as Odyssey is back (on the website: when the page comes back on screen), and nothing is said. Only when that fails too is it a failure. | - |
+| When a group trip is over | Section 16: at one moment for everybody (`endsAt`, worked out by the server) every client stops sending by itself. A trip is not over because one of its days is. | those of section 16 |
+| Times of a day | They climb from the time the day sets off (`startTime`; 0:00 without one), wherever they are used: next stop, done, day over, rows, warnings, links, trips. Set off 11:55 PM, first stop 12:05 AM: that stop is next at 11:55 PM, and the day is not over at 12:10 AM. | `aDayThatSetsOffBeforeMidnightIsReadRight` |
+| Signing out | Takes the last position off the map first, also of a trip that is only remembered and was not opened: with its kept pass, before that is forgotten. | `signingOutTakesTheLastPositionOffTheMap` |
+| A chosen time in a place whose clock is not known yet | It is never judged by another clock. The zone is waited for as long as for "now"; if it stays unknown, the time stays as chosen and nothing is said about it having passed. | `aChosenTimeIsNotJudgedByTheWrongClock` |
+| Hours of a place that goes on past midnight | `Open 24 hours` only when it is open around the clock on every date known. Otherwise `Open until 2 AM`, or `Open past midnight` when it is not known until when. | `openPastMidnightIsNotOpen24Hours` |
+| `Clear my day` in the Menu | Works whenever it is offered, also during the first search for a new day: the kept day goes, and `Your day is cleared.` is said. | `clearingWorksDuringASearch` |
+| Taking out the last place outside Your day | The old day goes with it, and `Undo` brings back both. A new place somewhere else never says `Update my day · 1 place`. | `theLastPlaceTakesTheOldDayWithIt` |
+| The way to the group | Asked for only while the trip's screen is open. | `theWayIsAskedForOnTheTripScreenOnly` |
+| The switch, pressed again and again | However slow the connection: when it ends off, the position is off the server. When the server says that the person is not in the trip any more, nothing is tried again and the trip is shown as gone. | `offAtTheEndIsOffOnTheServer` |
+| `10 AM has passed, so this is for now.` | Joined only to a message about the person's own day, never to one about the group. | `aPassedTimeIsNotSaidAboutTheGroup` |
+| The account after a start without a connection | Loaded when Odyssey comes back on screen or the Menu opens. `Sign out` is there whenever a sign-in is held. | `theAccountIsLoadedWhenOdysseyComesBack` |
 | Distances | Rounded first, then the unit is chosen: 996 m is `1 km`. | in the format tests |
 | Texts (about, privacy, cookies, terms) | They carry `updated`, the date they last changed. A stored or received copy that is older than the one built in is not used. | `anOlderCopyOfTheTextsIsNotUsed` |
 | Line under the title of a sent day | `Thu, Dec 24, 10 AM – 12:30 PM`, and under it `2 stops, on foot.` It goes on being today's day until its last stop is over, also after midnight. | - |
@@ -665,7 +676,7 @@ Six reviewers used the finished build. What they found changes these rules. This
 - **PDF**: white, to be printed. It speaks as the Day screen does: `Wed, Dec 23`, `Leave SoHo at 12:40 PM`, `Back in SoHo at 5:45 PM`. The way to a stop stays on the page of that stop. Signs its font does not have are left out everywhere, also in the headline, the notes and what to try, and a very long word is broken instead of running off the page.
 - **Texts**: they carry `updated`, and are asked for again each time (`no-cache`).
 - **Saved plans**: no new ones are taken (410).
-- **Group trips**: the day of a trip also keeps `startTime`, so that a day that sets off shortly before midnight is read right. Deleting the account takes the person out of every trip they joined while signed in; the client leaves the others right after it. The way to the group has a limit of its own, and is never kept: it begins where the person stands.
+- **Group trips**: the day of a trip also keeps `startTime`, so that a day that sets off shortly before midnight is read right. Deleting the account takes the person out of every trip they joined, also of those joined before signing in, when the client sends their passes along. The way to the group has a limit of its own, and is never kept: it begins where the person stands.
 
 ### Android
 
@@ -679,3 +690,51 @@ Sign in with Apple is not in the Android app (decided the same day). It shows `S
 - The pins of what is picked can be pressed on `Say it`: the place opens in the list behind `Show`.
 - `/p/{id}` ignores what a mail program has taken into the link after the id.
 - With Windows high contrast, the switch and the chosen options have borders.
+
+### Known and accepted
+
+- App 0.1.0 (TestFlight only) shows privacy texts that name buttons it does not have, until the new version, which is built from the same merge, is installed.
+
+## 16. When a group trip is over (owner's decision, 24 December 2026)
+
+"The trip sharing of location should stop the moment the trip is over. The trip could be a multi-day trip with people coming from different places or even countries." This section wins over everything above. A trip is **not** over when the day it shows is over: tomorrow the group goes on.
+
+**A trip has a last day.**
+
+- The sheet that starts a trip asks for the name and, below it, `Last day`: any date from that of the day being sent (today, if that day is over) up to a year (365 days) ahead. The first one is filled in, so an outing of one day needs nothing more. Under it: `Going for several days? Choose the last one. After it, nobody is shown on the map.`
+- On the trip's screen everyone reads `Last day: Mon, Dec 28`: the date as the server sends it (`lastDay`), the same in every country. The host has `Change` beside it, also once the trip is over (same field and dates, `Save`).
+- A day sent with a later date moves the last day there, at most a year ahead. It never makes a trip shorter.
+- When the last day moves, everyone reads `The last day is now Mon, Dec 28.` After a new day, `{name} added a new day.` stands before it, in one message.
+
+**The moment it is over is one moment for everybody**, wherever they or their phones are: the end of the last day (24:00) by the clock at the place, or, when the day shared for that date goes on past midnight, the end of its last stop. The server works it out anew whenever the day or the last day changes, and sends it as an instant (`endsAt`).
+
+- The clock at the place is that of the day sent last, also after that day was taken off. Clients send a time zone, also when starting a trip: the place's, or the device's while the place's is not known. A day without a date or zone (older apps) changes neither the last day nor the clock.
+- A phone's clock may be wrong: every answer carries the server's time (`now`), and clients measure `endsAt` against it. Which date is today for the last day is asked on the trip's clock (`timeZone`).
+
+**At that moment**
+
+- The server takes no more positions (`409 trip_over`), shows none, and within a minute erases those it holds, always before the trip can go on again.
+- Each client takes everyone off its map and stops sending by itself, on any screen, with or without a signal. `trip_over` tells it the same and is no error. Whoever was on the map reads once, outside the trip's screen: `The trip is over, so you're off the map.`
+- An app that was asleep sends not one more position, and asks for the trip first. If the trip was made longer meanwhile, the switch is off.
+- The trip's screen says `The trip is over. Nobody is on the map any more.` in place of the card and the switch (also the message of `trip_over`, which older apps show). Its glowing button is `Plan a day of my own`. The strip goes. The Menu opens the trip until it is deleted: `Over` under its name, before that `4 people, until Dec 28`.
+- For whoever is not in the trip yet the invite is dead (3.7), and `Invite more people` goes, unless the trip goes on.
+- When a trip that was over is deleted, its members read `This trip has ended.` `The host ended this trip.` is only said of one that was still going on.
+- If the host moves the last day, or a later day is added, the trip goes on. That puts nobody back on the map: everyone turns the switch on again.
+
+**Until that moment** the trip goes on, also between two days:
+
+- The strip stays on all three steps. While this person's position is being sent it says so: `You're on the group's map: {name}` + `Open it`.
+- The switch, when on: `The others see you while Odyssey is open, until the trip is over.` (website: `while this page is open`).
+- When the day shown is over and its date is before the last day: `This day is over. The next one shows here once it is added.` The host's glowing button is `Plan the next day`; it goes to the steps, clearing an own day that is over (as `Plan a new day` does). The new day is sent with `Send the new day to the group`. Otherwise `The day is done`, no button.
+- A day more than a week before the one the trip shows is planned as if there were no trip (a summer trip started in spring).
+- Somebody far away: when the way to the stop takes over 3 hours, or none was found, the card says `You're about 5,570 km away.` instead of a time, and Directions opens Google Maps without a way of travelling. After a way on foot, `Go by car` stays beside it. The map opens on the group's day; `Show everyone` shows the rest.
+
+**A trip is deleted 30 days after its last day** (the owner said yes to this on 24 December 2026; it used to be 30 days after its start). When the last day moves, so does the day it is deleted, in both directions. `End the trip for everyone` still deletes it at once.
+
+- A trip pass ends when the trip is deleted. When that day moves, the next answer to each member carries a new `tripToken`, which the client keeps instead: nobody has to join again.
+
+**Trips without a last day** (started before this version, or by an older app): as before, over and deleted 30 days after their start, unless the host sets one (`Last day: not set` + `Change`).
+
+**Kept by the server** for this: the trip's last day, its time zone and the moment it ends. Nothing about any person is added. The **texts** (about, privacy, cookies) say when everyone goes off the map and when a trip is deleted.
+
+**Tests**: `sharingStopsTheMomentTheTripIsOver`, `notOnePositionAfterTheEndWhenComingBack`, `aTripGoesOnBetweenTwoDays`, `aLaterDayMovesTheLastDay`, `nobodyIsPutBackOnTheMap`, `thePhonesOwnClockZoneDoesNotMatter` (phone in Tokyo, trip in Lisbon), `aWrongPhoneClockChangesNothing`, `aNightOutOnTheLastDayCounts`, `theLastDayAsksForNoNextDay`, `aTripWithoutALastDay`, `aNewPassIsKeptWhenTheTripLivesLonger`, `theStripSaysWhoSeesMe`.

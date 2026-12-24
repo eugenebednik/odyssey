@@ -3,11 +3,13 @@
 namespace App\Console\Commands;
 
 use App\Models\Trip;
+use App\Models\TripMember;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
 
 /**
- * Deletes trips that have run out their thirty days, and every member row with them.
+ * Erases the positions of trips that are over, and deletes trips that have run out their thirty days,
+ * and every member row with them.
  *
  * The API already refuses an expired trip, so this is not what keeps the link from working —
  * it is what stops us holding people's last known positions after we said we would not. Data
@@ -17,7 +19,7 @@ class PruneTrips extends Command
 {
     protected $signature = 'trips:prune';
 
-    protected $description = 'Delete expired group trips and the positions inside them';
+    protected $description = 'Erase the positions of trips that are over, and delete expired trips';
 
     public function handle(): int
     {
@@ -26,6 +28,8 @@ class PruneTrips extends Command
         $expired = Trip::where('expires_at', '<=', CarbonImmutable::now())->get();
 
         $expired->each(fn (Trip $trip) => $trip->delete());
+
+        TripMember::takeOffTheMap(Trip::where('ends_at', '<=', CarbonImmutable::now()));
 
         $this->info("Pruned {$expired->count()} expired trip(s).");
 

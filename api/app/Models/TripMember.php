@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -25,6 +26,10 @@ class TripMember extends Model
     /** Stands in "Added by …" once the person who added it has left the trip or deleted their account. */
     public const string GONE = 'someone who left';
 
+    private const array OFF_THE_MAP = [
+        'sharing' => false, 'latitude' => null, 'longitude' => null, 'accuracy_m' => null, 'position_at' => null,
+    ];
+
     protected $fillable = ['trip_id', 'user_id', 'display_name', 'is_host', 'sharing'];
 
     protected $casts = [
@@ -41,28 +46,48 @@ class TripMember extends Model
         return $this->belongsTo(Trip::class);
     }
 
-    /** Replaces whatever was there. */
+    /**
+     * Replaces whatever was there. Unless sharing was switched off, or the trip ended, after this
+     * request had read the row: then the position came too late, and must not stay behind.
+     */
     public function putPosition(float $latitude, float $longitude, ?int $accuracyMetres): void
     {
-        $this->forceFill([
+        $this->overwrite([
             'latitude' => $latitude,
             'longitude' => $longitude,
             'accuracy_m' => $accuracyMetres,
             'position_at' => now(),
             'sharing' => true,
-        ])->save();
+        ], self::where('sharing', (bool) $this->sharing));
     }
 
-    /** Opting out is an erasure, not a flag: the coordinates go. */
+    /**
+     * Opting out is an erasure, not a flag: the coordinates go. Also those that another request wrote
+     * after this one had read the row, which save() would not see.
+     */
     public function stopSharing(): void
     {
-        $this->forceFill([
-            'sharing' => false,
-            'latitude' => null,
-            'longitude' => null,
-            'accuracy_m' => null,
-            'position_at' => null,
-        ])->save();
+        $this->overwrite(self::OFF_THE_MAP, self::query());
+    }
+
+    /** @param  Builder<self>  $if */
+    private function overwrite(array $columns, Builder $if): void
+    {
+        if ($if->whereKey($this->getKey())->update($columns) > 0) {
+            $this->forceFill($columns)->syncOriginal();
+        }
+    }
+
+    /**
+     * The same erasure for everybody in these trips at once.
+     *
+     * @param  Builder<Trip>  $trips
+     */
+    public static function takeOffTheMap(Builder $trips): void
+    {
+        self::whereIn('trip_id', $trips->select('id'))
+            ->where(fn (Builder $member) => $member->where('sharing', true)->orWhereNotNull('latitude'))
+            ->update(self::OFF_THE_MAP);
     }
 
     /**

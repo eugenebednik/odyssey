@@ -39,6 +39,12 @@ function pass(array $headers, string $tripToken): array
     return ($headers ?: bearer()) + ['X-Trip-Token' => $tripToken];
 }
 
+/** Joins a trip under that name and hands back the pass. */
+function joinAs(string $name, string $code, array $headers): string
+{
+    return test()->postJson("/v1/trips/$code/join", ['displayName' => $name], $headers)->assertCreated()->json('tripToken');
+}
+
 /** A valid venue search body; override any part of it. */
 function searchBody(array $overrides = []): array
 {

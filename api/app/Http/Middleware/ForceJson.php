@@ -18,7 +18,7 @@ class ForceJson
         $request->headers->set('Accept', 'application/json');
 
         $body = $request->getContent();
-        if ($body !== '' && $request->isMethod('POST')) {
+        if ($body !== '' && in_array($request->method(), ['POST', 'DELETE'], true)) {
             if (! $request->isJson()) {
                 throw new ApiException(415, 'unsupported_media_type', 'Send the body as application/json.');
             }

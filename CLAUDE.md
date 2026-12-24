@@ -16,7 +16,8 @@ is a change to both: same models, same state machines, same test cases.
   no database: cache keys stay hashes of normalised requests — never IPs, tokens or raw prompts.
   An arch test keeps `App\Models` out of the search and plan path.
 - **What the database may hold** (group trips, added 2026-09-25): accounts, trips, the *latest*
-  position of each trip member, the one day plan a trip is sharing (with its date, zone and
+  position of each trip member (erased the moment the trip is over), a trip's last day with its zone and
+  the moment that ends, the one day plan a trip is sharing (with its date, zone and
   the time it sets off, never the place), day plans kept in an account before December 2026 (no
   new ones: `POST /v1/plans/saved` answers 410), and day plans someone shared as a link (added 2026-12-20: no account needed, 30 days,
   and never the sharer's starting point or route; `SharedPlanService::clean` keeps it that way).

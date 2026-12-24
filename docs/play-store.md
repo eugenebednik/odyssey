@@ -97,7 +97,7 @@ Keep it identical to the App Store answers (`docs/app-store.md` § 5) and the pr
 
 - **Location — precise and approximate**: collected, App functionality, optional (a place can be
   typed instead). Not shared. For a group trip member it is stored as one current position,
-  overwritten, never a history.
+  overwritten, never a history, and erased when the trip is over.
 - **Personal info — name, email address, user IDs**: collected on sign-in, Account management
   and App functionality, optional.
 - **App activity — other user-generated content**: trip names, a trip's shared plan and days sent as a

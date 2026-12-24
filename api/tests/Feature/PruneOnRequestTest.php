@@ -35,7 +35,7 @@ it('deletes plan links past their 30 days on the same pass', function () {
     expect(SharedPlan::pluck('id')->all())->toBe(['BCDEFGHJKM']);
 });
 
-it('does the work at most once an hour, however many requests arrive', function () {
+it('does the work at most once a minute, however many requests arrive', function () {
     trip(now()->subMinute());
     test()->postJson('/v1/session', ['client' => 'web'])->assertCreated();
     expect(Trip::count())->toBe(0);
@@ -46,6 +46,10 @@ it('does the work at most once an hour, however many requests arrive', function 
     test()->postJson('/v1/session', ['client' => 'web'])->assertCreated();
 
     expect(Trip::count())->toBe(1);
+
+    test()->travel(61)->seconds();
+    test()->postJson('/v1/session', ['client' => 'web'])->assertCreated();
+    expect(Trip::count())->toBe(0);
 });
 
 // Pruning runs after the response has already gone out. If it throws, the caller has been

@@ -22,9 +22,9 @@ arch('controllers stay thin: no direct vendor or provider access')
 
 /*
  * Odyssey held no user data at all until group trips arrived. It now stores four things: accounts,
- * trips with the day they share, the latest position of each trip member, and plans someone shared as
- * a link (for 30 days, without where they started). Plans kept in an account before December 2026 may
- * still be there; there are no new ones.
+ * trips with their last day and the day they share, the latest position of each trip member until the
+ * trip is over, and plans someone shared as a link (for 30 days, without where they started). Plans kept
+ * in an account before December 2026 may still be there; there are no new ones.
  * The rules below are what stops that list growing by accident.
  */
 

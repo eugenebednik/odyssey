@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Contracts\RoutePlanner;
 use App\Domain\Coordinates;
+use App\Domain\Timetable;
 use App\Exceptions\ApiException;
 use App\Models\Trip;
 use Carbon\CarbonImmutable;
@@ -22,9 +23,6 @@ use Carbon\CarbonImmutable;
  */
 class TripRouteService
 {
-    /** Minutes in one. */
-    private const DAY = 1440;
-
     public function __construct(private readonly RoutePlanner $routes) {}
 
     /**
@@ -35,7 +33,7 @@ class TripRouteService
     {
         $stops = $this->stops($trip);
 
-        $index = $stopIndex ?? self::nextByClock($stops, self::minuteOfPlan($trip->shared_plan, $localTime), $trip->shared_plan);
+        $index = $stopIndex ?? self::nextByClock($trip->shared_plan, self::minuteOfPlan($trip->shared_plan, $localTime));
         $stop = $stops[$index] ?? null;
 
         if ($stop === null) {
@@ -75,7 +73,7 @@ class TripRouteService
             ? (int) round((strtotime($now->format('Y-m-d').' UTC') - strtotime($plan['date'].' UTC')) / 86_400)
             : 0;
 
-        return $days * self::DAY + $now->hour * 60 + $now->minute;
+        return $days * Timetable::DAY + $now->hour * 60 + $now->minute;
     }
 
     /**
@@ -84,50 +82,29 @@ class TripRouteService
      * Past the last departure everyone is still sent to the final stop: the group has not
      * evaporated, and "you have missed everything" helps nobody find them.
      *
-     * The timetable is clock times only, so one that goes past midnight starts again at 00:00
-     * halfway. Read as minutes that keep climbing, 00:23 comes after 23:41 and not before it. They
-     * climb from the time the day starts at, if the plan says it: one that sets off at 23:50 has its
-     * very first stop on the next morning.
-     *
-     * @param  list<array<string, mixed>>  $stops
-     * @param  int  $now  see minuteOfPlan()
      * @param  array<string, mixed>  $plan
+     * @param  int  $now  see minuteOfPlan()
      */
-    private static function nextByClock(array $stops, int $now, array $plan): int
+    private static function nextByClock(array $plan, int $now): int
     {
-        $departs = [];
-        $setOff = self::minuteOf($plan['startTime'] ?? null);
-        $previous = $setOff ?? 0;
-        foreach ($stops as $stop) {
-            $depart = self::minuteOf($stop['depart'] ?? null);
-            while ($depart !== null && $depart < $previous) {
-                $depart += self::DAY;
-            }
-            $departs[] = $depart;
-            $previous = $depart ?? $previous;
-        }
-
-        $start = $setOff ?? self::minuteOf($stops[0]['arrive'] ?? null) ?? $departs[0] ?? 0;
+        $times = Timetable::of($plan);
+        $start = Timetable::minuteOf($plan['startTime'] ?? null) ?? $times[0]['arrive'] ?? $times[0]['depart'] ?? 0;
+        $end = Timetable::end($plan);
 
         // Without a date, half past midnight is the end of last night rather than the wait for
         // tonight, as long as that end is the nearer of the two.
-        if (! isset($plan['date']) && $previous >= self::DAY && $now + self::DAY - $previous < $start - $now) {
-            $now += self::DAY;
+        if (! isset($plan['date']) && $end >= Timetable::DAY && $now + Timetable::DAY - $end < $start - $now) {
+            $now += Timetable::DAY;
         }
 
-        foreach ($departs as $index => $depart) {
+        foreach ($times as $index => ['depart' => $depart]) {
             // No timetable at all: the start is the only answer anyone can give.
             if ($depart === null || $now < $depart) {
                 return $index;
             }
         }
 
-        return max(0, count($stops) - 1);
-    }
-
-    private static function minuteOf(mixed $clock): ?int
-    {
-        return is_string($clock) ? (int) substr($clock, 0, 2) * 60 + (int) substr($clock, 3, 2) : null;
+        return max(0, count($times) - 1);
     }
 
     /** @return list<array<string, mixed>> */

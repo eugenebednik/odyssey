@@ -3,11 +3,11 @@
 namespace App\Http\Controllers;
 
 use App\Domain\Coordinates;
+use App\Http\Controllers\Concerns\AnswersMembers;
 use App\Http\Requests\JoinTripRequest;
 use App\Http\Requests\MemberRouteRequest;
 use App\Http\Requests\TripPositionRequest;
 use App\Models\Trip;
-use App\Models\TripMember;
 use App\Models\User;
 use App\Services\AccountService;
 use App\Services\TokenService;
@@ -19,6 +19,8 @@ use Illuminate\Http\Request;
 
 class TripMemberController extends Controller
 {
+    use AnswersMembers;
+
     public function __construct(
         private readonly TripService $trips,
         private readonly TokenService $tokens,
@@ -49,13 +51,25 @@ class TripMemberController extends Controller
     }
 
     /**
+     * Is this invite still alive? Asked before anyone is asked for a name. It says that and
+     * nothing more: who is in the trip and what it is called is for those who joined.
+     */
+    public function open(Request $request, string $code): JsonResponse
+    {
+        $this->trips->byInvite($code, $this->signedInUser($request));
+
+        return response()->json(['open' => true]);
+    }
+
+    /**
      * Open the link, give a name, and you are in the list. No account needed, and nothing is
      * shared yet — joining and sharing your position are deliberately two separate acts.
      */
     public function join(JoinTripRequest $request, string $code): JsonResponse
     {
-        $trip = $this->trips->byCode($code);
-        $member = $this->trips->join($trip, (string) $request->input('displayName'), $this->signedInUser($request));
+        $user = $this->signedInUser($request);
+        $trip = $this->trips->byInvite($code, $user);
+        $member = $this->trips->join($trip, (string) $request->input('displayName'), $user);
 
         return response()->json([
             'trip' => $this->trips->present($trip, $member),
@@ -66,14 +80,15 @@ class TripMemberController extends Controller
     /** Overwrites the one position we hold for this member. There is no second row. */
     public function position(TripPositionRequest $request): JsonResponse
     {
-        $member = $this->member($request);
-        $member->putPosition(
+        $this->trips->putPosition(
+            $this->trip($request),
+            $this->member($request),
             (float) $request->input('lat'),
             (float) $request->input('lng'),
             $request->input('accuracyM') === null ? null : (int) $request->input('accuracyM'),
         );
 
-        return response()->json(['trip' => $this->trips->present($this->trip($request), $member->fresh())]);
+        return $this->answer($request, $this->trip($request));
     }
 
     /**
@@ -82,10 +97,9 @@ class TripMemberController extends Controller
      */
     public function stopSharing(Request $request): JsonResponse
     {
-        $member = $this->member($request);
-        $member->stopSharing();
+        $this->member($request)->stopSharing();
 
-        return response()->json(['trip' => $this->trips->present($this->trip($request), $member->fresh())]);
+        return $this->answer($request, $this->trip($request));
     }
 
     /** Leaving removes the person from the trip entirely, last position included. */
@@ -106,21 +120,5 @@ class TripMemberController extends Controller
         $userId = $claims['uid'] ?? null;
 
         return is_string($userId) && $userId !== '' ? $this->accounts->find($userId) : null;
-    }
-
-    private function trip(Request $request): Trip
-    {
-        /** @var Trip $trip set by the ResolveTripMember middleware */
-        $trip = $request->attributes->get('trip');
-
-        return $trip;
-    }
-
-    private function member(Request $request): TripMember
-    {
-        /** @var TripMember $member set by the ResolveTripMember middleware */
-        $member = $request->attributes->get('member');
-
-        return $member;
     }
 }

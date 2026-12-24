@@ -9,12 +9,16 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 /**
- * A group trip. Lives for as long as `expires_at` says and not a day longer.
+ * A group trip. Lives for as long as `expires_at` says and not a day longer. Before that, at `ends_at`,
+ * it is over: nobody is on its map any more. TripService works both out.
  *
  * @property string $id
  * @property string $code
  * @property string $name
  * @property CarbonImmutable $expires_at
+ * @property ?string $last_day a date at the place, "2026-12-28"
+ * @property ?string $time_zone
+ * @property ?CarbonImmutable $ends_at null without a last day
  * @property ?string $shared_plan_title
  * @property ?array<string, mixed> $shared_plan
  * @property ?string $shared_plan_set_by
@@ -31,6 +35,7 @@ class Trip extends Model
 
     protected $casts = [
         'expires_at' => 'immutable_datetime',
+        'ends_at' => 'immutable_datetime',
         'shared_plan' => 'array',
         'shared_plan_set_at' => 'immutable_datetime',
     ];
@@ -48,6 +53,12 @@ class Trip extends Model
     public function hasExpired(): bool
     {
         return $this->expires_at->isPast();
+    }
+
+    /** One moment for everybody. A trip without a last day is over when it expires, and then it is gone. */
+    public function isOver(): bool
+    {
+        return $this->ends_at !== null && ! $this->ends_at->isFuture();
     }
 
     /** @return array<string, mixed>|null */

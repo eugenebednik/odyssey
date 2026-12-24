@@ -106,6 +106,20 @@ it('says where a day is kept, for how long, and how to be rid of it', function (
         ->and(collect($legal['cookies']['items'])->firstWhere('name', 'odyssey.day')['retention'])->toContain('never longer than 30 days');
 });
 
+it('says when everyone goes off the map of a trip, and when the trip is deleted', function () {
+    $legal = LegalContent::toArray();
+    $section = fn (string $heading) => collect($legal['privacy']['sections'])->firstWhere('heading', $heading)['body'];
+
+    expect($section('Group trips and sharing where you are'))
+        ->toContain('stops by itself the moment the trip is over, for everyone at once, and the positions are erased then')
+        ->toContain('Whoever starts the trip sets the last day')->toContain('puts nobody back on the map')
+        ->and($section('How long anything is kept'))->toContain('deleted 30 days after its last day')
+        ->toContain('A trip without a last day')->toContain('deleted 30 days after it was started')
+        ->and(implode(' ', $legal['about']))->toContain('nobody is shown on the map any more, and 30 days later the trip deletes itself')
+        ->and(collect($legal['cookies']['items'])->firstWhere('name', 'Trip pass')['retention'])->toContain('30 days after its last day')
+        ->and(json_encode($legal))->not->toContain('30 days after the trip is created')->not->toContain('Trips last 30 days');
+});
+
 it('says who runs the model and what becomes of a request there', function () {
     // The sentence is about the provider in use. Another one has other terms, and needs another sentence.
     expect(collect(LegalContent::toArray()['privacy']['sections'])->firstWhere('heading', 'Who else sees it')['body'])
@@ -149,7 +163,7 @@ it('gets a new date with every change of the texts', function () {
     // `php scripts/sync-legal.php`, and then put the new fingerprint here.
     $texts = collect(LegalContent::toArray())->except('year', 'copyright')->all();
 
-    expect([LegalContent::UPDATED, substr(hash('sha256', json_encode($texts)), 0, 16)])->toBe(['2026-12-23', '002bbc4dbeba3f98']);
+    expect([LegalContent::UPDATED, substr(hash('sha256', json_encode($texts)), 0, 16)])->toBe(['2026-12-24', '1fdb8a1ffed6e366']);
 });
 
 it('is the same in the copy each client ships with', function (string $path, Closure $read) {

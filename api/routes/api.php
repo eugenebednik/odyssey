@@ -58,7 +58,7 @@ Route::prefix('v1')->middleware('throttle:global')->group(function (): void {
 
         // Asked by whoever opens an invite, before they join. The trip limiter counts a caller
         // without a pass by address, so codes cannot be tried faster here than anywhere else.
-        Route::get('/trips/{code}/open', [TripController::class, 'open'])
+        Route::get('/trips/{code}/open', [TripMemberController::class, 'open'])
             ->middleware('throttle:trip')
             ->withoutMiddleware('throttle:global');
 
@@ -69,6 +69,7 @@ Route::prefix('v1')->middleware('throttle:global')->group(function (): void {
             ->withoutMiddleware('throttle:global')
             ->group(function (): void {
                 Route::get('/trips/{code}', [TripController::class, 'show']);
+                Route::patch('/trips/{code}', [TripController::class, 'update']);
                 Route::put('/trips/{code}/plan', [TripController::class, 'sharePlan']);
                 Route::delete('/trips/{code}/plan', [TripController::class, 'unsharePlan']);
                 Route::delete('/trips/{code}', [TripController::class, 'destroy']);

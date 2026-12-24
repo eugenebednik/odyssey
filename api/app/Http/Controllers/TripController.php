@@ -3,6 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Exceptions\ApiException;
+use App\Http\Controllers\Concerns\AnswersMembers;
+use App\Http\Requests\ChangeTripRequest;
 use App\Http\Requests\CreateTripRequest;
 use App\Http\Requests\SharePlanRequest;
 use App\Models\Trip;
@@ -15,13 +17,15 @@ use Illuminate\Http\Request;
 
 class TripController extends Controller
 {
+    use AnswersMembers;
+
     public function __construct(private readonly TripService $trips, private readonly TokenService $tokens) {}
 
     /** Hosting needs an account; joining one does not. */
     public function store(CreateTripRequest $request): JsonResponse
     {
         $host = $this->account($request);
-        $trip = $this->trips->create($host, (string) $request->input('name'));
+        $trip = $this->trips->create($host, (string) $request->input('name'), $request->input('lastDay'), $request->input('timeZone'));
         $member = $trip->members()->where('user_id', $host->id)->firstOrFail();
 
         return response()->json([
@@ -43,20 +47,21 @@ class TripController extends Controller
         return response()->json(['trips' => $trips]);
     }
 
-    /**
-     * Is this invite still alive? Asked before anyone is asked for a name. It says that and
-     * nothing more: who is in the trip and what it is called is for those who joined.
-     */
-    public function open(string $code): JsonResponse
-    {
-        $this->trips->byCode($code);
-
-        return response()->json(['open' => true]);
-    }
-
     public function show(Request $request): JsonResponse
     {
-        return response()->json(['trip' => $this->trips->present($this->trip($request), $this->member($request))]);
+        return $this->answer($request, $this->trip($request));
+    }
+
+    /** The host's alone: it decides until when everybody can be on the map. */
+    public function update(ChangeTripRequest $request): JsonResponse
+    {
+        if (! $this->member($request)->is_host) {
+            throw new ApiException(403, 'not_the_host', 'Only the person who started this trip can change its last day.');
+        }
+
+        return $this->answer($request, $this->trips->changeLastDay(
+            $this->trip($request), (string) $request->input('lastDay'), $request->input('timeZone'),
+        ));
     }
 
     /**
@@ -68,21 +73,17 @@ class TripController extends Controller
      */
     public function sharePlan(SharePlanRequest $request): JsonResponse
     {
-        $trip = $this->trips->sharePlan(
+        return $this->answer($request, $this->trips->sharePlan(
             $this->trip($request),
             $this->member($request),
             (string) $request->input('title'),
             (array) $request->input('plan'),
-        );
-
-        return response()->json(['trip' => $this->trips->present($trip, $this->member($request))]);
+        ));
     }
 
     public function unsharePlan(Request $request): JsonResponse
     {
-        $trip = $this->trips->unsharePlan($this->trip($request));
-
-        return response()->json(['trip' => $this->trips->present($trip, $this->member($request))]);
+        return $this->answer($request, $this->trips->unsharePlan($this->trip($request)));
     }
 
     public function destroy(Request $request): JsonResponse
@@ -94,22 +95,6 @@ class TripController extends Controller
         $this->trips->end($this->trip($request));
 
         return response()->json(['ended' => true]);
-    }
-
-    private function trip(Request $request): Trip
-    {
-        /** @var Trip $trip set by the ResolveTripMember middleware */
-        $trip = $request->attributes->get('trip');
-
-        return $trip;
-    }
-
-    private function member(Request $request): TripMember
-    {
-        /** @var TripMember $member set by the ResolveTripMember middleware */
-        $member = $request->attributes->get('member');
-
-        return $member;
     }
 
     private function account(Request $request): User

@@ -52,6 +52,10 @@ return [
     | trips:prune deletes anything past `lifetime_days` and the members cascade
     | with it. `web_url` is the origin a share link points at.
     |
+    | A trip has a last day, at most `max_days_ahead` from today, so that no date
+    | anybody sends keeps one alive for ever. `lifetime_days` counts from the end
+    | of that day, or from the start of a trip that has none.
+    |
     | `position_max_age` is how long a member's pin is still worth showing. A
     | phone that stopped pinging is a phone whose owner has closed the app or
     | lost signal, and a stale pin on a map is worse than no pin.
@@ -59,6 +63,7 @@ return [
     'trips' => [
         'lifetime_days' => (int) env('ODYSSEY_TRIP_LIFETIME_DAYS', 30),
         'web_url' => rtrim((string) env('ODYSSEY_WEB_URL', 'http://localhost:3000'), '/'),
+        'max_days_ahead' => (int) env('ODYSSEY_TRIP_MAX_DAYS_AHEAD', 365),
         'max_members' => (int) env('ODYSSEY_TRIP_MAX_MEMBERS', 25),
         'position_max_age_seconds' => (int) env('ODYSSEY_TRIP_POSITION_MAX_AGE', 300),
     ],

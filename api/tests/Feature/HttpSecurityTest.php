@@ -87,6 +87,16 @@ describe('CORS', function () {
             ->and($response->headers->get('Access-Control-Allow-Credentials'))->toBeNull();
     });
 
+    it('lets the website use every method the contract has', function () use ($preflight) {
+        $allowed = $preflight('http://localhost:3000')->headers->get('Access-Control-Allow-Methods');
+
+        foreach (Route::getRoutes()->getRoutes() as $route) {
+            foreach (array_diff($route->methods(), ['HEAD']) as $method) {
+                expect($allowed)->toContain($method);
+            }
+        }
+    });
+
     it('does not allow other origins', function () use ($preflight) {
         // With a single allowed origin the header is static; what matters is that
         // it never echoes (or wildcards) a foreign origin, so the browser blocks it.
@@ -178,6 +188,7 @@ it('exposes no routes beyond the contract', function () {
         'GET|HEAD v1/trips',
         'GET|HEAD v1/trips/{code}',
         'GET|HEAD v1/trips/{code}/open',
+        'PATCH v1/trips/{code}',
         'POST v1/auth/sign-in',
         'POST v1/context',
         'POST v1/locations/reverse',
