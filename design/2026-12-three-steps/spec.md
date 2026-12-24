@@ -626,8 +626,8 @@ Six reviewers used the finished build. What they found changes these rules. This
 | A day that is over for good (section 14) | It is also removed when somebody comes back to Odyssey that was never closed, not only when it is opened anew. | `aDayThatIsOverGoesWhenSomebodyComesBack` |
 | List, everything closed | When no row can be added (and fewer than 2 places are picked): the line under the heading is `These places are closed now.` (another time: `Hours are for ... These places are closed then.`) + `Choose a day`, and the bar is one glowing button: `See what's open tomorrow, 10 AM`. It names the first of the 6 days after the one the hours are for, at 10 AM, on which something in the list can be visited (2 places if there are, else 1), sets When and orders the list again. No search. It is not there once there is a day. If there is no such day: `Choose another day, or try other words.` | `whenEverythingIsClosedTheBarGoesToAnotherDay` |
 | List, most closed | At least half of the rows closed, for Now: `Most of these are closed now. Planning ahead?` + `Choose a day`, in every time zone. | `whenMostIsClosedAnotherDayIsOffered` |
-| List, picks closed then | Above the rows, amber: `2 of your 3 places are closed then.` (one: `{name} is closed then.`; all: `Your 3 places are closed then.`; for Now `now`) + link `Choose another time`. | `closedPicksAreSaidBeforePlanning` |
-| Your day, every stop closed | The fix of each warning is `Choose another time` (opens When) instead of `Remove it`. | `aDayOfClosedPlacesOffersAnotherTime` |
+| List, picks closed then | Above the rows, and above the line about earlier places (point 4 of 3.4), amber: `2 of your 3 places are closed then.` (one: `{name} is closed then.`; all: `Your 3 places are closed then.`; for Now `now`) + link `Choose another time`. | `closedPicksAreSaidBeforePlanning` |
+| Your day, every stop closed | The fix of each warning is `Choose another time` (opens When) instead of `Remove it`. Closed is a stop that is shut on arrival and one that has not opened yet by then (`nothingOpen` counts `closed` and `later`). | `aDayOfClosedPlacesOffersAnotherTime` |
 | Your day, a visit cut short | When the place is open on arrival and only closes early, there is no fixing link. An open stop never shows `Remove it` beside `Remove`. | `aShortenedVisitOffersNoFix` |
 | A day under way | A new day from now (added place, `Update my day`, walk/drive, `Start from now` not included) leaves out the stops whose end has passed, unless nothing would be left. Message: `{name} is done, so I left it out.` (several: `2 stops are done, so I left them out.`) + `Put it back` / `Put them back`, which plans with them again. After `10 AM has passed, so this is for now.` it is one message. The new day is under way as the old one was. A stop that is over reads `{time}, done`. A day for now that nobody has started (20 minutes after "Leave") has no stops that are done. | `aDayUnderWayGoesOnFromHere`, `aStopThatWasLeftOutCanBePutBack` |
 | A time that has passed | A chosen time more than 20 minutes ago becomes Now at the next search or plan, also on the same date, and it is said: `10 AM has passed, so this is for now.` | `aTimeThatHasPassedBecomesNow` |
@@ -637,7 +637,7 @@ Six reviewers used the finished build. What they found changes these rules. This
 | Start a new day in {place}? | `{place} is far from the {n} places you picked in {old}. A day can only be in one area, so a new day there removes your {n} places.` (with a day: `... removes your {n} places and your day in {old}.`) Afterwards: `New day in {place}.` + `Undo`. | `aNewDayElsewhereCanBeUndone` |
 | Say it, with 2 or more places | The bar of step 2 stands here too: `Plan my day · {n} places`, `Back to my day` or `Update my day · {n} places`. It glows until somebody types; then `Search` does. `Your {n} places stay in your day.` + `Show` / `Hide` lists them, to be taken out or put back. | `theFirstStepCanPlanWhatIsPicked` |
 | Taking out a place that is not in the list on screen | `{name} taken out.` + `Undo`. The ninth-place message gets the link `Show my places` when there are earlier ones. | `anEarlierPlaceCanBePutBack` |
-| A place with an unusable web address | Only the link is dropped, never the place or the kept day. | `everythingThatWasKeptCanBeOpenedAgain` |
+| A place with an unusable web address, or none | Only the link is dropped, never the place or the kept day. `googleMapsUrl` may be null. | `everythingThatWasKeptCanBeOpenedAgain` |
 | A change by hand not yet answered | Kept with the day, and worked out when Odyssey is opened again. The only request opening again may cause. | `aChangeUnderWayIsKept` |
 | Title of a sent day | `A day out, Dec 24`: for the link, for the group and as the name a trip starts with. Never the place the day starts from. | `theTitleDoesNotSayWhereTheDayStarts` |
 | Directions links | The start is left out of the link when it is where the device is; Google Maps then starts from there. | `directionsKeepTheDevicesPositionOut` |
@@ -645,8 +645,10 @@ Six reviewers used the finished build. What they found changes these rules. This
 | The switch, after opening again | While the others still see an older position and nothing is sent from here: `Show me on the map` · `Off since this page was loaded again. The others see your last place until 4:26 PM.` (apps: `Off since Odyssey was closed. ...`), switch off. Opening again never starts sharing. | `anOldPositionIsNotOn` |
 | Passes of trips that are over | Removed at every start. | `passesOfTripsThatAreOverGo` |
 | Two trips opened quickly | Only the answer for the one opened last counts. | `onlyTheTripOpenedLastCounts` |
-| Delete my account | `Your account and the trips you started are deleted at once, and you leave the trips you joined. This can't be undone.` The server removes the person from every trip they joined with the account; the device leaves those it holds a pass for. | `deletingTheAccountLeavesEveryTrip` |
+| Delete my account | `Your account and the trips you started are deleted at once, and you leave the trips you joined. This can't be undone.` First the account is deleted, and the server removes the person from every trip they joined with it. Right after that the device leaves the trips it still holds a pass for. If the deletion fails, nothing is left. | `deletingTheAccountLeavesEveryTrip` |
 | Messages about the own day | Shown on the three steps only, not over a sent day or a group trip. | `aMessageAboutTheDayStaysOnTheSteps` |
+| Two presses on the bottom button | After a press on it, the button ignores another one for 0.7 s once it has become a different one, so that a double tap on `Plan my day` does not press `Stop`. Only a press on the button itself starts this: after `Add`, `Update my day` hears at once. | - |
+| A request cut off while the app was away | The phone cuts the connections of an app that is not on screen. A search or plan that ended like that is asked once more, by itself, as soon as Odyssey is back, and nothing is said. Only when that fails too is it a failure. | - |
 | Distances | Rounded first, then the unit is chosen: 996 m is `1 km`. | in the format tests |
 | Texts (about, privacy, cookies, terms) | They carry `updated`, the date they last changed. A stored or received copy that is older than the one built in is not used. | `anOlderCopyOfTheTextsIsNotUsed` |
 | Line under the title of a sent day | `Thu, Dec 24, 10 AM – 12:30 PM`, and under it `2 stops, on foot.` It goes on being today's day until its last stop is over, also after midnight. | - |
@@ -656,14 +658,14 @@ Six reviewers used the finished build. What they found changes these rules. This
 
 ### The server (the same for all three; exact rules in `docs/api-contract.md`)
 
-- **Two meals** want 3 hours between them. Each minute less counts as a minute on the road, so lunch and dinner are not put straight after each other while another order can avoid it.
-- **Nobody waits for hours outside an open place.** When the first opening that fits half of the stay is over an hour later than one that fits less, the visit starts at the earlier one and is shorter.
+- **Two meals** want 3 hours between them. Each minute less counts as a minute on the road, so lunch and dinner are not put straight after each other while another order can avoid it. Never at the price of a closed door: a short visit is better than a place that is closed on arrival, whatever the meals.
+- **Nobody waits for hours outside an open place.** When the first opening that fits half of the stay is over an hour later than one that fits less, the visit starts at the earlier one and is shorter, if at least 15 minutes (the shortest stay there is) are left in it.
 - **Warnings**: nothing is said about up to 10 minutes less, when that is no more than a quarter of the stay. An hour or more reads `4 h 26 min`.
-- **`Open 24 hours`** is only true of a place that is open around the clock on all 7 dates. A closed holiday always wins, in the answer and in the clients.
-- **PDF**: white, to be printed. It speaks as the Day screen does: `Wed, Dec 23`, `Leave SoHo at 12:40 PM`, `Back in SoHo at 5:45 PM`. The way to a stop stays on the page of that stop.
+- **`Open 24 hours`** is only true of a place that is open around the clock on all 7 dates. A closed holiday always wins, in the answer and in the clients. `Open until 24:00` is only true where the next date does not begin open.
+- **PDF**: white, to be printed. It speaks as the Day screen does: `Wed, Dec 23`, `Leave SoHo at 12:40 PM`, `Back in SoHo at 5:45 PM`. The way to a stop stays on the page of that stop. Signs its font does not have are left out everywhere, also in the headline, the notes and what to try, and a very long word is broken instead of running off the page.
 - **Texts**: they carry `updated`, and are asked for again each time (`no-cache`).
 - **Saved plans**: no new ones are taken (410).
-- **Group trips**: the day of a trip also keeps `startTime`, so that a day that sets off shortly before midnight is read right. Deleting the account takes the person out of every trip they joined while signed in. The way to the group has a limit of its own.
+- **Group trips**: the day of a trip also keeps `startTime`, so that a day that sets off shortly before midnight is read right. Deleting the account takes the person out of every trip they joined while signed in; the client leaves the others right after it. The way to the group has a limit of its own, and is never kept: it begins where the person stands.
 
 ### Android
 
@@ -671,7 +673,6 @@ Sign in with Apple is not in the Android app (decided the same day). It shows `S
 
 ### Website only
 
-- The bottom button ignores presses for 0.7 s after it has become another one, so that a double tap on `Plan my day` does not press `Stop`.
 - Words typed on `Say it` stay in memory while the tab is open. A newly planned day opens at its top.
 - Another tab: when the day is cleared or changed there, this tab follows, unless something is under way here.
 - In a small window (narrower than 700 px and up to 400 px high, which is what a page enlarged to twice its size gives), the step bar, the panel and the bottom button scroll away together.

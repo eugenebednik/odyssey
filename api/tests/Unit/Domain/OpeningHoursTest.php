@@ -265,8 +265,38 @@ describe('the days after', function () {
 
         expect(weekAt($regular, $current, '2026-12-23T12:00'))->toMatchArray(['2026-12-24' => '00:00–24:00', '2026-12-25' => '', '2026-12-26' => '00:00–24:00'])
             // Not "always", then: the clients take that word for every one of these days.
-            ->and(hoursAt($regular, '2026-12-23T12:00', $current))->toMatchObject(['alwaysOpen' => false, 'status' => 'open', 'statusText' => 'Open until 24:00'])
+            ->and(hoursAt($regular, '2026-12-23T12:00', $current)->alwaysOpen)->toBeFalse()
             ->and(hoursAt($regular, '2026-12-25T12:00', $current)->status)->toBe('closed');
+    });
+
+    it('calls midnight the end only when the next date does not begin open', function (string $at, string $status, string $text) {
+        // Around the clock, but for Christmas Day and the last hours of the 27th.
+        $regular = [['open' => ['day' => 0, 'hour' => 0, 'minute' => 0]]];
+        $current = [
+            ['open' => datedPoint('2026-12-23', 0, 0, true), 'close' => datedPoint('2026-12-25', 0)],
+            ['open' => datedPoint('2026-12-26', 0), 'close' => datedPoint('2026-12-27', 22)],
+            ['open' => datedPoint('2026-12-28', 0), 'close' => datedPoint('2026-12-29', 23, 59, true)],
+        ];
+
+        expect(hoursAt($regular, $at, $current))->toMatchObject(['alwaysOpen' => false, 'status' => $status, 'statusText' => $text]);
+    })->with([
+        'open through the next day' => ['2026-12-23T12:00', 'open', 'Open past midnight'],
+        'the same, late in the evening' => ['2026-12-23T22:45', 'open', 'Open past midnight'],
+        'the night it does shut' => ['2026-12-24T12:00', 'open', 'Open until 24:00'],
+        'shortly before' => ['2026-12-24T22:45', 'closing_soon', 'Closing soon · 24:00'],
+        'until some time the next day' => ['2026-12-26T23:30', 'open', 'Open until 22:00'],
+    ]);
+
+    it('joins two openings that meet at midnight', function () {
+        // Friday 18:00 to midnight, and Saturday from midnight to 02:00: one evening, said in two parts.
+        $regular = [
+            ['open' => ['day' => 5, 'hour' => 18, 'minute' => 0], 'close' => ['day' => 6, 'hour' => 0, 'minute' => 0]],
+            ['open' => ['day' => 6, 'hour' => 0, 'minute' => 0], 'close' => ['day' => 6, 'hour' => 2, 'minute' => 0]],
+        ];
+
+        expect(hoursAt($regular, '2026-12-25T23:30'))->toMatchObject(['status' => 'open', 'statusText' => 'Open until 02:00'])
+            ->and(hoursAt($regular, '2026-12-26T01:30'))->toMatchObject(['status' => 'closing_soon', 'statusText' => 'Closing soon · 02:00'])
+            ->and(hoursAt($regular, '2026-12-25T23:30')->today)->toBe([['open' => '18:00', 'close' => '24:00']]);
     });
 
     it('begins with what `today` says', function (array $regular, string $at) {

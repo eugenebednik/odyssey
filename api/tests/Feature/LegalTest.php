@@ -106,6 +106,13 @@ it('says where a day is kept, for how long, and how to be rid of it', function (
         ->and(collect($legal['cookies']['items'])->firstWhere('name', 'odyssey.day')['retention'])->toContain('never longer than 30 days');
 });
 
+it('says who runs the model and what becomes of a request there', function () {
+    // The sentence is about the provider in use. Another one has other terms, and needs another sentence.
+    expect(collect(LegalContent::toArray()['privacy']['sections'])->firstWhere('heading', 'Who else sees it')['body'])
+        ->toContain('run by Anthropic')->toContain('may not use your request to train its models')->toContain('deletes it within 30 days')
+        ->not->toContain('we ask that provider');
+});
+
 it('no longer offers to save a plan to an account', function () {
     $legal = LegalContent::toArray();
 
@@ -142,7 +149,7 @@ it('gets a new date with every change of the texts', function () {
     // `php scripts/sync-legal.php`, and then put the new fingerprint here.
     $texts = collect(LegalContent::toArray())->except('year', 'copyright')->all();
 
-    expect([LegalContent::UPDATED, substr(hash('sha256', json_encode($texts)), 0, 16)])->toBe(['2026-12-23', '9cf8652726672453']);
+    expect([LegalContent::UPDATED, substr(hash('sha256', json_encode($texts)), 0, 16)])->toBe(['2026-12-23', '002bbc4dbeba3f98']);
 });
 
 it('is the same in the copy each client ships with', function (string $path, Closure $read) {

@@ -132,7 +132,6 @@ class AppServiceProvider extends ServiceProvider
 
         $this->app->singleton(TripRouteService::class, fn (Application $app) => new TripRouteService(
             $app->make(RoutePlanner::class),
-            $app->make(ResponseCache::class),
         ));
 
         $this->app->singleton(TravelTimeService::class, fn (Application $app) => new TravelTimeService(

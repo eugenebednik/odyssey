@@ -77,6 +77,7 @@ Odyssey under Settings → Apple ID → Sign in with Apple.
 Guideline **5.1.1(v)**. An app that creates an account must offer deletion *inside the app* —
 not a web page, not an email. `DELETE /v1/me` erases the account, the trips it started with
 everyone's positions inside them, and the person's name and last position in the trips they joined.
+Right after it the app leaves the trips it still holds a pass for, those joined before signing in.
 On the iPhone: **Menu** (top right) → **Your account** → **Delete my account**, which asks first and
 says what goes. That is what review checks. The website has the same, in the same place.
 

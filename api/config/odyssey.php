@@ -144,6 +144,7 @@ return [
     | Both sit behind App\Contracts\LlmProvider and share prompts + schemas.
     */
     'llm' => [
+        // The privacy text (LegalContent, "Who else sees it") names Anthropic: change it together with this.
         'provider' => env('LLM_PROVIDER', 'claude'),
         'max_output_tokens' => (int) env('LLM_MAX_OUTPUT_TOKENS', 8192),
     ],

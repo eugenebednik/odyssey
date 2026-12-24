@@ -135,6 +135,7 @@ Apple or Google and the rest do not.
 ## Deleting an account
 
 `DELETE /v1/me` erases the account, every trip it hosts with everyone's position inside, and the
-person's name and last position in the trips they joined. The website and both apps have it in the
+person's name and last position in the trips they joined while signed in. Right after it the client leaves
+the trips it still holds a pass for, those joined before signing in. The website and both apps have it in the
 Menu, under Your account → Delete my account, and it is not reversible. Odyssey does not
 "deactivate" accounts — there is nothing left afterwards to reactivate.

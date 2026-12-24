@@ -203,6 +203,10 @@ Response `200`:
   90 minutes. Closed venues that are relevant are still returned (grey pins), open ones first.
 - `hours.today` lists the opening windows of the asked date (may be empty = closed all day, or
   unknown when `status` is `unknown`). `close` ≤ `open` means it closes after midnight.
+- `hours.statusText` says when the opening that is going on really ends. "Open until 24:00" is only said
+  when the next date does not begin open: a bar that closes at two reads "Open until 02:00", and a place
+  open around the clock today and tomorrow, but not all week, "Open past midnight". `closing_soon` goes by
+  the same end.
 - `hours.week` holds the windows of **7 dates, from the asked date on**, in order, holidays included
   (shortened in the example above). `hours.usual` holds those of an ordinary week: 7 entries,
   `weekday` 1 = Monday to 7 = Sunday. Both are `null` when the hours are unknown; `usual` alone can be
@@ -226,7 +230,9 @@ Response `200`:
   "well_known"`). Anything else the model suggests is discarded, so the list is often empty. Label
   the source in the UI ("praised in reviews" / "widely known"). Review text itself is never returned
   or cached.
-- `rating` (0–5), `ratingCount`, `priceLevel` (0–4), `websiteUrl`, `address` are nullable.
+- `rating` (0–5), `ratingCount`, `priceLevel` (0–4), `googleMapsUrl`, `websiteUrl`, `address` are
+  nullable. A place without a `googleMapsUrl` can be picked and planned like any other: only that link is
+  left out.
 - `venues` may be empty; `summary` then explains why.
 
 ## `POST /v1/travel-times`
@@ -332,7 +338,9 @@ Response `200`:
     "depart": "18:00", "warning": "Closes at 18:00, so this visit is cut to 1 h 2 min." }
   ```
 - When less than half of the intended stay is left on arrival, the stop is a bad choice: the order
-  avoids it if any other order can. Where none can, the warning puts it plainly:
+  avoids it if any other order can. A place that is closed on arrival is a worse one: a day with a short
+  visit in it is always taken before a day with a closed door, and no rule about meals changes that.
+  Where no order can avoid the short visit, the warning puts it plainly:
   ```json
   { "name": "City Museum of Art", "arrive": "17:30", "dwellMinutes": 30, "intendedMinutes": 90,
     "depart": "18:00", "warning": "Closes at 18:00, only 30 min after you get there." }
@@ -352,8 +360,10 @@ Response `200`:
   after it opens."
 - **Nobody waits for hours outside a place that is open.** A visit normally starts at the first opening
   from which at least half of the stay fits. When that would mean waiting over an hour longer than the
-  opening before it, the visit starts at that one and is shorter: a restaurant open 12:00–14:00 and
-  18:00–23:00 that is reached at 13:30 gives a lunch until 14:00, with the warning, not a dinner.
+  opening before it, the visit starts at that one and is shorter, as long as at least 15 minutes, the
+  shortest stay there is, are left in it: a restaurant open 12:00–14:00 and 18:00–23:00 that is reached
+  at 13:30 gives a lunch until 14:00, with the warning, not a dinner. Reached at 13:50 it is the dinner.
+  An opening with less than 15 minutes left in it counts only when there is no other.
 - The order is the one with the least time on the road and at closed doors. A visiting minute lost
   to closing time counts like a minute on the road, plus 10 for the cut itself, so an order that cuts
   nothing wins when it is about as short. Lunch and dinner go to meal times where they can: a meal that
@@ -398,9 +408,10 @@ speaks as the Day screen does: "Wed, Dec 23", "Leave SoHo at 12:40 PM", "Back in
 Request: `{ "units": "metric" | "imperial", "timeFormat": "24h" | "12h", "locationLabel": "Lisbon", "plan": { …the /v1/plans response… } }`
 1–8 stops; `headline` may be `null`, as it is for a day changed by hand. Each stop is printed with its
 address and an "Open in Google Maps" link (built server-side from the stop's coordinates and place
-id). `locationLabel` may be left out, `null` or `"My day"` when the start has no name. Names and
-addresses are printed without the signs the PDF cannot write (Chinese, Japanese, Korean, Arabic,
-Hebrew and others). Unknown fields are ignored; everything rendered is validated and escaped. Errors are JSON as usual.
+id). `locationLabel` may be left out, `null` or `"My day"` when the start has no name. Names,
+addresses, `headline`, `note`, `knownFor` and `tryThis` are printed without the signs the PDF cannot
+write (Chinese, Japanese, Korean, Arabic, Hebrew and others). A line of which no word is left is left
+out, and a stop whose name has none is called by its `kind`. Unknown fields are ignored; everything rendered is validated and escaped. Errors are JSON as usual.
 
 ## Accounts
 
@@ -431,9 +442,11 @@ lasts 30 days rather than an hour.
 Erasure. The account, the trips it hosts, every member row in them and every saved plan are deleted,
 and so is the person's own row, with their name and last position, in every trip they joined while
 signed in. A day they added to such a trip stays for the others, and `setBy` then reads
-`someone who left`. A membership from before signing in belongs to nobody's account: a client that
-holds trip passes also leaves those trips (`DELETE /v1/trips/{code}/me`), right after the account is
-deleted. `200 { "deleted": true }`.
+`someone who left`. `200 { "deleted": true }`.
+
+A membership from before signing in belongs to nobody's account. So a client deletes the account first
+and, right after that, leaves the trips it still holds a pass for (`DELETE /v1/trips/{code}/me`), with an
+ordinary session. Never the other way round: a deletion that fails must not have cost anybody a trip.
 
 ## Group trips
 
@@ -578,7 +591,8 @@ straight-line guess. `409 no_shared_plan` if the trip has no plan to go to yet.
 
 Each one is a route we pay for, so it has a limit of its own on top of that of the trip routes: 30/min
 per member and 120/min per address. That is enough to ask again every 100 metres in a car, and no
-client should ask more often. The same way asked for again within 15 minutes is not looked up twice.
+client should ask more often. The answer is kept nowhere, not even for a minute: its line begins where the
+person stands, and kept answers would be a trail of where they have been.
 
 ### `DELETE /v1/trips/{code}/plan` — needs `X-Trip-Token`
 Takes the plan off the trip and returns it. The plan itself is not deleted anywhere else; this

@@ -8,7 +8,7 @@
        is the band the footer sits in, and nothing else is ever put there. */
     @page { margin: 34pt 42pt 66pt; }
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: "DejaVu Sans", sans-serif; font-size: 10.5pt; color: #1b1d2b; }
+    body { margin: 0; font-family: "DejaVu Sans", sans-serif; font-size: 10.5pt; color: #1b1d2b; word-wrap: break-word; }
     .mono { font-family: "DejaVu Sans Mono", monospace; font-size: 7.5pt; letter-spacing: 1.2pt; text-transform: uppercase; color: #5a5e72; }
     .accent { color: #5b4fb3; }
     .brand { font-size: 13pt; }
@@ -23,9 +23,12 @@
     /* The way to a stop and the stop: a page never ends between the two. */
     .step { page-break-inside: avoid; }
     .leg { color: #5a5e72; font-size: 9pt; padding: 8pt 0 7pt 14pt; }
+    /* Fixed, or one very long word in the middle pushes the times off the paper. The widths are in
+       percent because dompdf reads no others in a fixed table. */
+    .card { table-layout: fixed; }
     .stop td { border-top: 1px solid #c9ccda; border-bottom: 1px solid #c9ccda; padding: 11pt 10pt; vertical-align: top; }
-    .stop td.first { border-left: 1px solid #c9ccda; border-radius: 10pt 0 0 10pt; width: 46pt; text-align: center; }
-    .stop td.last { border-right: 1px solid #c9ccda; border-radius: 0 10pt 10pt 0; width: 138pt; text-align: right; }
+    .stop td.first { border-left: 1px solid #c9ccda; border-radius: 10pt 0 0 10pt; width: 13%; text-align: center; }
+    .stop td.last { border-right: 1px solid #c9ccda; border-radius: 0 10pt 10pt 0; width: 31%; text-align: right; }
     .badge { display: inline-block; width: 22pt; height: 15.5pt; padding-top: 6.5pt; line-height: 1; border-radius: 7pt; border: 1px solid #5b4fb3; color: #5b4fb3; font-family: "DejaVu Sans Mono", monospace; font-size: 8.5pt; }
     .name { font-size: 12pt; }
     .kind { color: #5a5e72; font-size: 9pt; margin-top: 2pt; }
@@ -49,7 +52,7 @@
 </tr></table>
 
 <h1>{{ $place === null ? 'Your day' : 'Your day around '.$place }}</h1>
-@if (! empty($plan['headline']))<p class="lede">{{ $plan['headline'] }}</p>@endif
+@if ($headline = $printable($plan['headline'] ?? null))<p class="lede">{{ $headline }}</p>@endif
 
 <table class="tiles"><tr>
     <td class="tile"><div class="mono">In all</div><div class="value">{{ $duration($plan['totalMinutes']) }}</div></td>
@@ -62,16 +65,16 @@
 @foreach ($plan['stops'] as $stop)
 <div class="step">
     <div class="leg">{{ $plan['mode'] === 'drive' ? 'Drive' : 'Walk' }} {{ $duration($stop['travelMinutes']) }} · {{ $distance($stop['distanceMeters']) }}</div>
-    <table><tr class="stop">
+    <table class="card"><tr class="stop">
         <td class="first"><span class="badge">{{ $stop['order'] }}</span></td>
         <td>
             <div class="name">{{ $printable($stop['name']) ?? $printable($stop['kind'] ?? null) ?? 'Stop '.$stop['order'] }}</div>
             @if ($kind = $printable($stop['kind'] ?? null))<div class="kind">{{ $kind }}</div>@endif
             @if ($known = $printable($stop['knownFor'] ?? null))<div class="known"><span class="mono accent">Known for</span> &nbsp;{{ $known }}</div>@endif
-            @if (! empty($stop['tryThis']))<div class="known"><span class="mono accent">Try</span> &nbsp;{{ implode(' · ', array_column($stop['tryThis'], 'name')) }} <span class="src">({{ in_array('reviews', array_column($stop['tryThis'], 'source'), true) ? 'praised in visitor reviews' : 'widely known' }})</span></div>@endif
+            @if ($try = $toTry($stop))<div class="known"><span class="mono accent">Try</span> &nbsp;{{ implode(' · ', array_column($try, 'name')) }} <span class="src">({{ in_array('reviews', array_column($try, 'source'), true) ? 'praised in visitor reviews' : 'widely known' }})</span></div>@endif
             @if ($address = $printable($stop['address'] ?? null))<div class="addr">{{ $address }}</div>@endif
             @if ($mapsUrl($stop))<div class="link"><a href="{{ $mapsUrl($stop) }}">Open in Google Maps ›</a></div>@endif
-            @if (! empty($stop['note']))<div class="note">{{ $stop['note'] }}</div>@endif
+            @if ($note = $printable($stop['note'] ?? null))<div class="note">{{ $note }}</div>@endif
             @if (! empty($stop['warning']))<div class="warn">{{ $stop['warning'] }}</div>@endif
         </td>
         <td class="last">

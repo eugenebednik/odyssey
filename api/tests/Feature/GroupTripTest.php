@@ -10,9 +10,11 @@ use App\Models\TripMember;
 use App\Models\User;
 use App\Services\AccountService;
 use Carbon\CarbonImmutable;
+use Illuminate\Cache\Events\KeyWritten;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Testing\TestResponse;
@@ -740,34 +742,26 @@ describe('a member\'s own way there', function () {
         'the next morning' => ['2026-12-24 15:00', 'Last bar'],
     ]);
 
-    it('asks for the same way once', function () {
-        $asked = new class extends EstimatedTravel
+    it('keeps no trail of where somebody asked from', function () {
+        // A line of the real provider begins where the person stands. A kept answer is a kept position.
+        $this->app->instance(RoutePlanner::class, new class extends EstimatedTravel
         {
-            public int $legs = 0;
-
             public function leg(Coordinates $from, Coordinates $to, string $mode): ?array
             {
-                $this->legs++;
-
-                return $mode === 'drive' ? null : parent::leg($from, $to, $mode);
+                return ['encodedPolyline' => 'a line from there'] + parent::leg($from, $to, $mode);
             }
-        };
-        $this->app->instance(RoutePlanner::class, $asked);
+        });
         [$host, $trip, $hostPass] = hostedTrip();
         test()->putJson("/v1/trips/{$trip['code']}/plan", timetabledPlan(), pass($host, $hostPass))->assertOk();
-        $ask = fn (array $extra = []) => routeAt(pass($host, $hostPass), $trip['code'], '2026-10-08T12:30', $extra)->assertOk()->json();
+        Event::fake([KeyWritten::class]);
 
-        expect($ask())->toBe($ask())->and($asked->legs)->toBe(1);
+        foreach ([45.52, 45.519, 45.518] as $lat) {
+            routeAt(pass($host, $hostPass), $trip['code'], '2026-10-08T12:30', ['origin' => ['lat' => $lat, 'lng' => -73.57]])
+                ->assertOk()->assertJsonPath('encodedPolyline', 'a line from there');
+        }
 
-        // Another spot, a metre or two on, another stop: each is another way.
-        $ask(['origin' => ['lat' => 45.52002, 'lng' => -73.57]]);
-        $ask(['stopIndex' => 0]);
-        expect($asked->legs)->toBe(3);
-
-        // No answer is not an answer to keep.
-        $ask(['mode' => 'drive']);
-        $ask(['mode' => 'drive']);
-        expect($asked->legs)->toBe(5);
+        // The rate limiter counts in the cache too: numbers, and nothing else.
+        Event::assertNotDispatched(KeyWritten::class, fn (KeyWritten $event) => ! is_int($event->value));
     });
 
     it('goes where you ask when you tap a different stop', function () {

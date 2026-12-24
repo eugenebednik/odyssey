@@ -34,15 +34,24 @@ final class OpeningHours
         if ($today === $allDay && (self::neverCloses($regular) || self::neverCloses($current))) {
             // A place that never shuts can still be shut for Christmas. "Always" is said of all the
             // days that are asked about next, so it has to be true of each of them.
-            $always = array_filter(self::week($regular, $current, $at), fn (array $day) => $day['windows'] !== $allDay) === [];
-
-            return new HoursResult(HoursResult::OPEN, $always ? 'Always open' : 'Open until 24:00', $always, $today);
+            if (array_filter(self::week($regular, $current, $at), fn (array $day) => $day['windows'] !== $allDay) === []) {
+                return new HoursResult(HoursResult::OPEN, 'Always open', true, $today);
+            }
         }
 
         $now = $at->minuteOfDay();
 
         foreach ($windows as [$start, $end]) {
             if ($now >= $start && $now < $end) {
+                // Midnight is not the end where the next date begins open.
+                $next = $end === self::DAY ? self::windowsOn($at->dayNumber() + 1, $regular, $current, $at->dayNumber())[0] ?? null : null;
+                if ($next !== null && $next[0] === 0) {
+                    $end += $next[1];
+                }
+                if ($end >= 2 * self::DAY) {
+                    return new HoursResult(HoursResult::OPEN, 'Open past midnight', false, $today);
+                }
+
                 $closes = self::format($end > self::DAY ? $end - self::DAY : $end);
 
                 return $end - $now <= $closingSoonMinutes

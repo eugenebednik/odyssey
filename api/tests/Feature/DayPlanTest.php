@@ -971,12 +971,54 @@ describe('PDF export', function () {
         'both ways' => ['東京国立博物館 (Tokyo National Museum)', 'Tokyo National Museum'],
         'an address' => ['13-9 Uenokōen, 台東区, Tokyo 110-8712, Japan', '13-9 Uenokōen, Tokyo 110-8712, Japan'],
         'Japanese only' => ['日本、〒110-8712 東京都台東区上野公園13−9', null],
+        // "ー" belongs to no script, and is in half of all Japanese names.
+        'Japanese with a long vowel' => ['東京スカイツリー', null],
+        'and beside its own translation' => ['東京タワー - Tokyo Tower', 'Tokyo Tower'],
+        'a company, in one sign' => ['㈱ Meiji', 'Meiji'],
+        'a gap before a full stop' => ['Go up at dusk; then ソラマチ.', 'Go up at dusk; then.'],
         'Korean and an emoji' => ['경복궁 Palace 🏯', 'Palace'],
         'a number for a name' => ['1884', '1884'],
         // The letters are there, but they would be printed from left to right.
         'Arabic and Hebrew' => ['متحف قطر الوطني · מוזיאון', null],
         'nothing' => [null, null],
     ]);
+
+    it('prints no empty boxes in the headline, the notes and what to try', function () use ($pdfBody) {
+        $body = $pdfBody(['plan' => ['headline' => 'Up the 東京スカイツリー first.', 'stops' => [
+            ['name' => '東京スカイツリー', 'kind' => 'Observation deck', 'note' => '展望台は混雑します。', 'tryThis' => [['name' => 'もんじゃ焼き', 'source' => 'reviews']]],
+            ['note' => 'Ask for the ラーメン.'],
+        ]]]);
+        $body['plan']['stops'][1]['tryThis'] = [['name' => 'コーヒー', 'source' => 'reviews'], ['name' => 'Melon pan', 'source' => 'well_known']];
+        $html = DayPlanPdf::html($body);
+
+        expect($html)->not->toMatch('/[\x{2FF0}-\x{9FFF}]/u')
+            ->toContain('Up the first.')->toContain('<div class="name">Observation deck</div>')->toContain('Ask for the.')
+            // Said of what is left: the one from the reviews could not be printed.
+            ->toContain('Melon pan <span class="src">(widely known)')
+            ->and(substr_count($html, '>Try<'))->toBe(1);
+    });
+
+    it('keeps a very long word on the page, and the times beside it', function (string $word) use ($pdfBody) {
+        $body = $pdfBody(['timeFormat' => '12h', 'locationLabel' => $word, 'plan' => ['headline' => $word, 'stops' => [
+            ['name' => $word, 'address' => $word, 'knownFor' => $word, 'note' => $word, 'arrive' => '10:00', 'depart' => '12:15'],
+        ]]]);
+        $pdf = new Dompdf(['defaultFont' => 'DejaVu Sans']);
+        $pdf->loadHtml(DayPlanPdf::html($body), 'UTF-8');
+        $pdf->setPaper('A4');
+
+        // Where each text ends, from the left edge of the paper.
+        $ends = [];
+        $pdf->setCallbacks([['event' => 'end_frame', 'f' => function (Frame $frame) use (&$ends) {
+            $text = trim($frame->get_node()->nodeType === XML_TEXT_NODE ? $frame->get_node()->nodeValue : '');
+            if ($text !== '') {
+                $ends[$text] = max($ends[$text] ?? 0, $frame->get_position('x') + $frame->get_margin_width());
+            }
+        }]]);
+        $pdf->render();
+
+        // The paper is 595 points wide, with a margin of 42.
+        expect(max($ends))->toBeLessThan(554)->and($ends['10:00 AM – 12:15 PM'])->toBeGreaterThan(530);
+    })->with(['Donaudampfschifffahrtsgesellschaftskapitänsmützenmuseum', str_repeat('W', 120)]);
 
     it('keeps the way to a stop with it, and the foot of the page free', function () use ($pdfBody) {
         $body = $pdfBody(['timeFormat' => '12h']);

@@ -52,24 +52,40 @@ class DayPlanPdf
             'mapsUrl' => fn (array $stop) => self::mapsUrl($stop),
             'clock' => fn (string $time) => self::clock($time, $data['timeFormat'] ?? '24h'),
             'printable' => fn (?string $text) => self::printable($text),
+            'toTry' => fn (array $stop) => self::toTry($stop),
             'copyright' => LegalContent::toArray()['copyright'],
         ])->render();
     }
 
     /**
-     * A name or an address without the signs that cannot be printed: Chinese, Japanese, Korean, Thai
-     * and others are not in the font and would be empty boxes, and Arabic and Hebrew would come out
-     * back to front. Null when no words are left; the link to the place is still there.
+     * A name, an address or a sentence without the signs that cannot be printed: Chinese, Japanese,
+     * Korean, Thai and others are not in the font and would be empty boxes, and Arabic and Hebrew
+     * would come out back to front. Null when no words are left; the link to the place is still there.
      */
     public static function printable(?string $text): ?string
     {
+        // The blocks are named as well as the scripts: "ー" of the Japanese letters and "㈱" belong to none.
         $kept = preg_replace(
-            ['/[^\p{Latin}\p{Greek}\p{Cyrillic}\p{Armenian}\p{Georgian}\p{Common}\p{Inherited}]|[\x{3000}-\x{303F}\x{FE30}-\x{FE4F}\x{FF00}-\x{FFEF}\x{1F000}-\x{1FAFF}]/u',
-                '/\(\s*\)/', '/\s{2,}/u', '/(?:\s*,){2,}/', '/^[\s,]+|[\s,]+$/u', '/^\(([^()]+)\)$/u'],
-            ['', '', ' ', ',', '', '$1'], (string) $text,
+            ['/[^\p{Latin}\p{Greek}\p{Cyrillic}\p{Armenian}\p{Georgian}\p{Common}\p{Inherited}]|[\x{2FF0}-\x{33FF}\x{FE30}-\x{FE4F}\x{FF00}-\x{FFEF}\x{1F000}-\x{1FAFF}]/u',
+                '/\(\s*\)/', '/\s{2,}/u', '/(?:\s*,){2,}/', '/\s+(?=[.,;:!?](?:\s|$))/u',
+                '/^(?:[\s,;:·]|[-–—]\s)+|(?:[\s,;:·]|\s[-–—])+$/u', '/^\(([^()]+)\)$/u'],
+            ['', '', ' ', ',', '', '', '$1'], (string) $text,
         ) ?? '';
 
         return $kept !== '' && ($kept === $text || preg_match('/\p{L}/u', $kept) === 1) ? $kept : null;
+    }
+
+    /**
+     * What to try at a stop, as far as it can be printed.
+     *
+     * @param  array<string, mixed>  $stop
+     * @return list<array{name: string, source: string}>
+     */
+    private static function toTry(array $stop): array
+    {
+        $printable = array_map(fn (array $item) => [...$item, 'name' => self::printable($item['name'])], $stop['tryThis'] ?? []);
+
+        return array_values(array_filter($printable, fn (array $item) => $item['name'] !== null));
     }
 
     /**

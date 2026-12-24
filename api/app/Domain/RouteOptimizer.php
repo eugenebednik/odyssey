@@ -6,16 +6,23 @@ namespace App\Domain;
  * Finds the best round trip: start → every stop once → back to start.
  *
  * "Best" is the least time on the road plus waiting at doors plus visiting time
- * lost because a place closes, where arriving somewhere that is closed, or about to
- * close, costs far more than any detour. Lunch and dinner are worth some detour too,
- * to have them at a time people eat and with something else in between. Because the trip home is part of the cost, good
- * answers come out as loops rather than out-and-back zig-zags. Stops are few (≤ 8), so
- * an exact depth-first search with pruning is fast and beats any heuristic.
+ * lost because a place closes, where arriving somewhere that is about to close costs far
+ * more than any detour, and somewhere that is closed far more than that. Lunch and dinner
+ * are worth some detour too, to have them at a time people eat and with something else in
+ * between. Because the trip home is part of the cost, good answers come out as loops rather
+ * than out-and-back zig-zags. Stops are few (≤ 8), so an exact depth-first search with
+ * pruning is fast and beats any heuristic.
  */
 final class RouteOptimizer
 {
-    /** Minutes of "cost" for a stop that is closed, or closes before half the visit is over. */
-    public const CLOSED_PENALTY = 10_000;
+    /** Minutes of "cost" for a stop that closes before half the visit is over. */
+    public const SHORT_PENALTY = 10_000;
+
+    /**
+     * Minutes of "cost" for a stop that is closed. More than eight that are too short: a little of
+     * each place is better than a locked door, and nothing else, meals included, may tip that.
+     */
+    public const CLOSED_PENALTY = 100_000;
 
     /**
      * Minutes of "cost" for cutting a visit at all, on top of the minutes lost. An order
@@ -119,16 +126,18 @@ final class RouteOptimizer
      *
      * An opening that leaves room for at least half the visit is taken first, even if that
      * means waiting for it: but not for hours (MAX_WAIT) while the place is open until then. Lunch
-     * that closes at two is a short lunch, not a dinner at six. Without one, whatever is left is
-     * still true: see tooShort(). "closed" is only for a door that is shut and does not open again.
+     * that closes at two is a short lunch, not a dinner at six. One with less than the shortest
+     * visit left in it (DayAdvice::MIN_DWELL) is no lunch at all, and counts only where there is no
+     * other. Whatever is left is still true: see tooShort(). "closed" is only for a door that is
+     * shut and does not open again.
      *
      * @param  list<array{int, int}>|null  $windows
      * @return array{wait: int, stay: int, closed: bool, closesAt: int|null}
      */
     public static function visit(?array $windows, int $arrival, int $dwell): array
     {
-        $best = null;
-        $short = null;
+        // The first opening of each sort: with room for half the visit, for some of it, for hardly any.
+        [$half, $some, $scrap] = [null, null, null];
         foreach ($windows ?? [] as [$open, $close]) {
             $enter = max($arrival, $open);
             $stay = min($dwell, $close - $enter);
@@ -137,19 +146,21 @@ final class RouteOptimizer
             }
 
             $visit = ['wait' => $enter - $arrival, 'stay' => $stay, 'closed' => false, 'closesAt' => $stay < $dwell ? $close : null];
-            if (self::tooShort($visit, $dwell)) {
-                $short = $short === null || $visit['wait'] < $short['wait'] ? $visit : $short;
+            if (! self::tooShort($visit, $dwell)) {
+                $half = $half === null || $visit['wait'] < $half['wait'] ? $visit : $half;
+            } elseif ($stay >= DayAdvice::MIN_DWELL) {
+                $some = $some === null || $visit['wait'] < $some['wait'] ? $visit : $some;
             } else {
-                $best = $best === null || $visit['wait'] < $best['wait'] ? $visit : $best;
+                $scrap = $scrap === null || $visit['wait'] < $scrap['wait'] ? $visit : $scrap;
             }
         }
 
-        if ($best !== null && $short !== null && $best['wait'] > $short['wait'] + self::MAX_WAIT) {
-            return $short;
+        if ($half !== null && $some !== null && $half['wait'] > $some['wait'] + self::MAX_WAIT) {
+            return $some;
         }
 
         // No hours at all means unknown or always open; hours that are over mean closed.
-        return $best ?? $short ?? ['wait' => 0, 'stay' => $dwell, 'closed' => $windows !== null, 'closesAt' => null];
+        return $half ?? $some ?? $scrap ?? ['wait' => 0, 'stay' => $dwell, 'closed' => $windows !== null, 'closesAt' => null];
     }
 
     /**
@@ -163,8 +174,6 @@ final class RouteOptimizer
     }
 
     /**
-     * A closed place loses the whole visit, so it always costs more than one that is about to close.
-     *
      * @param  array{wait: int, stay: int, closed: bool, closesAt: int|null}  $visit
      * @param  int|null  $ate  when the meal before this one was over
      */
@@ -173,8 +182,13 @@ final class RouteOptimizer
         $lost = $visit['closed'] ? $dwell : $dwell - $visit['stay'];
         $enters = $arrival + $visit['wait'];
 
-        return $visit['wait']
-            + ($visit['closed'] || self::tooShort($visit, $dwell) ? self::CLOSED_PENALTY : 0)
+        $bad = match (true) {
+            $visit['closed'] => self::CLOSED_PENALTY,
+            self::tooShort($visit, $dwell) => self::SHORT_PENALTY,
+            default => 0,
+        };
+
+        return $visit['wait'] + $bad
             + ($lost > 0 ? self::CUT_PENALTY + $lost : 0)
             + ($meal && ($visit['closed'] || ! self::isMealTime($enters)) ? self::MEAL_PENALTY : 0)
             + ($meal && $ate !== null ? max(0, self::MEALS_APART - ($enters - $ate)) : 0);

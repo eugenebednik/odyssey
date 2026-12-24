@@ -25,7 +25,7 @@ class TripRouteService
     /** Minutes in one. */
     private const DAY = 1440;
 
-    public function __construct(private readonly RoutePlanner $routes, private readonly ResponseCache $cache) {}
+    public function __construct(private readonly RoutePlanner $routes) {}
 
     /**
      * @param  'walk'|'drive'  $mode
@@ -42,7 +42,9 @@ class TripRouteService
             throw new ApiException(422, 'validation_failed', 'That stop is not in this trip\'s plan.');
         }
 
-        $leg = $this->way($origin, new Coordinates((float) $stop['lat'], (float) $stop['lng']), $mode);
+        // Never through the ResponseCache: the line begins where the person stands, and somebody who
+        // walks asks again and again. Kept answers would be a trail of positions.
+        $leg = $this->routes->leg($origin, new Coordinates((float) $stop['lat'], (float) $stop['lng']), $mode);
 
         return [
             'stop' => [
@@ -58,19 +60,6 @@ class TripRouteService
             'encodedPolyline' => $leg['encodedPolyline'] ?? null,
             'estimated' => $leg === null,
         ];
-    }
-
-    /**
-     * The way there. Whoever asks twice from the same spot, to the metre, gets the same answer
-     * without another call: every one of them is paid for.
-     *
-     * @return array{minutes: int, distanceMeters: int, encodedPolyline: ?string}|null
-     */
-    private function way(Coordinates $from, Coordinates $to, string $mode): ?array
-    {
-        $key = ['way', $this->routes->name(), $mode, $from->rounded(5)->toArray(), $to->rounded(5)->toArray()];
-
-        return $this->cache->remember('travel', $key, fn () => ['leg' => $this->routes->leg($from, $to, $mode)], fn (array $answer) => $answer['leg'] !== null)['leg'];
     }
 
     /**
