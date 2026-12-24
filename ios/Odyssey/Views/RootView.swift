@@ -9,6 +9,7 @@ struct RootView: View {
     let signIn: SignInFlow
 
     @State private var window = WindowFrame()
+    @State private var presses = PressGuard()
     @State private var page: InfoPage?
     /// What a sheet showed stays on it while it slides away.
     @State private var lastSheet = Sheet.menu
@@ -37,6 +38,7 @@ struct RootView: View {
         .background { escapeKey }
         .animation(.easeOut(duration: 0.22), value: page)
         .environment(\.windowFrame, window)
+        .environment(\.presses, presses)
         .environment(\.openPage) { page in
             planner.closeSheet()
             self.page = page

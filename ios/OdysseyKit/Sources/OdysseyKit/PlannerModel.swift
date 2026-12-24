@@ -160,7 +160,7 @@ public final class PlannerModel {
     @ObservationIgnored var searchAbort: Abort?
     @ObservationIgnored var planAbort: Abort?
     @ObservationIgnored var planFrom: PlanFrom = .day
-    @ObservationIgnored var planHow = (all: false, anew: false)
+    @ObservationIgnored var planHow: (anew: Bool, putBack: LeftOut?) = (false, nil)
     @ObservationIgnored var editAbort: Abort?
     @ObservationIgnored var editTimer: Waiting?
     /// The day and the picks before the first tap that is not answered yet.
@@ -200,6 +200,27 @@ public final class PlannerModel {
     struct Before {
         var day: Day?
         var picks: [Venue]
+    }
+
+    /// What the picks and the day stand on. An Undo brings it back with them: once nothing is picked,
+    /// nobody is asked before the place is another city, and an old day would begin there.
+    struct Ground {
+        var place: LocationResult?
+        var source: PlaceSource
+        var zone: String?
+        var when: When
+        /// Nil = as in "How far".
+        var mode: TravelMode?
+    }
+
+    /// Stops that were over and left out, and the day as it was with them: for "Put it back".
+    struct LeftOut {
+        var picks: [Venue]
+        var day: Day
+        var draft: Draft?
+        /// "Museum of Design is done, so I left it out."
+        var text: String
+        var link: String
     }
 
     struct Step {
@@ -676,13 +697,29 @@ public final class PlannerModel {
         context = nil
         zone = nil
         if source == .device {
-            if here == nil { here = next.coordinate }
-            follow()
+            // Kept since before Odyssey was closed, it says where the phone was then and not where it is.
+            if here != nil { follow() }
             if Format.isCoordinateLabel(next.label) { askName(next) }
         } else {
             unfollow()
         }
         loadContext()
+    }
+
+    /// A day keeps its own way to get around, whatever "How far" says by then.
+    var ground: Ground { Ground(place: place, source: placeSource, zone: zone, when: when, mode: day == nil ? dayMode : mode) }
+
+    func putBackPlace(_ ground: Ground) {
+        guard let before = ground.place, before.coordinate != place?.coordinate || ground.source != placeSource else { return }
+        changePlace(before, ground.source)
+        zone = zone ?? ground.zone
+    }
+
+    func putBack(_ ground: Ground) {
+        putBackPlace(ground)
+        when = ground.when
+        dayMode = ground.mode == reach.mode ? nil : ground.mode
+        orderAt = chosen
     }
 
     private func askName(_ at: LocationResult) {
@@ -714,7 +751,7 @@ public final class PlannerModel {
         let words = pendingWords ?? current?.words
         let base = editBase ?? Before(day: day, picks: picks)
         cancelSearch()
-        let before = (place: place, source: placeSource, zone: zone, screen: screen, searches: searches, n: n, dayMode: dayMode, when: when)
+        let before = (ground: ground, screen: screen, searches: searches, n: n)
         stopRequests()
         picks = []
         day = nil
@@ -726,13 +763,9 @@ public final class PlannerModel {
         tell(Message(text: next.shortName.map { "New day in \($0)." } ?? "New day where you are.", undo: { [weak self] in
             guard let self else { return }
             cancelWork()
-            when = before.when
-            dayMode = before.dayMode
             searches = before.searches
             n = before.n
-            if let place = before.place { changePlace(place, before.source) }
-            zone = zone ?? before.zone
-            orderAt = chosen
+            putBack(before.ground)
             putBack(base, showIt: false)
             go(before.screen, replace: true)
         }, own: true))
@@ -987,9 +1020,11 @@ public final class PlannerModel {
 
     /// "Clear my day". Undo brings it back as long as the message is there.
     public func clearDay() {
-        let base = editBase ?? Before(day: day, picks: picks)
-        if base.picks.isEmpty, base.day == nil { return }
-        let before = (when: when, dayMode: dayMode)
+        if picks.isEmpty, day == nil { return }
+        // A list or a day that is still being worked out takes its settings with it.
+        cancelSearch()
+        cancelPlan()
+        let base = editBase ?? Before(day: day, picks: picks), ground = ground
         stopRequests()
         picks = []
         day = nil
@@ -999,8 +1034,7 @@ public final class PlannerModel {
         link = nil
         go(.say, replace: true)
         tell(Message(text: "Your day is cleared.", undo: { [weak self] in
-            self?.when = before.when
-            self?.dayMode = before.dayMode
+            self?.putBack(ground)
             self?.putBack(base, showIt: true)
         }, own: true))
     }

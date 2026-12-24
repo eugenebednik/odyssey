@@ -379,6 +379,59 @@ struct TripFoundAgainTests {
         #expect(open.model.running?.code == code)
     }
 
+    @Test func aTripThatIsOverIsNotAskedForEveryFiveSeconds() async {
+        // Opened again days later: one look, and that was all.
+        let rig = await again(await TripRig.guest(), now: Fixtures.moment("2026-12-27T17:40:00Z")), model = rig.model
+        #expect(model.trip != nil && model.running == nil)
+        #expect(rig.api.tripsRead.count == 1)
+        await rig.timers.advance(.seconds(60))
+        #expect(rig.api.tripsRead.count == 1)
+        // Its own screen is a reason to ask, for as long as somebody looks at it.
+        await model.open(code: code)
+        #expect(rig.api.tripsRead.count == 2)
+        await rig.timers.advance(.seconds(10))
+        #expect(rig.api.tripsRead.count == 4)
+        model.leaveView()
+        await rig.timers.advance(.seconds(60))
+        #expect(rig.api.tripsRead.count == 4)
+        #expect(rig.timers.running == 0)
+        // Each time Odyssey comes back there is one look, and the host may have made another day.
+        model.offScreen()
+        rig.api.setPlan(TripPlan(date: "2026-12-27", mode: day.mode, timeZone: day.timeZone, stops: day.stops))
+        await model.backOnScreen()
+        #expect(model.running?.code == code)
+        await rig.timers.advance(.seconds(10))
+        #expect(rig.api.tripsRead.count == 7)
+    }
+
+    @Test func aTripWhoseDayPassesMeanwhileIsLeftAloneFromThenOn() async {
+        let rig = await again(await TripRig.guest()), model = rig.model
+        await rig.tick()
+        #expect(rig.api.tripsRead.count == 2)
+        rig.timers.now = Fixtures.moment("2026-12-24T05:00:00Z")
+        await rig.timers.advance(.seconds(60))
+        #expect(model.running == nil)
+        #expect(rig.api.tripsRead.count <= 3)
+        #expect(rig.timers.running == 0)
+    }
+
+    /// "Tried again until it has" is a promise, whatever day it is.
+    @Test func aPositionStillOnTheMapOfATripThatIsOverIsTakenOffAllTheSame() async {
+        let before = await TripRig.guest()
+        before.api.put(fix)
+        let rig = await again(before, now: Fixtures.moment("2026-12-27T17:40:00Z")), model = rig.model
+        await model.open(code: code)
+        rig.api.stops.fail(APIError.offline)
+        await model.stopSharing()
+        #expect(model.stuck)
+        model.leaveView()
+        await rig.tick()
+        #expect(!model.stuck)
+        #expect(rig.yours == nil)
+        await rig.timers.advance(.seconds(60))
+        #expect(rig.timers.running == 0)
+    }
+
     @Test func theLinkOfATripAsksForItsOwnOneOnly() async {
         let rig = TripRig(), model = rig.model
         rig.passes.kept = ["AAAA2222": "pass-1", code: "pass-2"]

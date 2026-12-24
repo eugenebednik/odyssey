@@ -356,11 +356,85 @@ struct PlannerUnderWayTests {
         planner.message?.action?.run()
         await settle()
         // They are asked for again, also the second time.
-        planner.retry()
+        planner.message?.retry?()
         await settle()
         #expect(rig.stopNames.count == 3)
         #expect(planner.day?.response.mode == .drive)
         #expect(planner.message == nil)
+    }
+
+    /// The market first, with a longer stay, and over by now: the way by car leaves it out.
+    private func marketLeftOut() async -> Rig {
+        let rig = await Rig.withDay()
+        rig.planner.goFirst(market.id)
+        rig.planner.changeStay(market.id, by: 15)
+        await rig.timers.advance(PlannerModel.editWait)
+        rig.planner.setOff()
+        rig.pass(minutes: 90)
+        rig.planner.setDayMode(.drive)
+        await settle()
+        #expect(rig.stopNames == [art.name, design.name])
+        #expect(rig.planner.message?.text == "Market Hall is done, so I left it out.")
+        return rig
+    }
+
+    @Test func aStopPutBackComesWithTheOrderAndTheStaysMadeByHand() async {
+        let rig = await marketLeftOut(), planner = rig.planner
+        planner.message?.action?.run()
+        await settle()
+        #expect(rig.lastPlan.keepOrder == true)
+        #expect(rig.lastPlan.stops.map(\.id) == [market.id, art.id, design.id])
+        #expect(rig.lastPlan.stops.map(\.dwellMinutes) == [75, 60, 60])
+        #expect(planner.day?.own == true)
+        #expect(planner.day?.dwell == [market.id: 75])
+        #expect(planner.day?.started == true)
+        // What was said about it, too.
+        #expect(planner.stopRows.first?.stop.note == "About Market Hall.")
+        #expect(planner.message == nil)
+    }
+
+    @Test func aStopThatCouldNotBePutBackIsOfferedAgain() async {
+        let rig = await marketLeftOut(), planner = rig.planner
+        let day = planner.day
+        rig.api.plans.wait()
+        planner.message?.action?.run()
+        await settle()
+        #expect(planner.dayWork == .making)
+        planner.stop()
+        await settle()
+        #expect(planner.day == day)
+        #expect(rig.pickNames == [art.name, design.name])
+        #expect(!planner.dayChanged)
+        #expect(planner.message?.text == "Nothing changed. Market Hall is done, so I left it out.")
+        #expect(planner.message?.action?.label == "Put it back")
+
+        rig.api.plans.fail(APIError.offline)
+        planner.message?.action?.run()
+        await settle()
+        #expect(planner.day == day)
+        #expect(!planner.dayChanged)
+        #expect(planner.problem == nil)
+        #expect(planner.message?.text == "That change didn't work. You seem to be offline. Your day is as it was.")
+        planner.message?.retry?()
+        await settle()
+        #expect(rig.lastPlan.stops.map(\.id) == [market.id, art.id, design.id])
+        #expect(rig.lastPlan.stops.first?.dwellMinutes == 75)
+        #expect(!planner.dayChanged)
+    }
+
+    /// From another place it is another day in any case, and "Try again" still means all of the stops.
+    @Test func putBackFromAnotherPlaceAndTriedAgainItIsStillThere() async {
+        let rig = await marketLeftOut(), planner = rig.planner
+        planner.setPlace(Fixtures.midtown)
+        await settle()
+        rig.api.plans.fail(APIError.offline)
+        planner.message?.action?.run()
+        await settle()
+        #expect(planner.problem?.title == "I couldn't plan your day.")
+        planner.retry()
+        await settle()
+        #expect(rig.lastPlan.origin.lat == Fixtures.midtown.lat)
+        #expect(rig.stopNames == [market.name, art.name, design.name])
     }
 
     @Test func nothingIsLeftOutOfADayNobodySetOffForThatBeginsAnewOrThatIsAllOver() async {
@@ -694,6 +768,30 @@ struct PlannerNewAreaTests {
         planner.back()
         await settle()
         #expect(planner.day == before.day)
+    }
+}
+
+@Suite("The planner: a time that has passed, in a new area")
+@MainActor
+struct PlannerPassedElsewhereTests {
+    @Test func aTimeThatHasPassedIsSaidWithANewDayElsewhereToo() async {
+        let rig = await Rig.withList(), planner = rig.planner
+        planner.setWhen(.local("\(Fixtures.date)T13:00"))
+        rig.pick(art)
+        rig.pass(minutes: 45)
+        planner.openSheet(.where)
+        planner.typePlace("lisbon")
+        await settle()
+        planner.startNewDay()
+        await settle()
+        #expect(planner.when == .now)
+        #expect(planner.message?.text == "New day in Alfama. 1\(nb)PM has passed, so this is for now.")
+        // It is one message, and what it takes back is all of it.
+        planner.undo()
+        await settle()
+        #expect(planner.when == .local("\(Fixtures.date)T13:00"))
+        #expect(rig.pickNames == [art.name])
+        #expect(planner.whereText == "SoHo")
     }
 }
 

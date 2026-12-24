@@ -262,7 +262,15 @@ extension PlannerModel {
             await lookAfresh(asked, abort)
             if !abort.aborted { await zoneReady() }
             guard !abort.aborted, let place else { return }
-            if let passed = dropPastTime(), message == nil { tellPlain(passed) }
+            if let passed = dropPastTime() {
+                // "New day in Lisbon." stands there already, with its Undo.
+                if var said = message {
+                    said.text += " \(passed)"
+                    tell(said)
+                } else {
+                    tellPlain(passed)
+                }
+            }
             let request = VenueSearchRequest(
                 location: SearchLocation(lat: place.lat, lng: place.lng, label: place.sentLabel),
                 localTime: chosen.localTimeString, radius: asked.reach.radius, query: asked.words, timeFormat: timeFormat
@@ -321,7 +329,7 @@ extension PlannerModel {
     public func retry() {
         guard retryIn == 0 else { return }
         if dayError != nil {
-            if screen == .day { plan(from: .day, all: planHow.all, anew: planHow.anew) } else { openDay() }
+            if screen == .day { plan(from: .day, anew: planHow.anew, putBack: planHow.putBack) } else { openDay() }
         } else if let current, current.state == .failed {
             startSearch(current.words, replace: true, before: current.before)
         } else if let placeError, placeError.kind == .failed {
@@ -334,8 +342,9 @@ extension PlannerModel {
     /// "Stop", and Back while something is under way. What was there before is there again.
     public func stop() {
         if dayWork == .making, planFrom == .day {
+            let leftOut = planHow.putBack
             cancelPlan()
-            tellPlain("Nothing changed.")
+            if let leftOut { offer(leftOut, after: "Nothing changed.") } else { tellPlain("Nothing changed.") }
         } else if isBusy {
             if hasLayer { return closeLayer { [weak self] in self?.stop() } }
             let first = dayWork == .making && day == nil
@@ -382,12 +391,14 @@ extension PlannerModel {
     public func togglePick(_ venue: Venue) {
         dismissMessage()
         if isPicked(venue.id) {
-            let before = picks
+            let before = picks, ground = ground
             picks = before.filter { $0.id != venue.id }
             // Its row goes with it, when it is in no list on screen: nothing but this brings it back.
             if screen != .pick || shown?.venues.contains(where: { $0.id == venue.id }) != true {
                 tell(Message(text: "\(venue.name) taken out.", undo: { [weak self] in
                     self?.picks = before
+                    // It was the last one, and another area was chosen since. A day can only be in one.
+                    if let self, let place, !isNear(place.coordinate) { putBackPlace(ground) }
                     self?.dismissMessage()
                     self?.announcement = "\(venue.name) is back in your day."
                 }, stopID: venue.id, own: true))

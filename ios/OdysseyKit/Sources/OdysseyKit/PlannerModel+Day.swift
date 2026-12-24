@@ -83,10 +83,10 @@ extension PlannerModel {
         plan(from: screen == .day ? .day : .list)
     }
 
-    /// `all`: also the stops that are over, because somebody wants them. `anew`: the day begins now.
-    func plan(from: PlanFrom, all: Bool = false, anew: Bool = false) {
+    /// `anew`: the day begins now. `putBack`: also the stops that are over, because somebody wants them.
+    func plan(from: PlanFrom, anew: Bool = false, putBack: LeftOut? = nil) {
         guard place != nil, canPlan else { return }
-        planHow = (all, anew)
+        planHow = (anew, putBack)
         cancelEditRequest()
         planAbort?.abort()
         let abort = Abort()
@@ -98,27 +98,29 @@ extension PlannerModel {
         startSlow()
         let wanted = (when: when, dayMode: dayMode)
         let passed = dropPastTime()
-        let old = day
+        // What was made by hand is put back with the stop: the order, the stays and what was said of it.
+        let old = putBack?.day ?? day, taps = putBack == nil ? draft : putBack?.draft
+        let started = day?.started == true
+        if let putBack { picks = putBack.picks }
         // Who is under way goes on from here: what is over is not planned a second time.
-        let over = all || anew || when != .now ? [] : doneStops
+        let over = putBack != nil || anew || when != .now ? [] : doneStops
         let done = picks.filter { over.contains($0.id) }
         let left = done.count < picks.count ? done : []
         let places = picks.filter { !left.contains($0) }
         // The order the person made, with what they tapped a moment ago in it.
-        let order = draft?.order ?? old?.response.stops.map(\.id) ?? []
-        let own = draft != nil || old?.own == true
-        let stays = draft?.dwell ?? old?.dwell ?? [:]
+        let order = taps?.order ?? old?.response.stops.map(\.id) ?? []
+        let own = taps != nil || old?.own == true
+        let stays = taps?.dwell ?? old?.dwell ?? [:]
         announcement = "Putting your \(Format.plural(places.count, "place")) in order"
         let explain: @MainActor (ApiFailure) -> Void = { [weak self] in self?.dayError = $0 }
         let again: @MainActor () -> Void = { [weak self] in
             self?.when = wanted.when
             self?.dayMode = wanted.dayMode
-            self?.plan(from: .day, all: all, anew: anew)
+            self?.plan(from: .day, anew: anew, putBack: putBack)
         }
-        let allPicks = picks
-        let withAll: @MainActor () -> Void = { [weak self] in
-            self?.picks = allPicks
-            self?.plan(from: .day, all: true)
+        let what = left.count == 1 ? "\(left[0].name) is done, so I left it out." : "\(left.count) stops are done, so I left them out."
+        let leftOut = left.isEmpty ? nil : old.map {
+            LeftOut(picks: picks, day: $0, draft: taps, text: what, link: left.count == 1 ? "Put it back" : "Put them back")
         }
 
         abort.task = Task {
@@ -154,16 +156,11 @@ extension PlannerModel {
                 picks = places
                 day = Day(
                     response: DayPlanning.withNotes(response, from: old?.response), basis: basis, place: at, dwell: dwell,
-                    own: asBefore, asked: asked, started: !anew && basis.when == .now && old?.started == true, placeSource: placeSource
+                    own: asBefore, asked: asked, started: !anew && basis.when == .now && started, placeSource: placeSource
                 )
                 dayWork = .none
-                let what = left.count == 1 ? "\(left[0].name) is done, so I left it out." : left.isEmpty ? nil : "\(left.count) stops are done, so I left them out."
-                let said = [passed, what].compactMap { $0 }.joined(separator: " ")
-                if !left.isEmpty {
-                    tell(Message(text: said, action: Message.Action(label: left.count == 1 ? "Put it back" : "Put them back", run: withAll), own: true))
-                } else if !said.isEmpty {
-                    tellPlain(said)
-                }
+                let said = [passed, leftOut?.text].compactMap { $0 }.joined(separator: " ")
+                if let leftOut { offer(leftOut, after: passed) } else if let passed { tellPlain(passed) }
                 let ready = nothingOpen
                     ? "\(response.stops.count == 1 ? "Your place is" : "Your \(response.stops.count) places are") closed then. You can choose another time."
                     : "Your day is ready. \(Format.plural(response.stops.count, "stop")), back at \(clockText(response.endTime))."
@@ -175,11 +172,16 @@ extension PlannerModel {
                 dropDraft()
                 // Another time, or another way to get around: the day that is there is the day again,
                 // with all its buttons.
-                if from == .day { settingsOfTheDay() }
-                if from == .day, day != nil, !dayChanged {
-                    tell(Message(text: "That change didn't work. \(reasonText(failure)) Your day is as it was.", retry: again, own: true))
-                    return
+                if from == .day, day != nil {
+                    dayAsItWas()
+                    if !dayChanged {
+                        tell(Message(text: "That change didn't work. \(reasonText(failure)) Your day is as it was.", retry: again, own: true))
+                        return
+                    }
                 }
+                // The places are others too, so it is not: what was asked for stays, for "Try again".
+                when = wanted.when
+                dayMode = wanted.dayMode
                 // Without an old day there is nothing to show here: back to the list, and said there.
                 if day == nil, screen == .day {
                     goBack(applied: false) { explain(failure) }
@@ -189,6 +191,14 @@ extension PlannerModel {
                 announcement = "I couldn't plan your day. \(reasonText(failure))"
             }
         }
+    }
+
+    /// The day is there without them; "Put it back" plans it once more as it was with them.
+    func offer(_ leftOut: LeftOut, after first: String? = nil) {
+        tell(Message(
+            text: [first, leftOut.text].compactMap { $0 }.joined(separator: " "),
+            action: Message.Action(label: leftOut.link) { [weak self] in self?.plan(from: .day, putBack: leftOut) }, own: true
+        ))
     }
 
     private static func intendedStays(_ day: Day?) -> [String: Int] {
@@ -202,15 +212,16 @@ extension PlannerModel {
         dayWork = .none
         endSlow()
         dropDraft()
-        if planFrom == .day { settingsOfTheDay() }
+        if planFrom == .day { dayAsItWas() }
     }
 
-    /// Asked for by a new time or another way to get around, and nothing came of it: the old day is
-    /// the day again.
-    private func settingsOfTheDay() {
+    /// A new time, another way to get around or a stop to be put back, and nothing came of it: the old
+    /// day is the day again.
+    private func dayAsItWas() {
         guard let day else { return }
         when = day.basis.when
         dayMode = day.basis.mode == reach.mode ? nil : day.basis.mode
+        if planHow.putBack != nil { picks = picks.filter { day.basis.ids.contains($0.id) } }
     }
 
     // MARK: Changing it by hand
@@ -235,7 +246,7 @@ extension PlannerModel {
     private func edit(_ id: String, _ change: (Draft) -> Draft?, _ text: ([String]) -> String) {
         guard let day, canEdit else { return }
         guard let next = change(draft ?? Draft(order: day.response.stops.map(\.id), dwell: day.dwell)) else { return }
-        let base = editBase ?? Before(day: day, picks: picks)
+        let base = editBase ?? Before(day: day, picks: picks), ground = ground
         cancelEditRequest()
         let after = picks.filter { next.order.contains($0.id) }
         let said = text(next.order)
@@ -249,7 +260,10 @@ extension PlannerModel {
             let back: Screen = shown == nil ? .say : .pick
             if back == .pick { orderAt = chosen }
             go(back, replace: true)
-            tell(Message(text: "\(said) Your day is empty.", undo: { [weak self] in self?.putBack(base, showIt: true) }, own: true))
+            tell(Message(text: "\(said) Your day is empty.", undo: { [weak self] in
+                self?.putBack(ground)
+                self?.putBack(base, showIt: true)
+            }, own: true))
             return
         }
         send(Edit(base: base, next: next, after: after, said: said, id: id), wait: Self.editWait)

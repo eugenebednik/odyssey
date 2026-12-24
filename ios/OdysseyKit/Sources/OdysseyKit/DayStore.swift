@@ -51,7 +51,11 @@ public struct StoredDay: Codable, Sendable, Equatable {
         let changedOn = date(of: changedAt, device: device)
         var about = changedOn
         if case .at(let time) = when { about = time.dateKey }
-        about = max(about, day?.response.date ?? about)
+        if let day {
+            // The day asked for is about its own date, however late something was changed.
+            let isMade = day.basis.when == when && day.basis.ids == picks.map(\.id).sorted()
+            about = isMade ? day.response.date : max(about, day.response.date)
+        }
         return min(CalendarDay.adding(1, to: about), CalendarDay.adding(Self.maxDays, to: changedOn))
     }
 

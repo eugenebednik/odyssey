@@ -8,18 +8,28 @@ struct BottomBar: View {
     var detail: String?
     var symbol: String?
     var glows = true
-    /// What it does, where that changes under the finger: the second tap of a double tap on "Plan my
-    /// day" must not land on "Stop".
-    var kind = ""
+    /// What it does, where its words can change and it still does the same.
+    var kind: String?
     let action: () -> Void
 
     @Environment(\.windowFrame) private var window
-    @State private var changed = Date.distantPast
+    @Environment(\.presses) private var presses
 
     var body: some View {
-        Button { if Date.now.timeIntervalSince(changed) > 0.7 { action() } } label: { BarLabel(text: text, detail: detail, symbol: symbol) }
+        Button { if presses?.hears(kind ?? text) != false { action() } } label: { BarLabel(text: text, detail: detail, symbol: symbol) }
             .buttonStyle(OdyButtonStyle(glows ? .glow : .plain, minHeight: window.sideways ? 46 : 50))
-            .onChange(of: kind, initial: true) { if !kind.isEmpty { changed = .now } }
+    }
+}
+
+private struct PressesKey: EnvironmentKey {
+    static let defaultValue: PressGuard? = nil
+}
+
+extension EnvironmentValues {
+    /// One for all bottom bars: "Plan my day" and "Stop" are two of them at the same place.
+    var presses: PressGuard? {
+        get { self[PressesKey.self] }
+        set { self[PressesKey.self] = newValue }
     }
 }
 

@@ -43,6 +43,18 @@ struct StoredDayTimeTests {
         #expect(makeStored(for: "2026-12-26").keptUntil(device: newYork) == "2026-12-27")
     }
 
+    @Test func aDayCountsFromItsOwnDateNotFromTheLastChange() {
+        var stored = makeStored()
+        stored.changedAt = Fixtures.moment("2026-12-24T17:40:00Z")
+        #expect(stored.keptUntil(device: newYork) == "2026-12-24")
+        // Another place was picked that day, for a day that is still to be made.
+        stored.picks = [Fixtures.art, Fixtures.design]
+        #expect(stored.keptUntil(device: newYork) == "2026-12-25")
+        // Another date was chosen for it, and it is not worked out yet.
+        stored = makeStored(when: .local("2026-12-28T10:00"))
+        #expect(stored.keptUntil(device: newYork) == "2026-12-29")
+    }
+
     @Test func neverLongerThanThirtyDaysAfterTheLastChange() {
         #expect(makeStored(when: .local("2027-06-01T10:00")).keptUntil(device: newYork) == "2027-01-22")
     }
@@ -319,6 +331,156 @@ struct KeptDayTests {
         #expect(rig.stored?.picks.count == 3)
     }
 
+    @Test func clearedAndPutBackTheDayAfterItIsKeptNoLonger() async {
+        let rig = await Rig.withDay(), planner = rig.planner
+        rig.pass(minutes: 24 * 60)
+        planner.clearDay()
+        await settle()
+        planner.undo()
+        await settle()
+        #expect(rig.stored?.day != nil)
+        #expect(planner.keptUntil == "Dec 24")
+    }
+
+    /// Near the person themselves, with the art museum and the design museum picked there.
+    private func nearMe(opened: Bool = false) async -> Rig {
+        let rig = Rig(permission: .granted)
+        rig.planner.say("museums")
+        await settle()
+        rig.pick(art, design)
+        rig.planner.openDay()
+        await settle()
+        return opened ? rig.reopen(permission: .granted) : rig
+    }
+
+    private func goToLisbon(_ rig: Rig) async {
+        rig.planner.openSheet(.where)
+        rig.planner.typePlace("lisbon")
+        await settle()
+        #expect(rig.planner.whereText == "Alfama")
+        #expect(rig.planner.placeSource == .typed)
+    }
+
+    /// Nothing is picked any more, so nobody is asked before the place is another city. Without its own
+    /// place the old day would begin there.
+    @Test func undoBringsThePlaceBackToo() async {
+        let ways: [(String, @MainActor () async -> Rig)] = [
+            ("cleared", {
+                let rig = await self.nearMe()
+                rig.planner.clearDay()
+                return rig
+            }),
+            ("the last place taken out", {
+                let rig = await self.nearMe()
+                rig.planner.goTo(.say)
+                rig.pick(self.art, self.design)
+                return rig
+            }),
+            ("the last stop removed", {
+                let rig = await self.nearMe(opened: true)
+                rig.planner.removeStop(self.design.id)
+                await rig.timers.advance(PlannerModel.editWait)
+                rig.planner.removeStop(self.art.id)
+                return rig
+            }),
+        ]
+        for (way, empty) in ways {
+            let rig = await empty(), planner = rig.planner, what: Comment = "\(way)"
+            #expect(planner.picks.isEmpty && planner.screen == .say, what)
+            let picks = way == "cleared" ? 2 : 1
+            await goToLisbon(rig)
+            // Nor does it need a connection to know the time there.
+            rig.pass(minutes: 1)
+            planner.contexts = []
+            rig.api.contexts.hang()
+            planner.undo()
+            await settle()
+            #expect(planner.picks.count == picks, what)
+            #expect(planner.place?.coordinate == FakeLocation.here, what)
+            #expect(planner.whereText == "SoHo", what)
+            #expect(planner.placeSource == .device, what)
+            #expect(planner.zone == Fixtures.newYorkZone, what)
+            #expect(rig.stored?.place.coordinate == FakeLocation.here, what)
+            #expect(rig.stored?.placeSource == .device, what)
+            if way != "the last place taken out" {
+                #expect(planner.screen == .day, what)
+                #expect(!planner.dayChanged, what)
+            }
+        }
+    }
+
+    @Test func undoBringsTheTimeAndTheWayToGetAroundBackToo() async {
+        let cleared = await Rig.withDay()
+        cleared.planner.clearDay()
+        cleared.planner.setWhen(.local("2026-12-24T10:00"))
+        cleared.planner.setReach(Reach(mode: .drive, minutes: 20))
+        cleared.planner.undo()
+        #expect(cleared.planner.when == .now)
+        #expect(cleared.planner.mode == .walk)
+        // How far they want to look is a setting of theirs.
+        #expect(cleared.planner.reach == Reach(mode: .drive, minutes: 20))
+        #expect(!cleared.planner.dayChanged)
+
+        let emptied = await Rig.withDay([art, design]), planner = emptied.planner
+        planner.removeStop(design.id)
+        await emptied.timers.advance(PlannerModel.editWait)
+        planner.removeStop(art.id)
+        #expect(planner.screen == .pick)
+        planner.setWhen(.local("2026-12-24T10:00"))
+        planner.undo()
+        #expect(planner.screen == .day)
+        #expect(planner.when == .now)
+        #expect(!planner.dayChanged)
+
+        // Without a day it is as in "How far", also when that is another one by now.
+        let bare = await Rig.withList()
+        bare.pick(art, design)
+        bare.planner.clearDay()
+        bare.planner.setReach(Reach(mode: .drive, minutes: 20))
+        bare.planner.undo()
+        #expect(bare.pickNames == [art.name, design.name])
+        #expect(bare.planner.mode == .drive)
+    }
+
+    @Test func theLastPlaceTakenOutLeavesANewStartNearbyAlone() async {
+        let rig = await Rig.withList(), planner = rig.planner
+        rig.pick(art)
+        planner.goTo(.say)
+        rig.pick(art)
+        planner.setPlace(Fixtures.midtown)
+        await settle()
+        planner.undo()
+        #expect(rig.pickNames == [art.name])
+        #expect(planner.place == Fixtures.midtown)
+    }
+
+    @Test func broughtBackWhereIAmIsNotTakenForWhereThePhoneIsNow() async {
+        let rig = await nearMe(opened: true), planner = rig.planner
+        planner.clearDay()
+        await goToLisbon(rig)
+        planner.undo()
+        await settle()
+        #expect(planner.placeSource == .device)
+        #expect(planner.here == nil)
+        #expect(!rig.location.isWatched)
+        // The next search from there asks the phone first, as it does after opening Odyssey again.
+        planner.say("lunch")
+        await settle()
+        #expect(rig.location.fixes.count == 1)
+    }
+
+    /// Cleared while another time was being worked out: that never came about.
+    @Test func clearedWhileItIsWorkedOutTheOldDayComesBack() async {
+        let rig = await Rig.withDay(), planner = rig.planner
+        rig.api.plans.wait()
+        planner.setWhen(.local("2026-12-24T10:00"))
+        await settle()
+        planner.clearDay()
+        planner.undo()
+        #expect(planner.when == .now)
+        #expect(!planner.dayChanged)
+    }
+
     @Test func signingOutClearsTheStoredDay() async {
         let rig = await Rig.withDay(), planner = rig.planner
         planner.forgetDay()
@@ -446,6 +608,23 @@ struct KeptDayTests {
         #expect(again.planner.picks.count == 6)
         // Only what is no address is gone. A space is none for the website; the phone writes it as %20.
         #expect(again.planner.picks.map(\.websiteUrl) == [odd[0], odd[1], nil, odd[3], nil, nil])
+    }
+
+    /// The API says null when Google has no page for it.
+    @Test func aPlaceWithoutAPageAtGoogleIsAPlaceLikeAnyOther() async throws {
+        let sent = try JSONEncoder().encode(Fixtures.response([art, design]))
+        var json = try #require(JSONSerialization.jsonObject(with: sent) as? [String: Any])
+        json["venues"] = try #require(json["venues"] as? [[String: Any]]).map { $0.merging(["googleMapsUrl": NSNull()]) { $1 } }
+        let answer = try APIClient.decode(VenueSearchResponse.self, from: JSONSerialization.data(withJSONObject: json))
+        let rig = await Rig.withDay(answer.venues)
+        #expect(rig.stopNames == [art.name, design.name])
+        await settle()
+        #expect(rig.reopen().planner.day == rig.planner.day)
+        // Also when that is how it was kept.
+        let kept = try spoiled(try #require(rig.stored)) { json in
+            json["picks"] = (json["picks"] as? [[String: Any]])?.map { $0.merging(["googleMapsUrl": NSNull()]) { $1 } }
+        }
+        #expect(StoredDay.parse(kept)?.picks.map(\.name) == [art.name, design.name])
     }
 
     @Test func aBrokenStoredDayIsIgnored() async throws {

@@ -106,7 +106,13 @@ public final class TripModel {
     /// A link is being looked into: who this is, and whether they are in the trip already.
     public private(set) var opening = false
     /// The trip's own screen is up. Leaving it leaves the trip running.
-    public private(set) var viewing = false { didSet { if viewing != oldValue { onChange?() } } }
+    public private(set) var viewing = false {
+        didSet {
+            guard viewing != oldValue else { return }
+            keepRefreshing()
+            onChange?()
+        }
+    }
     /// Which sign-in providers this deployment can use; learned from the API at session time.
     public private(set) var providers: [String] = []
     /// This member's own way to the stop in the card.
@@ -378,6 +384,7 @@ public final class TripModel {
         // It has gone by itself, or on another device: there is nothing left to take off.
         if you?.position == nil { stuck = false }
         keepOpened()
+        keepRefreshing()
 
         if let before, !mine {
             for member in next.members where !member.isYou && !before.members.contains(where: { $0.id == member.id }) {
@@ -692,7 +699,9 @@ public final class TripModel {
         passes.setPass(token, for: next.code)
         keepOpened()
         if next.code == left?.code { remember(nil) }
-        startRefreshing()
+        // No look at once: this is the current trip, from the answer that has just come.
+        stopRefreshing()
+        keepRefreshing()
         // Opening somebody else's trip, the first question is "where am I supposed to be?", so it is
         // answered without waiting for a refresh or a tap.
         if !quietly { askRoute() }
@@ -1080,7 +1089,9 @@ public final class TripModel {
             guard pass == held else { return }
             // Said by the switch itself, and tried again with the next look at the trip. Unless they
             // have turned it on again meanwhile.
-            if Self.isEnded(error) { noteEnded(code) } else { stuck = !wanted }
+            if Self.isEnded(error) { return noteEnded(code) }
+            stuck = !wanted
+            keepRefreshing()
         }
     }
 
@@ -1100,12 +1111,17 @@ public final class TripModel {
 
     // MARK: Seeing everyone else
 
-    private func startRefreshing() {
-        stopRefreshing()
-        guard !away else { return }
-        // No immediate call: `adopt` has just been handed the current trip by the create or join
-        // response, so one here would be a request that learns nothing.
-        refreshTimer = timers.every(Self.refreshInterval) { [weak self] in Task { await self?.refresh() } }
+    /// Its day has not passed, or its screen is up. Or this person is still to be taken off its map.
+    private var isWorthAsking: Bool { trip != nil && (running != nil || viewing || stuck) }
+
+    /// Nobody sees anything of a trip that is over: one look when Odyssey comes back is enough.
+    private func keepRefreshing() {
+        guard !away, refreshTimer == nil, isWorthAsking else { return }
+        refreshTimer = timers.every(Self.refreshInterval) { [weak self] in
+            guard let self else { return }
+            guard isWorthAsking else { return stopRefreshing() }
+            Task { await self.refresh() }
+        }
     }
 
     private func stopRefreshing() {
@@ -1131,7 +1147,7 @@ public final class TripModel {
         resumeSharing()
         // What could not be found for want of a signal may be found now.
         guard trip != nil else { return await findAgain() }
-        startRefreshing()
+        keepRefreshing()
         await refresh()
     }
 

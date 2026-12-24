@@ -148,6 +148,48 @@ struct PlannerDayTests {
         #expect(planner.message == nil)
     }
 
+    /// The old day is not the day any more either way, so what was chosen for the new one stays.
+    @Test func tryAgainMeansTheNewTimeAlsoWhenThePlacesHadChanged() async {
+        let changes: [(@MainActor (PlannerModel) -> Void, String, TravelMode)] = [
+            ({ $0.setWhen(.local("2026-12-24T10:00")) }, "2026-12-24T10:00", .walk),
+            ({ $0.setDayMode(.drive) }, "\(Fixtures.date)T12:40", .drive),
+        ]
+        for (change, time, mode) in changes {
+            let rig = await Rig.withDay(), planner = rig.planner
+            planner.goTo(.pick)
+            rig.pick(maritime)
+            planner.back()
+            #expect(planner.screen == .day && planner.dayChanged)
+            rig.api.plans.fail(APIError.offline)
+            change(planner)
+            await settle()
+            #expect(planner.problem?.title == "I couldn't plan your day.")
+            #expect(planner.message == nil)
+            #expect(planner.chosen.localTimeString == time)
+            #expect(planner.mode == mode)
+            planner.retry()
+            await settle()
+            #expect(rig.lastPlan.localTime == time)
+            #expect(rig.lastPlan.mode == mode)
+            #expect(rig.stopNames.count == 4)
+            #expect(!planner.dayChanged)
+        }
+    }
+
+    @Test func thatATimeHasPassedIsSaidWhenItWorksAlsoAtTheSecondTry() async {
+        let rig = await Rig.withList(), planner = rig.planner
+        rig.pick(art, design)
+        planner.setWhen(.local("\(Fixtures.date)T13:00"))
+        rig.pass(minutes: 45)
+        rig.api.plans.fail(APIError.offline)
+        planner.openDay()
+        await settle()
+        planner.retry()
+        await settle()
+        #expect(planner.message?.text == "1\(nb)PM has passed, so this is for now.")
+        #expect(rig.lastPlan.localTime == "\(Fixtures.date)T13:25")
+    }
+
     @Test func startFromNowThatFailedCanBeTriedAgain() async {
         let rig = await Rig.withDay(), planner = rig.planner
         rig.pass(minutes: 60)
