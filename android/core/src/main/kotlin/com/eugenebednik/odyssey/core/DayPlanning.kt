@@ -49,6 +49,13 @@ object DayPlanning {
     }
 
     /**
+     * Whether a sent day, or a trip's, is over: past its last stop, and past midnight. An evening that
+     * ends at half past one is that day's until then.
+     */
+    fun hasPassed(date: String, stops: List<TimedStop>, now: WallClock): Boolean =
+        minutesInto(date, now) >= maxOf(1440, timeline(stops).lastOrNull()?.depart ?: 0)
+
+    /**
      * What a trip or a link keeps of a day: the stops and their times. Never where it starts,
      * which can be where somebody lives, and no route, which would show it.
      */
@@ -56,6 +63,7 @@ object DayPlanning {
         date = plan.date,
         mode = plan.mode,
         timeZone = timeZone,
+        startTime = plan.startTime,
         stops = plan.stops.map {
             TripStop(it.name.take(120), it.kind.take(80), it.location.lat, it.location.lng, it.arrive, it.depart)
         },
@@ -73,28 +81,32 @@ object DayPlanning {
     }
 
     /** A picked place as a plan is asked for with it, for the day and time [at]. */
-    fun stopRequest(venue: Venue, at: WallClock, dwellMinutes: Int? = null) = PlanRequestStop(
-        id = venue.id,
-        name = venue.name.take(160),
-        kind = venue.kind.take(80),
-        lat = venue.location.lat,
-        lng = venue.location.lng,
+    fun stopRequest(venue: Venue, at: WallClock, dwellMinutes: Int? = null): PlanRequestStop {
         // The hours of the day being planned, which need not be the day that was searched for.
-        hours = PlanStopHours(
-            status = when (HoursLogic.status(venue.hours, at).kind) {
-                StatusKind.Open -> HoursStatus.Open
-                StatusKind.Soon -> HoursStatus.ClosingSoon
-                StatusKind.Later, StatusKind.Closed -> HoursStatus.Closed
-                StatusKind.Unknown -> HoursStatus.Unknown
-            },
-            alwaysOpen = venue.hours.alwaysOpen,
-            today = HoursLogic.windowsOn(venue.hours, at.dateKey) ?: emptyList(),
-        ),
-        dwellMinutes = dwellMinutes,
-        address = venue.address?.take(240),
-        knownFor = venue.knownFor?.take(160),
-        tryThis = venue.tryThis.take(3),
-    )
+        val today = HoursLogic.windowsOn(venue.hours, at.dateKey)
+        return PlanRequestStop(
+            id = venue.id,
+            name = venue.name.take(160),
+            kind = venue.kind.take(80),
+            lat = venue.location.lat,
+            lng = venue.location.lng,
+            hours = PlanStopHours(
+                status = when (HoursLogic.status(venue.hours, at).kind) {
+                    StatusKind.Open -> HoursStatus.Open
+                    StatusKind.Soon -> HoursStatus.ClosingSoon
+                    StatusKind.Later, StatusKind.Closed -> HoursStatus.Closed
+                    StatusKind.Unknown -> HoursStatus.Unknown
+                },
+                // Shut on that day is shut, also for a place that is open around the clock on all others.
+                alwaysOpen = venue.hours.alwaysOpen && today?.isEmpty() != true,
+                today = today ?: emptyList(),
+            ),
+            dwellMinutes = dwellMinutes,
+            address = venue.address?.take(240),
+            knownFor = venue.knownFor?.take(160),
+            tryThis = venue.tryThis.take(3),
+        )
+    }
 
     /** A day changed by hand comes back without notes: they are the ones from [before]. */
     fun withNotes(plan: DayPlan, before: DayPlan?): DayPlan {

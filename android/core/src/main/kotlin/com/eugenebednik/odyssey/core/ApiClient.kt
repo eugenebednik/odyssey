@@ -2,6 +2,8 @@ package com.eugenebednik.odyssey.core
 
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.net.NoRouteToHostException
+import java.net.UnknownHostException
 import java.time.Instant
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
@@ -44,6 +46,7 @@ class ApiError(
     val userMessage: String
         get() = when (code) {
             OFFLINE -> "You seem to be offline."
+            LOST -> "The connection was lost."
             TIMEOUT -> "It took too long."
             "rate_limited" ->
                 if (retryAfter != null) "That was a lot at once. Try again in $retryAfter seconds." else "That was a lot at once. Try again in a moment."
@@ -76,7 +79,11 @@ class ApiError(
     override fun toString(): String = "ApiError($code, $status)"
 
     companion object {
+        /** No connection at all. */
         const val OFFLINE = "network_error"
+
+        /** There is one, and nothing came back: "offline" would send people looking for the wrong thing. */
+        const val LOST = "connection_lost"
         const val TIMEOUT = "timeout"
 
         /** It answered, but not with what the contract says. */
@@ -554,9 +561,11 @@ class ApiClient(
         throw cancelled
     } catch (_: InterruptedIOException) {
         throw ApiError(ApiError.TIMEOUT, message = "The request took too long.")
-    } catch (_: Exception) {
-        // Its message can hold the address, so it goes no further.
-        throw ApiError(ApiError.OFFLINE, message = "Network request failed.")
+    } catch (error: Exception) {
+        // Its message can hold the address, so it goes no further. A phone without a connection cannot
+        // even look the server up.
+        if (error is UnknownHostException || error is NoRouteToHostException) throw ApiError(ApiError.OFFLINE, message = "Network request failed.")
+        throw ApiError(ApiError.LOST, message = "The connection was lost.")
     }
 
     // endregion

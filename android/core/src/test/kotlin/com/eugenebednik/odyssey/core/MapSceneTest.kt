@@ -71,7 +71,7 @@ class MapSceneTest {
     }
 
     @Test
-    fun `what was picked earlier stays, with a tick instead of a number of another list`() = runTest {
+    fun `a place picked from an earlier list keeps its pin with a tick`() = runTest {
         val t = Phone(this).withList()
         t.pick(ART)
         t.planner.goTo(Screen.Say)
@@ -136,7 +136,7 @@ class MapSceneTest {
     }
 
     @Test
-    fun `where there is little room, a stop being changed is shown with its neighbours only`() = runTest {
+    fun `with little room only the stop being changed and its neighbours`() = runTest {
         val t = Phone(this).withDay()
         val at = t.planner.stopRows.map { it.stop.location }
         t.planner.openStop(t.planner.stopRows[0].stop.id)

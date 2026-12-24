@@ -45,6 +45,13 @@ class AppLinkTest {
     }
 
     @Test
+    fun `ignores what a mail program has taken into the link after the id`() {
+        for (tail in listOf(".", ",", ")", ").", "\u201d", "%E2%80%9D", "/", "?utm_source=mail", "!")) {
+            assertEquals(AppLink.Plan(ID), AppLink.parse("https://odyssey.eugenebednik.com/p/$ID$tail"), tail)
+        }
+    }
+
+    @Test
     fun `ignores everything else`() {
         val cases = listOf(
             "https://odyssey.eugenebednik.com/",
@@ -65,14 +72,14 @@ class PlanLinkTextTest {
     fun `says when it is, and how much`() {
         assertEquals("Wed, Dec 23, 12:51 – 5:20${S}PM", SENT.whenText(TimeFormat.H12))
         assertEquals("Wed, Dec 23, 12:51 – 17:20", SENT.whenText(TimeFormat.H24))
-        assertEquals("3 stops, walking", SENT.summary)
+        assertEquals("3 stops, on foot.", SENT.summary)
     }
 
     @Test
     fun `and leaves out what was not sent with it`() {
         val untimed = SENT.copy(plan = SENT.plan.copy(mode = null, stops = SENT.plan.stops.take(1).map { it.copy(arrive = null, depart = null) }))
         assertEquals("Wed, Dec 23", untimed.whenText(TimeFormat.H12))
-        assertEquals("1 stop", untimed.summary)
+        assertEquals("1 stop.", untimed.summary)
         assertNull(SENT.copy(plan = SENT.plan.copy(date = null)).whenText(TimeFormat.H12))
     }
 
@@ -104,6 +111,8 @@ class PlanLinkModelTest {
         opening.join()
         assertEquals(SENT, t.links.link)
         assertEquals(1, t.links.nextIndex)
+        // For whoever makes a trip of it: a group in other time zones reads the same clock.
+        assertEquals(NEW_YORK, t.links.zone)
         val rows = t.links.rows(TimeFormat.H12)
         assertEquals(
             listOf(
@@ -120,7 +129,7 @@ class PlanLinkModelTest {
     }
 
     @Test
-    fun `on the day itself the next thing is the way to the next stop, else a day of one's own`() = runTest {
+    fun `on the day itself the way to the next stop is what to do`() = runTest {
         val t = Bench(this)
         assertEquals(PlanLinkModel.MainAction.PlanOwn("Plan a day of my own"), t.links.mainAction)
         t.links.open(ID)
@@ -147,6 +156,17 @@ class PlanLinkModelTest {
         val undated = Bench(this, sent = SENT.copy(plan = SENT.plan.copy(date = null)))
         undated.links.open(ID)
         assertIs<PlanLinkModel.MainAction.PlanOwn>(undated.links.mainAction)
+    }
+
+    @Test
+    fun `a night out goes on after midnight`() = runTest {
+        val stops = SENT.plan.stops.zip(listOf("21:00" to "22:30", "22:45" to "23:50", "00:10" to "02:00")) { stop, (arrive, depart) -> stop.copy(arrive = arrive, depart = depart) }
+        val t = Bench(this, sent = SENT.copy(plan = SENT.plan.copy(stops = stops)), now = Instant.parse("2026-12-24T05:30:00Z")) // 12:30 AM in New York
+        t.links.open(ID)
+        assertEquals("Directions to stop 3", t.links.mainAction.text)
+        t.now = Instant.parse("2026-12-24T07:05:00Z")
+        t.links.tick()
+        assertIs<PlanLinkModel.MainAction.PlanOwn>(t.links.mainAction)
     }
 
     @Test

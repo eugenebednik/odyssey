@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import com.eugenebednik.odyssey.core.AppModel
+import com.eugenebednik.odyssey.core.BarKind
 import com.eugenebednik.odyssey.core.LegalModel
 import com.eugenebednik.odyssey.core.MapCameraModel
 import com.eugenebednik.odyssey.core.MapScene
@@ -62,7 +63,10 @@ fun RootScreen(
 
 /** What "Start a group trip with this day" is about, while such a day is open. */
 private fun sharedDay(app: AppModel<*>): TripStart? =
-    app.links.link?.let { TripStart(it.title, if (it.plan.mode == null) it.plan.copy(mode = TravelMode.Walk) else it.plan) }
+    app.links.link?.let {
+        // With the clock of the place: friends in other time zones are to see the same next stop.
+        TripStart(it.title, it.plan.copy(mode = it.plan.mode ?: TravelMode.Walk, timeZone = it.plan.timeZone ?: app.links.zone))
+    }
 
 @Composable
 private fun Screens(app: AppModel<*>, onPrivacy: () -> Unit, onShareLocation: () -> Unit) {
@@ -123,13 +127,14 @@ private fun press(planner: PlannerModel, id: String) {
         Screen.Day -> planner.openStop(id)
         // A list that is about to be replaced cannot be opened, on the map as little as in the panel.
         Screen.Pick -> if (!planner.searching && planner.current?.state != Search.State.Empty) planner.openRow(id)
-        else -> {}
+        Screen.Say -> planner.openRow(id)
+        Screen.Where -> {}
     }
 }
 
 /** One message at a time, above the next thing to do; or by itself, where there is none. */
 private fun FrameView.withMessage(app: AppModel<*>): FrameView {
-    val message = app.planner.message ?: return this
+    val message = app.message ?: return this
     val action = bar
     return copy(bar = {
         MessageStrip(app.planner, message)
@@ -141,12 +146,14 @@ private fun FrameView.withMessage(app: AppModel<*>): FrameView {
 
 private fun plannerView(app: AppModel<*>, onPrivacy: () -> Unit): FrameView {
     val planner = app.planner
-    // A trip goes on while somebody plans. This is the way back to it.
-    val trip = app.trips.trip
-    val strip: (@Composable () -> Unit)? = trip?.let { { Strip(AnnotatedString("Your group trip is running"), Modifier.padding(bottom = 12.dp)) { LinkButton("Open it", rememberAction { app.trips.open(it.code) }) } } }
+    // A trip goes on while somebody plans, and after Odyssey was closed. This is the way back to it.
+    val strip: (@Composable () -> Unit)? = app.trips.running?.let {
+        { Strip(AnnotatedString("You're in a group trip: ${it.name}"), Modifier.padding(bottom = 12.dp)) { LinkButton("Open it", rememberAction { app.trips.open(it.code) }) } }
+    }
     val top: @Composable () -> Unit = { StepBar(planner) }
     return when (planner.screen) {
-        Screen.Say -> FrameView("say", "Say it", PanelShape.Card, top = top, bar = null) { SayScreen(planner, it, onPrivacy, strip) }
+        // It has a bar only once there is something to plan.
+        Screen.Say -> FrameView("say", "Say it", PanelShape.Card, top = top, bar = if (planner.bar.kind == BarKind.None) null else pickBar(planner)) { SayScreen(planner, it, onPrivacy, strip) }
         Screen.Where -> FrameView("where", "Where should I look?", PanelShape.Card, top = top, bar = null) { WhereScreen(planner, it, onBack = { app.back() }) }
         // Each list is a screen of its own, with its own place to be scrolled to.
         Screen.Pick -> FrameView(
@@ -154,7 +161,11 @@ private fun plannerView(app: AppModel<*>, onPrivacy: () -> Unit): FrameView {
             // While something new is looked for, that is said at the top.
             listKey = "pick ${planner.current?.id ?: 0} ${planner.searching}",
         ) { PickScreen(planner, it, strip) }
-        Screen.Day -> FrameView("day", "Your day", PanelShape.Sheet, 0.67f to 0.72f, top, dayBar(app)) { DayScreen(planner, it, strip) }
+        Screen.Day -> FrameView(
+            "day", "Your day", PanelShape.Sheet, 0.67f to 0.72f, top, dayBar(app),
+            // A day that was worked out anew is read from its top.
+            listKey = "day ${planner.plans}",
+        ) { DayScreen(planner, it, strip) }
     }
 }
 

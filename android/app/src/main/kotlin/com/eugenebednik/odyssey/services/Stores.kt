@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
 import com.eugenebednik.odyssey.core.DistanceUnit
-import com.eugenebednik.odyssey.core.LeftTrip
+import com.eugenebednik.odyssey.core.KnownTrip
 import com.eugenebednik.odyssey.core.LeftTripStoring
 import com.eugenebednik.odyssey.core.LegalContent
 import com.eugenebednik.odyssey.core.LegalStoring
@@ -107,7 +107,8 @@ class SharedPreferencesLegalStore(private val prefs: SharedPreferences) : LegalS
 }
 
 /**
- * Trip passes, one per trip joined, and the last trip this phone left. A pass proves you are the
+ * Trip passes, one per trip joined, with the name of the trip opened last, and the last trip this
+ * phone left. A pass proves you are the
  * member who already joined, so a relaunch does not put a second you on the map.
  */
 class SharedPreferencesTrips(private val prefs: SharedPreferences) : TripPassStoring, LeftTripStoring {
@@ -119,20 +120,32 @@ class SharedPreferencesTrips(private val prefs: SharedPreferences) : TripPassSto
         if (pass != null) putString(PASS_PREFIX + code, pass) else remove(PASS_PREFIX + code)
     }
 
+    override fun all(): Map<String, String> = buildMap {
+        for ((key, value) in prefs.all) if (key.startsWith(PASS_PREFIX) && value is String) put(key.removePrefix(PASS_PREFIX), value)
+    }
+
+    override fun opened(): KnownTrip? = known(OPENED)
+    override fun rememberOpened(trip: KnownTrip?) = keep(OPENED, trip)
+
     override fun clear() = prefs.edit {
         for (key in prefs.all.keys) if (key.startsWith(PASS_PREFIX)) remove(key)
+        remove(OPENED)
     }
 
-    override fun left(): LeftTrip? = prefs.getString(LEFT, null)?.let {
-        runCatching { OdysseyJson.decodeFromString(LeftTrip.serializer(), it) }.getOrNull()
+    override fun left(): KnownTrip? = known(LEFT)
+    override fun remember(trip: KnownTrip?) = keep(LEFT, trip)
+
+    private fun known(key: String): KnownTrip? = prefs.getString(key, null)?.let {
+        runCatching { OdysseyJson.decodeFromString(KnownTrip.serializer(), it) }.getOrNull()
     }
 
-    override fun remember(trip: LeftTrip?) = prefs.edit {
-        if (trip != null) putString(LEFT, OdysseyJson.encodeToString(LeftTrip.serializer(), trip)) else remove(LEFT)
+    private fun keep(key: String, trip: KnownTrip?) = prefs.edit {
+        if (trip != null) putString(key, OdysseyJson.encodeToString(KnownTrip.serializer(), trip)) else remove(key)
     }
 
     private companion object {
         const val PASS_PREFIX = "odyssey.trip."
+        const val OPENED = "odyssey.opened-trip"
         const val LEFT = "odyssey.left-trip"
     }
 }

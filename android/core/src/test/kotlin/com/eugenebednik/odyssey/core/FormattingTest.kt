@@ -14,19 +14,19 @@ class FormattingTest {
 
     @Test
     fun metric() {
-        val expected = mapOf(450.0 to "450 m", 454.0 to "450 m", 3.0 to "10 m", 1000.0 to "1 km", 1240.0 to "1.2 km")
+        val expected = mapOf(450.0 to "450 m", 454.0 to "450 m", 3.0 to "10 m", 994.0 to "990 m", 996.0 to "1 km", 1000.0 to "1 km", 1240.0 to "1.2 km")
         for ((meters, text) in expected) assertEquals(text, Format.distance(meters, DistanceUnit.Km))
     }
 
     @Test
     fun imperial() {
         // Under 0.1 mi it is feet, to the nearest 10.
-        val expected = mapOf(1609.344 to "1 mi", 800.0 to "0.5 mi", 161.0 to "0.1 mi", 100.0 to "330 ft", 1.0 to "10 ft")
+        val expected = mapOf(1609.344 to "1 mi", 800.0 to "0.5 mi", 161.0 to "0.1 mi", 160.0 to "520 ft", 100.0 to "330 ft", 1.0 to "10 ft")
         for ((meters, text) in expected) assertEquals(text, Format.distance(meters, DistanceUnit.Mi))
     }
 
     @Test
-    fun `US, GB, LR, MM default to miles`() {
+    fun `miles where people think in miles`() {
         assertEquals(DistanceUnit.Km to DistanceUnit.Mi, UnitSystem.Metric.distanceUnit to UnitSystem.Imperial.distanceUnit)
         for (tag in listOf("en-US", "en-GB", "en-LR", "my-MM", "es-US")) assertEquals(UnitSystem.Imperial, UnitSystem.default(Locale.forLanguageTag(tag)), tag)
         for (tag in listOf("pt-PT", "en-CA", "fr", "", "en-AU")) assertEquals(UnitSystem.Metric, UnitSystem.default(Locale.forLanguageTag(tag)), tag)
@@ -60,7 +60,17 @@ class FormattingTest {
     }
 
     @Test
-    fun `inside a sentence`() {
+    fun `when a day starts, which can be over`() {
+        val now = WallClock.parse("2026-12-23T12:40")!!
+        val expected = mapOf(
+            "2026-12-23T15:25" to "Today, 3:25 PM", "2026-12-24T09:00" to "Tomorrow, 9 AM", "2026-12-22T12:10" to "Yesterday, 12:10 PM",
+            "2026-12-26T09:00" to "Sat, Dec 26, 9 AM", "2026-12-20T09:00" to "Sun, Dec 20, 9 AM",
+        )
+        for ((start, text) in expected) assertEquals(text, plain(Format.dayStart(WallClock.parse(start)!!, now, TimeFormat.H12)))
+    }
+
+    @Test
+    fun `when inside a sentence`() {
         fun said(local: String, format: TimeFormat) = plain(Format.whenInSentence(WallClock.parse(local)!!, now, format))
         assertEquals("today, 6 PM", said("2026-12-23T18:00", TimeFormat.H12))
         assertEquals("tomorrow, 10 AM", said("2026-12-24T10:00", TimeFormat.H12))
@@ -101,13 +111,13 @@ class FormattingTest {
     // region The weather
 
     @Test
-    fun `in a sentence, and short at the end of the day's own line`() {
+    fun `weather in a sentence and short`() {
         assertEquals("46°F and clear. Dark from 4:32 PM.", plain(Format.weather(makeContext(), TemperatureUnit.Fahrenheit, TimeFormat.H12)))
         assertEquals("8°C, dark from 16:32.", Format.weather(makeContext(), TemperatureUnit.Celsius, TimeFormat.H24, short = true))
     }
 
     @Test
-    fun `without the parts nobody knows`() {
+    fun `weather without the parts nobody knows`() {
         fun said(sky: ContextResponse?, short: Boolean) = Format.weather(sky, TemperatureUnit.Celsius, TimeFormat.H24, short)
         val dark = makeContext().copy(weather = null)
         val warm = makeContext().copy(daylight = null)
@@ -120,7 +130,7 @@ class FormattingTest {
     }
 
     @Test
-    fun `Fahrenheit by default only where people use it`() {
+    fun `Fahrenheit only where people use it`() {
         val warm = listOf("en-US", "en-BS", "es-BZ", "en-KY", "en-PW", "en-LR", "en-FM", "en-MH")
         for (tag in warm) assertEquals(TemperatureUnit.Fahrenheit, TemperatureUnit.default(Locale.forLanguageTag(tag)), tag)
         for (tag in listOf("en-GB", "de-DE", "ja-JP", "my-MM", "en", "")) assertEquals(TemperatureUnit.Celsius, TemperatureUnit.default(Locale.forLanguageTag(tag)), tag)
@@ -137,7 +147,7 @@ class FormattingTest {
     }
 
     @Test
-    fun `start where the phone is unless told otherwise, so that no position is in the link`() {
+    fun `start where the phone is so that no position is in the link`() {
         val url = Format.directionsUrl(to, TravelMode.Walk)
         assertEquals("https://www.google.com/maps/dir/", url.substringBefore("?"))
         assertEquals(

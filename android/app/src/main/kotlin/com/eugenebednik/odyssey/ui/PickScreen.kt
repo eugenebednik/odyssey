@@ -15,10 +15,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,6 +24,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -67,7 +64,7 @@ private val PlannerModel.pickTitle: String
 
 private val PlannerModel.pickLine: String?
     get() {
-        fun stay(one: String, many: String) = if (picks.isEmpty()) null else yourPlaces(picks.size, one, many)
+        fun stay(one: String, many: String) = if (picks.isEmpty()) null else Format.yourPlaces(picks.size, one, many)
         return when {
             searching && slow -> "Still looking. This can take up to 20 seconds."
             searching && rows.isEmpty() -> "Finding places for \"$wordsOnScreen\", then checking their hours."
@@ -91,13 +88,12 @@ fun PickScreen(planner: PlannerModel, state: LazyListState, strip: (@Composable 
     val empty = !searching && planner.current?.state == Search.State.Empty
     val listed = !empty && planner.rows.isNotEmpty() && problem?.boxed != false
     val earlier = planner.earlierRows
-    var showEarlier by rememberSaveable { mutableStateOf(false) }
 
     val open = planner.openVenueId
     // An open row is in view as a whole, whether it was pressed itself or its pin.
     LaunchedEffect(open) {
         if (open == null) return@LaunchedEffect
-        if (earlier.any { it.venue.id == open }) showEarlier = true
+        if (earlier.any { it.venue.id == open }) planner.showEarlier(true)
         state.reveal(open) {
             // Under the rows there is one thing more: "Something else too?"
             val end = state.layoutInfo.totalItemsCount - 1
@@ -115,9 +111,15 @@ fun PickScreen(planner: PlannerModel, state: LazyListState, strip: (@Composable 
         if (searching && !listed) items(3, key = { "bone $it" }) { Bone() }
         if (!listed) return@PanelList
 
+        val closed = planner.closedPicks
+        if (closed != null && !searching) {
+            item("closed") {
+                SentenceLink(closed, "Choose another time", onClick = { planner.openSheet(Sheet.When) }, Modifier.padding(top = 10.dp), color = Nocturne.warning, size = 14.0)
+            }
+        }
         if (earlier.isNotEmpty() && !searching) {
-            item("earlier") { EarlierLine(earlier, showEarlier, onToggle = { showEarlier = !showEarlier }, Modifier.padding(top = 10.dp)) }
-            if (showEarlier) {
+            item("earlier") { PickedLine(earlierText(earlier), planner.earlierOpen, planner::showEarlier, Modifier.padding(top = 10.dp)) }
+            if (planner.earlierOpen) {
                 items(earlier.size, key = { earlier[it].venue.id }) { index ->
                     val row = earlier[index]
                     PlaceRowView(
@@ -138,7 +140,8 @@ fun PickScreen(planner: PlannerModel, state: LazyListState, strip: (@Composable 
             item("else") {
                 Column(Modifier.padding(top = 20.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Heading("Something else too?", small = true)
-                    Small("Your places stay in your day.")
+                    val picked = planner.picks.size
+                    if (picked > 0) Small("${Format.yourPlaces(picked, "stays", "stay")} in your day.")
                     IdeaTiles(planner.ideas, onPick = { planner.say(it) }, Modifier.padding(top = 7.dp))
                 }
             }
@@ -188,29 +191,29 @@ private fun Bone() {
     )
 }
 
-/** Picked in another search: one line, with the rows behind it. */
+/** Picked in another search. */
+private fun earlierText(rows: List<PlaceRow>) = buildAnnotatedString {
+    withStyle(SpanStyle(color = Nocturne.text, fontWeight = FontWeight.Medium)) { append(rows.singleOrNull()?.venue?.name ?: "${rows.size} earlier places") }
+    append(if (rows.size == 1) " is in your day" else " are in your day")
+}
+
+/** What is picked and in no list on screen: one line, with the rows behind it. */
 @Composable
-private fun EarlierLine(rows: List<PlaceRow>, open: Boolean, onToggle: () -> Unit, modifier: Modifier) {
+internal fun PickedLine(text: AnnotatedString, open: Boolean, onShow: (Boolean) -> Unit, modifier: Modifier) {
     val shape = RoundedCornerShape(12.dp)
     Row(
         modifier
             .fillMaxWidth()
             .clip(shape)
             .background(Nocturne.accent(0.12f))
-            .clickable(role = Role.Button, onClick = onToggle)
+            .clickable(role = Role.Button) { onShow(!open) }
             .semantics { stateDescription = if (open) "Shown" else "Hidden" }
             .defaultMinSize(minHeight = Nocturne.hitTarget)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
         OdyIcon(OdyIcons.check, Nocturne.accentText, size = 16.dp)
-        Text(
-            buildAnnotatedString {
-                withStyle(SpanStyle(color = Nocturne.text, fontWeight = FontWeight.Medium)) { append(rows.singleOrNull()?.venue?.name ?: "${rows.size} earlier places") }
-                append(if (rows.size == 1) " is in your day" else " are in your day")
-            },
-            style = OdyType.body(13.5, color = Nocturne.textSecondary), modifier = Modifier.weight(1f),
-        )
+        Text(text, style = OdyType.body(13.5, color = Nocturne.textSecondary), modifier = Modifier.weight(1f))
         Text(if (open) "Hide" else "Show", style = OdyType.body(13.5, FontWeight.Medium, Nocturne.accentTextStrong))
     }
 }

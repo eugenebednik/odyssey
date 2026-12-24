@@ -25,6 +25,11 @@ data class StoredDay(
     val `when`: When,
     val reach: Reach,
     val dayMode: TravelMode? = null,
+    /**
+     * A change by hand that the server had not answered yet: worked out when Odyssey is opened again.
+     * [picks] and [day] are still those from before it.
+     */
+    val draft: Draft? = null,
 ) {
     /** The last date it is kept for: the day after the one it is about, by the clock at the place. */
     fun keptUntil(phoneZone: ZoneId = ZoneId.systemDefault()): String {
@@ -47,7 +52,7 @@ data class StoredDay(
 
         /** What comes out of storage is untrusted: another version wrote it. What does not fit is none. */
         fun parse(raw: String): StoredDay? = try {
-            OdysseyJson.decodeFromString(serializer(), raw).takeIf(Sound::day)
+            OdysseyJson.decodeFromString(serializer(), raw).takeIf(Sound::day)?.let(Sound::tidy)
         } catch (_: SerializationException) {
             null
         } catch (_: IllegalArgumentException) {
@@ -58,14 +63,26 @@ data class StoredDay(
 
 /** What the types alone do not say about a day out of storage. */
 private object Sound {
-    /** It becomes a link's address: "javascript:" is not one. */
-    private val webAddress = Regex("""https?://[^\s"'<>]+""")
+    /** It becomes a link's address: "javascript:" is not one. An apostrophe is allowed there, and places have it. */
+    private val webAddress = Regex("""https?://[^\s"<>]+""", RegexOption.IGNORE_CASE)
     private val date = Regex("""\d{4}-\d{2}-\d{2}""")
+
+    /** A link that is no web address goes, and a change that does not fit the day. Never the day with them. */
+    fun tidy(stored: StoredDay): StoredDay = stored.copy(
+        picks = stored.picks.map(::links), draft = stored.draft?.takeIf { stored.day != null && draft(it, stored.day.response, stored.picks) },
+    )
+
+    private fun links(venue: Venue): Venue = venue.copy(
+        googleMapsUrl = venue.googleMapsUrl.takeIf(webAddress::matches) ?: "", websiteUrl = venue.websiteUrl?.takeIf(webAddress::matches),
+    )
 
     // Without a picked place there is no day: a place and settings alone are not kept.
     fun day(stored: StoredDay): Boolean = stored.version == StoredDay.VERSION && stored.picks.size in 1..PlannerModel.MAX_STOPS &&
         stored.picks.all(::venue) && spot(stored.place.coordinate) && stored.reach.isKnown &&
         stored.day.let { it == null || (plan(it.response) && spot(it.basis.place) && spot(it.place.coordinate)) }
+
+    private fun draft(taps: Draft, plan: DayPlan, picks: List<Venue>) = taps.order.isNotEmpty() && taps.order.distinct().size == taps.order.size &&
+        taps.order.all { id -> picks.any { it.id == id } && plan.stops.any { it.id == id } } && taps.dwell.values.all { it in PlannerModel.STAY_RANGE }
 
     private fun spot(at: Coordinate) = abs(at.lat) <= 90 && abs(at.lng) <= 180
     private fun clock(text: String) = HoursLogic.minutes(text) != null
@@ -73,8 +90,7 @@ private object Sound {
 
     private fun venue(venue: Venue): Boolean {
         val hours = venue.hours
-        return spot(venue.location) && webAddress.matches(venue.googleMapsUrl) &&
-            venue.websiteUrl.let { it == null || webAddress.matches(it) } && windows(hours.today) &&
+        return spot(venue.location) && windows(hours.today) &&
             hours.week.orEmpty().all { date.matches(it.date) && windows(it.windows) } && hours.usual.orEmpty().all { windows(it.windows) }
     }
 
@@ -115,9 +131,13 @@ class FileDayStore(private val file: File) : DayStore {
     }
 
     override fun save(day: StoredDay): Boolean {
+        val text = day.encoded()
         try {
-            next.writeText(day.encoded())
-            if (next.renameTo(file)) return true
+            // Nobody may be told that something is kept that could not be read again.
+            if (StoredDay.parse(text) != null) {
+                next.writeText(text)
+                if (next.renameTo(file)) return true
+            }
         } catch (_: IOException) {
             // Full, or not allowed: said below.
         }
@@ -143,8 +163,8 @@ class MemoryDayStore(stored: StoredDay? = null, var works: Boolean = true) : Day
     }
 
     override fun save(day: StoredDay): Boolean {
-        text = if (works) day.encoded() else null
-        return works
+        text = if (works) day.encoded().takeIf { StoredDay.parse(it) != null } else null
+        return text != null
     }
 
     override fun clear() {

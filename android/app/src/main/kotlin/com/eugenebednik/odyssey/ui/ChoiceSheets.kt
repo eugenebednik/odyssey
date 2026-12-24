@@ -36,11 +36,15 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -94,8 +98,13 @@ import java.time.ZoneOffset
 @Composable
 fun SheetLayer(app: AppModel<*>, sharedDay: TripStart?, onPage: (LegalPage) -> Unit) {
     val planner = app.planner
+    val day by rememberUpdatedState(sharedDay)
+    val openPage by rememberUpdatedState(onPage)
+    // One content for both, so that what is typed in it is still there after the phone is turned.
+    val content = remember(app) { movableContentOf { sheet: Sheet -> SheetContent(app, sheet, day) { openPage(it) } } }
+    // A dialog and a sheet each keep what they hold for themselves. What is typed belongs to neither.
+    val registry = LocalSaveableStateRegistry.current
     val sheet = planner.sheet ?: return
-    val content = @Composable { SheetContent(app, sheet, sharedDay, onPage) }
     if (LocalFrame.current.wide) {
         Dialog(planner::closeSheet, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
             val shape = RoundedCornerShape(Nocturne.Radius.card)
@@ -104,7 +113,9 @@ fun SheetLayer(app: AppModel<*>, sharedDay: TripStart?, onPage: (LegalPage) -> U
                 Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { planner.closeSheet() } }.windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Box(Modifier.widthIn(max = 440.dp).pointerInput(Unit) { detectTapGestures { } }.clip(shape).background(Nocturne.panel).border(1.dp, Nocturne.hairline(), shape)) { content() }
+                Box(Modifier.widthIn(max = 440.dp).pointerInput(Unit) { detectTapGestures { } }.clip(shape).background(Nocturne.panel).border(1.dp, Nocturne.hairline(), shape)) {
+                    CompositionLocalProvider(LocalSaveableStateRegistry provides registry) { content(sheet) }
+                }
             }
         }
     } else {
@@ -113,7 +124,7 @@ fun SheetLayer(app: AppModel<*>, sharedDay: TripStart?, onPage: (LegalPage) -> U
             onDismissRequest = planner::closeSheet, sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)), sheetMaxWidth = 560.dp,
             shape = RoundedCornerShape(topStart = Nocturne.Radius.sheet, topEnd = Nocturne.Radius.sheet), containerColor = Nocturne.panel, contentColor = Nocturne.text,
             scrimColor = Nocturne.canvasDeep.copy(alpha = 0.66f), dragHandle = null, contentWindowInsets = { WindowInsets.navigationBars.only(WindowInsetsSides.Bottom) },
-        ) { content() }
+        ) { CompositionLocalProvider(LocalSaveableStateRegistry provides registry) { content(sheet) } }
     }
 }
 
@@ -312,7 +323,7 @@ private fun ReachSheet(planner: PlannerModel) = SheetBody("How far can it be?", 
             }
         }
     }
-    if (planner.picks.isNotEmpty()) Small("${yourPlaces(planner.picks.size, "stays", "stay")} in your day.", Modifier.padding(top = 6.dp))
+    if (planner.picks.isNotEmpty()) Small("${Format.yourPlaces(planner.picks.size, "stays", "stay")} in your day.", Modifier.padding(top = 6.dp))
 }
 
 /** On foot or by car, for the day on screen. It gets new times at once. */
@@ -331,13 +342,16 @@ private fun NewDaySheet(planner: PlannerModel) {
     val there = planner.pendingPlace?.shortName
     val old = planner.place?.city?.trim()?.ifEmpty { null } ?: planner.placeName ?: "the first area"
     val picked = if (planner.picks.size == 1) "place" else "${planner.picks.size} places"
+    val goes = "your $picked" + if (planner.day != null) " and your day in $old" else ""
     SheetBody(
         if (there != null) "Start a new day in $there?" else "Start a new day where you are?", planner::keepDay,
         foot = {
             OdyButton(if (there != null) "Start a new day in $there" else "Start a new day here", planner::startNewDay, Modifier.fillMaxWidth(), glow = true)
             OdyButton("Keep my day in $old", planner::keepDay, Modifier.fillMaxWidth(), plain = true)
         },
-    ) { Sub("${if (there != null) "$there is" else "You are"} far from the $picked you picked in $old. A day can only be in one area.") }
+    ) {
+        Sub("${if (there != null) "$there is" else "You are"} far from the $picked you picked in $old. A day can only be in one area, so a new day ${if (there != null) "there" else "here"} removes $goes.")
+    }
 }
 
 // endregion
@@ -379,7 +393,7 @@ private fun DeleteAccountSheet(app: AppModel<*>) {
         }
     }
     SheetBody("Delete your account?", planner::closeSheet, foot = { TwoAnswers("Keep my account", planner::closeSheet, "Delete it", delete, trips.busy) }) {
-        Sub("Your account and the trips you started are deleted at once. This can't be undone.")
+        Sub("Your account and the trips you started are deleted at once, and you leave the trips you joined. This can't be undone.")
         if (planner.keptUntil != null) Sub("This also clears the day kept on this ${LocalPhone.current.word}.", Modifier.padding(top = 6.dp))
         trips.error?.let { Wrong("Your account is still there. $it", Modifier.padding(top = 10.dp)) }
     }

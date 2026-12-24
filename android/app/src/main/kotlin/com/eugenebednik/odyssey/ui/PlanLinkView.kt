@@ -43,7 +43,7 @@ internal fun PlanLinkView(app: AppModel<*>, link: PlanLink, state: LazyListState
     PanelList(state) {
         item("heading") { Heading(link.title, Modifier.stepHeading()) }
         link.whenText(format)?.let { item("when") { Sub(it, Modifier.padding(top = 2.dp), color = Nocturne.textSecondary) } }
-        item("summary") { Small("${link.summary}.", Modifier.padding(top = 3.dp, bottom = 10.dp)) }
+        item("summary") { Small(link.summary, Modifier.padding(top = 3.dp, bottom = 10.dp)) }
         items(rows.size, key = { rows[it].index }) { index ->
             val row = rows[index]
             Column {

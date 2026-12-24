@@ -16,6 +16,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.launch
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -171,12 +172,16 @@ class TripScreensTest {
 
     @Test
     fun everyStateOfTheSwitchHasItsWords() {
-        assertEquals(SwitchState.entries.size, SwitchState.entries.map { switchWords(it).line }.toSet().size)
-        assertEquals(setOf(SwitchState.On, SwitchState.Paused, SwitchState.Stuck), SwitchState.entries.filter { switchWords(it).on }.toSet())
-        assertEquals("Finding you. Nobody sees you yet.", switchWords(SwitchState.Waiting).line)
-        assertEquals("Paused: no signal. The others don't see you right now.", switchWords(SwitchState.Paused).line)
-        assertEquals("You're still on the map", switchWords(SwitchState.Stuck).title)
-        assertEquals("I couldn't take you off. Trying again.", switchWords(SwitchState.Stuck).line)
+        assertEquals(SwitchState.entries.size, SwitchState.entries.map { switchWords(it, "phone").line }.toSet().size)
+        assertEquals(setOf(SwitchState.On, SwitchState.Paused, SwitchState.Stuck), SwitchState.entries.filter { switchWords(it, "phone").on }.toSet())
+        assertEquals(
+            "Show me on the map" to "Off since Odyssey was closed. The others see your last place until 4:26 PM.",
+            switchWords(SwitchState.Old, "phone", "4:26 PM").let { it.title to it.line },
+        )
+        assertEquals("Finding you. Nobody sees you yet.", switchWords(SwitchState.Waiting, "phone").line)
+        assertEquals("Paused: no signal. The others don't see you right now.", switchWords(SwitchState.Paused, "phone").line)
+        assertEquals("You're still on the map", switchWords(SwitchState.Stuck, "phone").title)
+        assertEquals("I couldn't take you off. Trying again.", switchWords(SwitchState.Stuck, "phone").line)
     }
 
     @Test
@@ -231,7 +236,7 @@ class TripScreensTest {
         join()
         app.back()
         settle()
-        shows("What do you feel like doing?", "Your group trip is running")
+        shows("What do you feel like doing?", "You're in a group trip: SoHo, Dec 23")
         press("Open it")
         shows("Next stop for everyone")
     }
@@ -244,7 +249,7 @@ class TripScreensTest {
     fun aSentDayIsOnlyLookedAt() = with(Screens(compose)) {
         show()
         tap("https://odyssey.eugenebednik.com/p/$LINK")
-        shows("Museums and lunch in SoHo", "Wed, Dec 23, 12:54 – 4:52 PM", "Maritime Museum", "City Museum of Art", "Market Hall", "On foot", "Start a group trip with this day")
+        shows("Museums and lunch in SoHo", "Wed, Dec 23, 12:54 – 4:52 PM", "Maritime Museum", "City Museum of Art", "Market Hall", "3 stops, on foot.", "Start a group trip with this day")
         assertFalse(has("Change"))
         assertFalse(has("Leave", substring = true))
         assertTrue(glowing().single().startsWith("Directions to stop 1"))
@@ -271,6 +276,62 @@ class TripScreensTest {
         assertNull(app.links.openId)
         assertTrue(app.trips.viewing)
         shows("Next stop for everyone")
+    }
+
+    // endregion
+
+    // region After Odyssey was closed, and in other time zones
+
+    @Test
+    fun aTripIsFoundAgainAfterAReload() {
+        val before = Screens(compose, signedIn = true)
+        before.app.permissionChanged(PermissionState.Granted)
+        before.app.cameOnScreen()
+        before.settle()
+        before.planDay()
+        before.scope.launch { before.app.trips.create("SoHo, Dec 23") }
+        before.settle()
+        before.close()
+        with(Screens(compose, signedIn = true, dayStore = before.dayStore, trips = before.trips)) {
+            show()
+            shows("Your day", "You're in a group trip: SoHo, Dec 23")
+            press("Menu")
+            shows("Your group trips", "SoHo, Dec 23")
+            press("Close")
+            // Whoever started one goes together already.
+            press("Share")
+            assertFalse(has("Go together as a group"))
+            press("Open your group trip")
+            assertNull(planner.sheet)
+            shows("Next stop for everyone")
+            // The recording has this person on the map, and nothing was sent from here since.
+            shows("Show me on the map")
+            assertTrue(has("Off since Odyssey was closed. The others see your last place until", substring = true))
+        }
+    }
+
+    @Test
+    fun aTripFromASentDayKeepsTheClockOfThePlace() = with(Screens(compose, signedIn = true)) {
+        show()
+        tap("https://odyssey.eugenebednik.com/p/$LINK")
+        press("Start a group trip with this day")
+        press("Start the trip")
+        assertTrue("\"timeZone\":\"America/New_York\"" in server.bodies.getValue("PUT /v1/trips/$TRIP/plan"))
+    }
+
+    @Test
+    fun aMessageAboutTheDayStaysOnTheSteps() = with(Screens(compose)) {
+        show()
+        planDay()
+        planner.removeStop(planner.day!!.response.stops[0].id)
+        settle(200)
+        shows("Undo")
+        tap("https://odyssey.eugenebednik.com/p/$LINK")
+        assertFalse(has("Undo"))
+        assertFalse(has("taken out", substring = true))
+        app.links.close()
+        settle(200)
+        shows("Undo")
     }
 
     // endregion

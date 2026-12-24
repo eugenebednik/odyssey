@@ -45,7 +45,7 @@ private const val UNKNOWN_WAY = "Checking the way"
 
 /** "Share this day" glows at the bottom, or "Share" stands at the top. Never both. */
 private val PlannerModel.canShare: Boolean
-    get() = mainAction.let { it is MainAction.Directions || it is MainAction.DirectionsBack || it is MainAction.SendToGroup }
+    get() = mainAction.let { it is MainAction.Directions || it is MainAction.DirectionsBack || it is MainAction.SendToGroup || it is MainAction.NewDay }
 
 /**
  * Step 3: the day as one line from top to bottom, from leaving to being back. Every change is made at
@@ -142,10 +142,10 @@ private fun LazyListScope.day(planner: PlannerModel, day: Day, texts: DayTexts) 
                 enabled = !making, onGo = planner::setOff,
             )
             DayStop(
-                ShownStop(row.number, row.stop.name, row.time, row.stayText, row.dim),
+                ShownStop(row.number, row.stop.name, row.time, row.stayText, row.dim, row.done),
                 edit = StopEdit(
                     row, onOpen = { planner.openStop(id) }, onStay = { planner.changeStay(id, it) }, onMove = { planner.moveStop(id, it) }, onFirst = { planner.goFirst(id) },
-                    onRemove = { planner.removeStop(id) },
+                    onRemove = { planner.removeStop(id) }, onTime = { planner.openSheet(Sheet.When) },
                 ).takeIf { planner.canEdit },
             )
         }
@@ -197,6 +197,7 @@ fun dayBar(app: AppModel<*>): (@Composable () -> Unit)? {
                     is MainAction.Stop -> planner.stop()
                     is MainAction.Retry -> planner.retry()
                     is MainAction.Update -> planner.openDay()
+                    is MainAction.NewDay -> planner.clearDay()
                     is MainAction.Share -> planner.openSheet(Sheet.Share)
                     is MainAction.SendToGroup -> tellGroup()
                     is MainAction.Directions -> go(action.url)
@@ -212,6 +213,7 @@ fun dayBar(app: AppModel<*>): (@Composable () -> Unit)? {
                 else -> null
             },
             enabled = wait == 0 && !(action is MainAction.SendToGroup && app.trips.busy),
+            kind = action::class,
         )
     }
 }

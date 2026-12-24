@@ -10,6 +10,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 
 // The place, searching, the time and picking. Twin of web/tests/unit/planner.test.ts and
@@ -69,7 +70,7 @@ class PlannerModelTest {
     }
 
     @Test
-    fun `a phone that cannot find itself on the way asks where, and Back from there goes to the question`() = runTest {
+    fun `a phone that cannot find itself on the way asks where`() = runTest {
         val t = Phone(this, PermissionState.Granted)
         t.location.fix.failsOnce(LocationError.Unavailable)
         t.planner.say("museums")
@@ -128,7 +129,7 @@ class PlannerModelTest {
     }
 
     @Test
-    fun `a location that is blocked from the start is not asked for`() = runTest {
+    fun `a location blocked from the start is not asked for`() = runTest {
         val t = Phone(this, PermissionState.Denied)
         t.planner.say("museums")
         assertEquals(Screen.Where, t.planner.screen)
@@ -137,7 +138,7 @@ class PlannerModelTest {
     }
 
     @Test
-    fun `'Type a place instead' stops waiting, and a fix that comes after it is ignored`() = runTest {
+    fun `typing instead stops waiting and a later fix is ignored`() = runTest {
         val t = Phone(this)
         val fix = t.location.fix.later()
         t.planner.say("museums")
@@ -212,7 +213,7 @@ class PlannerModelTest {
     }
 
     @Test
-    fun `a place that is not there, nothing typed, and no connection are three different things`() = runTest {
+    fun `not there nothing typed and no connection are three things`() = runTest {
         val t = Phone(this)
         t.planner.say("museums")
         t.planner.typePlace("Atlantis")
@@ -231,7 +232,7 @@ class PlannerModelTest {
     }
 
     @Test
-    fun `allowed already, the 12 seconds begin at once`() = runTest {
+    fun `allowed already the twelve seconds begin at once`() = runTest {
         val t = Phone(this, PermissionState.Granted)
         t.location.fix.neverOnce()
         t.planner.say("museums")
@@ -241,7 +242,7 @@ class PlannerModelTest {
     }
 
     @Test
-    fun `blocked while the question is on screen, or known to be, no waiting and no second question`() = runTest {
+    fun `blocked means no waiting and no second question`() = runTest {
         val t = Phone(this, PermissionState.Prompt)
         t.location.fix.neverOnce()
         t.planner.say("museums")
@@ -256,7 +257,7 @@ class PlannerModelTest {
     }
 
     @Test
-    fun `'Stop' while the place is being found, and a refusal after it, change nothing more`() = runTest {
+    fun `stop while finding and a refusal after it change nothing more`() = runTest {
         val t = Phone(this)
         val fix = t.location.fix.later()
         t.planner.say("museums")
@@ -271,7 +272,7 @@ class PlannerModelTest {
     }
 
     @Test
-    fun `only the last place typed counts, whatever comes of the first`() = runTest {
+    fun `only the last place typed counts`() = runTest {
         val t = Phone(this)
         t.planner.say("museums")
         for (found in listOf(true, false)) {
@@ -367,7 +368,7 @@ class PlannerModelTest {
     }
 
     @Test
-    fun `a first search that fails keeps the words, and has 'Try again' as its one button`() = runTest {
+    fun `a first search that fails keeps the words and has one button`() = runTest {
         val t = Phone(this)
         t.api.search.failsOnce(offline())
         t.planner.setPlace(SOHO)
@@ -391,7 +392,7 @@ class PlannerModelTest {
     }
 
     @Test
-    fun `too many searches says how long, counts down, and does not ask before`() = runTest {
+    fun `too many searches says how long and does not ask before`() = runTest {
         val t = Phone(this).withList()
         t.api.search.failsOnce(tooMany(2))
         t.planner.search("lunch")
@@ -492,7 +493,7 @@ class PlannerModelTest {
     }
 
     @Test
-    fun `the same words again under a search that failed bring the list back without asking`() = runTest {
+    fun `the same words under a failed search bring the list back without asking`() = runTest {
         val t = Phone(this).withList()
         t.api.search.failsOnce(broken())
         t.planner.search("lunch")
@@ -657,7 +658,7 @@ class PlannerModelTest {
     }
 
     @Test
-    fun `the list does not shuffle as the clock moves on, and opened again it is in order`() = runTest {
+    fun `the list does not shuffle as the clock moves on`() = runTest {
         val t = Phone(this).withList()
         assertEquals(MARITIME.id, t.planner.rows[0].venue.id)
         t.pass(5 * 60)
@@ -668,7 +669,7 @@ class PlannerModelTest {
     }
 
     @Test
-    fun `a zone that takes too long is not waited for, and when it comes only the times change`() = runTest {
+    fun `a zone that takes too long is not waited for`() = runTest {
         val t = Phone(this)
         val zone = t.api.context.later()
         t.planner.setPlace(LISBON)
@@ -690,7 +691,7 @@ class PlannerModelTest {
     }
 
     @Test
-    fun `a time somebody chose needs no zone, and neither does where the phone is`() = runTest {
+    fun `a chosen time needs no zone and neither does where the phone is`() = runTest {
         val typed = Phone(this)
         typed.api.context.neverOnce()
         typed.planner.setPlace(LISBON)
@@ -720,7 +721,7 @@ class PlannerModelTest {
     }
 
     @Test
-    fun `no zone in the answer, or one this phone does not know, and the phone's clock stands in`() = runTest {
+    fun `without a zone this phone knows its own clock stands in`() = runTest {
         for (zone in listOf(null, "Mars/Olympus_Mons")) {
             val t = Phone(this)
             t.api.context.once { makeContext(zone) }
@@ -732,7 +733,7 @@ class PlannerModelTest {
     }
 
     @Test
-    fun `a day made on the wrong clock is out of date once the zone is known, one that reads the same is not`() = runTest {
+    fun `a day made on the wrong clock is out of date once the zone is known`() = runTest {
         for ((zone, changed) in listOf(LISBON_ZONE to true, "America/Toronto" to false)) {
             val t = Phone(this)
             val answer = t.api.context.later()
@@ -814,7 +815,7 @@ class PlannerModelTest {
     }
 
     @Test
-    fun `100 km is near and 101 km is far`() = runTest {
+    fun `one hundred kilometres is near and more is far`() = runTest {
         for ((meters, asks) in listOf(99_990.0 to false, 101_000.0 to true)) {
             val t = Phone(this).withList()
             t.pick(ART)
@@ -825,7 +826,7 @@ class PlannerModelTest {
     }
 
     @Test
-    fun `somebody who has travelled on and keeps their day stays with its area`() = runTest {
+    fun `whoever has travelled on and keeps their day stays with its area`() = runTest {
         val t = Phone(this, PermissionState.Granted)
         t.planner.say("museums")
         t.settle()
@@ -919,10 +920,14 @@ class PlannerModelTest {
         t.pick(many.last())
         assertEquals(PlannerModel.MAX_STOPS, t.planner.picks.size)
         assertEquals("A day holds 8 places. Take one out first.", t.planner.message?.text)
+        // They are not in the list on screen, so there is a way to them.
+        assertEquals("Show my places", t.planner.message?.action?.label)
+        t.planner.message!!.action!!.run()
+        assertTrue(t.planner.earlierOpen)
+        assertNull(t.planner.message)
         // Taking one out needs no question.
         t.pick(many[0])
         assertEquals(PlannerModel.MAX_STOPS - 1, t.planner.picks.size)
-        assertNull(t.planner.message)
     }
 
     @Test
@@ -1036,7 +1041,7 @@ class PlannerModelTest {
     // region Settings
 
     @Test
-    fun `settings start with what the region uses, and keep what the person chose`() = runTest {
+    fun `start with what the region uses and keep what the person chose`() = runTest {
         assertEquals(UnitSystem.Imperial, Phone(this, locale = Locale.US).planner.units)
         val lisbon = Phone(this, locale = Locale.forLanguageTag("pt-PT")).planner
         assertEquals(
@@ -1077,6 +1082,209 @@ class PlannerModelTest {
         t.planner.clearDay()
         t.advance(60_000)
         assertNotNull(t.planner.message?.undo)
+    }
+
+    // endregion
+
+    // region Taking out, and "Say it"
+
+    @Test
+    fun anEarlierPlaceCanBePutBack() = runTest {
+        val t = Phone(this).withList()
+        t.pick(ART, DESIGN)
+        // In the list on screen "Add" is still there, so there is nothing to say.
+        t.pick(DESIGN)
+        assertNull(t.planner.message)
+        t.pick(DESIGN)
+        t.planner.say("lunch")
+        t.settle()
+        t.pick(ART)
+        assertEquals(listOf(DESIGN.name), t.pickNames)
+        assertEquals("City Museum of Art taken out." to null, t.planner.message?.let { it.text to it.seconds })
+        t.planner.undo()
+        // At its old place, too.
+        assertEquals(listOf(ART.name, DESIGN.name), t.pickNames)
+        assertNull(t.planner.message)
+    }
+
+    @Test
+    fun theFirstStepCanPlanWhatIsPicked() = runTest {
+        val t = Phone(this).withList()
+        t.pick(ART)
+        t.planner.goTo(Screen.Say)
+        assertEquals(Bar(BarKind.None, "", glows = false), t.planner.bar)
+        t.planner.goTo(Screen.Pick)
+        t.pick(DESIGN)
+        t.planner.goTo(Screen.Say)
+        assertEquals(Bar(BarKind.Plan, "Plan my day · 2 places", glows = true), t.planner.bar)
+        // Typing goes on to "Search".
+        t.planner.typeWords("lunch")
+        assertEquals(BarKind.Plan to false, t.planner.bar.let { it.kind to it.glows })
+        assertEquals(listOf(ART.name to true, DESIGN.name to true), t.planner.pickedRows.map { it.venue.name to it.picked })
+        t.planner.typeWords("")
+        t.planner.openDay()
+        t.settle()
+        assertEquals(Screen.Day, t.planner.screen)
+        t.planner.goTo(Screen.Say)
+        assertEquals(Bar(BarKind.Back, "Back to my day", glows = true), t.planner.bar)
+        t.pick(ART)
+        assertEquals("City Museum of Art taken out.", t.planner.message?.text)
+        assertEquals(Bar(BarKind.Update, "Update my day · 1 place", glows = true), t.planner.bar)
+    }
+
+    @Test
+    fun `what was typed stays and what was emptied stays empty`() = runTest {
+        val t = Phone(this).withList()
+        t.planner.goTo(Screen.Say)
+        assertEquals("museums", t.planner.fieldWords)
+        t.planner.typeWords("a quiet caf")
+        t.planner.goTo(Screen.Pick)
+        t.planner.goTo(Screen.Say)
+        assertEquals("a quiet caf", t.planner.fieldWords)
+        t.planner.typeWords("")
+        assertEquals("", t.planner.fieldWords)
+        t.planner.say("lunch")
+        t.settle()
+        t.planner.goTo(Screen.Say)
+        assertEquals("lunch", t.planner.fieldWords)
+    }
+
+    @Test
+    fun aMessageAboutTheDayStaysOnTheSteps() = runTest {
+        val t = Phone(this).withDay()
+        t.planner.removeStop(ART.id)
+        assertEquals(true, t.planner.message?.own)
+        // What the trip says is no part of the day.
+        t.planner.tell(Message("You are signed out.", seconds = 6))
+        assertEquals(false, t.planner.message?.own)
+    }
+
+    // endregion
+
+    // region A new area, and where the person is after a new launch
+
+    @Test
+    fun aNewDayElsewhereCanBeUndone() = runTest {
+        val t = Phone(this).withDay()
+        t.planner.goTo(Screen.Pick)
+        val before = listOf(t.planner.day, t.planner.picks, t.planner.place, t.planner.searches)
+        t.planner.openSheet(Sheet.Where)
+        t.planner.typePlace("lisbon")
+        t.settle()
+        assertEquals(Sheet.NewDay, t.planner.sheet)
+        t.planner.startNewDay()
+        t.settle()
+        assertEquals("New day in Alfama." to null, t.planner.message?.let { it.text to it.seconds })
+        assertEquals(listOf("Alfama", 0, null, 3), listOf(t.planner.whereText, t.planner.picks.size, t.planner.day, t.planner.rows.size))
+        t.planner.undo()
+        t.settle()
+        assertEquals(before, listOf(t.planner.day, t.planner.picks, t.planner.place, t.planner.searches))
+        assertEquals(listOf(Screen.Pick, "museums", false), listOf(t.planner.screen, t.planner.wordsOnScreen, t.planner.dayChanged))
+        assertEquals("${DATE}T12:40", t.planner.localNow.localTimeString)
+        assertEquals(3, t.saved().picks.size)
+        t.planner.back()
+        t.settle()
+        assertEquals(before[0], t.planner.day)
+    }
+
+    /** Two places picked near the phone, and Odyssey opened again. */
+    private fun TestScope.reopened(permission: PermissionState = PermissionState.Granted, at: Coordinate = HERE): Phone {
+        val t = Phone(this, PermissionState.Granted)
+        t.planner.say("museums")
+        t.settle()
+        t.pick(ART, DESIGN)
+        t.settle()
+        val again = Phone(this, permission, store = t.store, run = 2)
+        again.settle()
+        again.location.fix.answer = { at }
+        return again
+    }
+
+    private val aWalkAway = Coordinate(SOHO.lat + 0.0081, SOHO.lng)
+    private val aFewSteps = Coordinate(HERE.lat + 0.0027, HERE.lng)
+
+    @Test
+    fun theFirstSearchAfterAReloadLooksWhereThePersonIs() = runTest {
+        val t = reopened(at = aWalkAway)
+        assertTrue(t.location.fix.asked.isEmpty())
+        t.planner.say("lunch")
+        t.settle()
+        assertEquals(1, t.location.fix.asked.size)
+        assertEquals(aWalkAway, t.api.search.asked.last().location.let { Coordinate(it.lat, it.lng) })
+        assertEquals(Search.State.Ok to aWalkAway, t.planner.current!!.let { it.state to it.place.coordinate })
+        assertEquals(2, t.planner.picks.size)
+        // From then on it is known.
+        t.planner.say("museums")
+        t.settle()
+        assertEquals(1, t.location.fix.asked.size)
+    }
+
+    @Test
+    fun `a few steps are no new place, and a phone that does not answer holds nobody up`() = runTest {
+        val near = reopened(at = aFewSteps)
+        near.planner.say("lunch")
+        near.settle()
+        assertEquals(HERE, near.api.search.asked.last().location.let { Coordinate(it.lat, it.lng) })
+        val silent = reopened()
+        silent.location.fix.neverOnce()
+        silent.planner.say("lunch")
+        silent.advance(PlannerModel.FRESH_FIX_MS - 1)
+        assertTrue(silent.api.search.asked.isEmpty())
+        silent.advance(1)
+        assertEquals(1, silent.api.search.asked.size)
+    }
+
+    @Test
+    fun `another city is asked about, and no list is lost for it`() = runTest {
+        val t = reopened(at = LISBON.coordinate)
+        t.planner.say("lunch")
+        t.settle()
+        assertEquals(Sheet.NewDay, t.planner.sheet)
+        assertTrue(t.api.search.asked.isEmpty())
+        assertEquals("say:newDay", t.steps.last())
+        t.planner.keepDay()
+        t.settle()
+        assertEquals(listOf(Screen.Say, 2, false), listOf(t.planner.screen, t.planner.picks.size, t.planner.searching))
+        t.planner.say("lunch")
+        t.settle()
+        assertEquals(1, t.api.search.asked.size)
+    }
+
+    @Test
+    fun `without permission nobody is asked`() = runTest {
+        val t = reopened(PermissionState.Prompt)
+        t.planner.say("lunch")
+        t.settle()
+        assertTrue(t.location.fix.asked.isEmpty())
+        assertEquals(1, t.api.search.asked.size)
+        val typed = Phone(this, PermissionState.Granted, store = Phone(this).withDay().store, run = 2)
+        typed.planner.say("lunch")
+        typed.settle()
+        assertTrue(typed.location.fix.asked.isEmpty())
+    }
+
+    @Test
+    fun afterAReloadTheLocationCanBeUsedAgain() = runTest {
+        val t = reopened(at = aWalkAway)
+        assertEquals(PlaceSource.Device to null, t.planner.placeSource to t.planner.here)
+        t.planner.openSheet(Sheet.Where)
+        t.planner.useDevice()
+        t.settle()
+        assertEquals(aWalkAway to aWalkAway, t.planner.here to t.planner.place?.coordinate)
+        assertNull(t.planner.sheet)
+    }
+
+    @Test
+    fun `a location that is refused at once is asked for again once it is allowed`() = runTest {
+        val t = Phone(this, PermissionState.Granted)
+        t.location.refusal = LocationError.Denied
+        t.planner.useDevice()
+        t.settle()
+        assertTrue(t.location.watches.isEmpty())
+        t.location.refusal = null
+        t.planner.permissionChanged(PermissionState.Granted)
+        t.planner.follow()
+        assertEquals(1, t.location.watches.size)
     }
 
     // endregion

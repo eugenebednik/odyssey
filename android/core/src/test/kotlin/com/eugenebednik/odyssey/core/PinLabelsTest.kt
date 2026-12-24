@@ -16,7 +16,7 @@ class PinLabelsTest {
         PinLabels.place(pins.toList(), free, names, you)
 
     @Test
-    fun `shows names where there is room`() {
+    fun `shows them where there is room`() {
         val open = PlacedPin(dot = false, nameShift = 0.0)
         assertEquals(mapOf("a" to open, "b" to open), place(pin("a", 300.0, 300.0), pin("b", 600.0, 300.0)))
     }
@@ -52,7 +52,7 @@ class PinLabelsTest {
     }
 
     @Test
-    fun `one that would hide a more important one shrinks, and those that are open or picked never do`() {
+    fun `one that would hide a more important one and never those open or picked`() {
         fun dots(vararg pins: PinToPlace) = place(*pins, names = false).mapValues { it.value.dot }
         assertEquals(mapOf("a" to false, "b" to true), dots(pin("a", 300.0, 300.0), pin("b", 305.0, 303.0)))
         assertEquals(mapOf("shut" to true, "b" to false), dots(pin("shut", 300.0, 300.0, PinRank.Closed), pin("b", 305.0, 303.0)))

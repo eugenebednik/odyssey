@@ -160,12 +160,14 @@ private fun NextStop(trips: TripModel) {
 /** What the switch says in each of its states: what the others see, not what was pressed. */
 internal class SwitchWords(val title: String, val line: String, val on: Boolean, val waits: Boolean = false, val warns: Boolean = false)
 
-internal fun switchWords(state: SwitchState): SwitchWords = when (state) {
+/** [device] is "phone" or "tablet". [until] is when an older position goes from the map of the others. */
+internal fun switchWords(state: SwitchState, device: String, until: String? = null): SwitchWords = when (state) {
     SwitchState.Off -> SwitchWords("Show me on the map", "Off. The others see only your name.", on = false)
     SwitchState.Waiting -> SwitchWords("Show me on the map", "Finding you. Nobody sees you yet.", on = false, waits = true)
     SwitchState.On -> SwitchWords("You're on the map", "The others see you while Odyssey is open.", on = true)
     SwitchState.Paused -> SwitchWords("You're on the map", "Paused: no signal. The others don't see you right now.", on = true, waits = true)
-    SwitchState.Blocked -> SwitchWords("Show me on the map", "Off. Your phone is blocking your location. Allow it in Settings, then switch this on again.", on = false, warns = true)
+    SwitchState.Old -> SwitchWords("Show me on the map", "Off since Odyssey was closed. The others see your last place until ${until ?: "it is 5 minutes old"}.", on = false)
+    SwitchState.Blocked -> SwitchWords("Show me on the map", "Off. Your $device is blocking your location. Allow it in Settings, then switch this on again.", on = false, warns = true)
     SwitchState.Stuck -> SwitchWords("You're still on the map", "I couldn't take you off. Trying again.", on = true, warns = true)
 }
 
@@ -175,7 +177,7 @@ private fun SharingSwitch(app: AppModel<*>, onShareLocation: () -> Unit, modifie
     val trips = app.trips
     val phone = LocalPhone.current
     val state = trips.switchState
-    val now = switchWords(state)
+    val now = switchWords(state, phone.word, trips.seenUntil)
     val stop = rememberAction(trips::stopSharing)
     val shape = RoundedCornerShape(Nocturne.Radius.row)
     Column(modifier.fillMaxWidth().clip(shape).border(1.dp, Nocturne.hairline(), shape)) {

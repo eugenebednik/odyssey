@@ -65,7 +65,7 @@ class MapPaddingTest {
     }
 
     @Test
-    fun `between the bar at the top and the sheet at the bottom of a phone`() {
+    fun `between the bar at the top and the sheet at the bottom`() {
         val phone = MapRect(0.0, 0.0, 390.0, 844.0)
         val bar = MapRect(12.0, 12.0, 378.0, 60.0)
         val sheet = MapRect(0.0, 460.0, 390.0, 844.0)
@@ -93,7 +93,7 @@ class MapPaddingTest {
     }
 
     @Test
-    fun `leaves room for the pins, which stand above their place`() {
+    fun `fitting leaves room for the pins which stand above their place`() {
         val phone = MapPadding(top = 80.0, bottom = 404.0, leading = 20.0, trailing = 20.0).forFitting(MapSize(390.0, 844.0))
         assertEquals(MapPadding(top = 140.0, bottom = 432.8, leading = 48.0, trailing = 48.0), phone)
         val wide = MapPadding().forFitting(MapSize(1200.0, 1000.0))
@@ -119,7 +119,7 @@ class MapCameraModelTest {
     }
 
     @Test
-    fun `a new step frames what has to be in view, even after a pan`() {
+    fun `a new step is fitted even after a pan`() {
         val camera = camera()
         assertEquals(1, camera.moveId)
         assertEquals(GeoBounds.of(listOf(lisbon, farAway)), camera.target)
@@ -193,7 +193,7 @@ class MapCameraModelTest {
     }
 
     @Test
-    fun `without a map it starts afresh`() {
+    fun `without a place there is no map and the next one starts afresh`() {
         val camera = camera()
         camera.userDidMoveMap()
         camera.show(null)
@@ -212,7 +212,7 @@ class FlatMapCameraTest {
         abs(a.x - b.x) < tolerance && abs(a.y - b.y) < tolerance
 
     @Test
-    fun `centre sits in the middle of the unobscured area`() {
+    fun `centre sits in the middle of the uncovered area`() {
         val camera = FlatMapCamera(lisbon, 10.0)
         // Between y=180 (controls) and y=524 (sheet top): 352.
         assertEquals(MapPoint(195.0, 352.0), FlatMapCamera.focus(size, padding))
@@ -273,7 +273,7 @@ class FlatMapCameraTest {
     }
 
     @Test
-    fun `fit keeps everything inside the free part, and no further out than needed`() {
+    fun `fits everything inside the free part and no wider than needed`() {
         val camera = FlatMapCamera.fitting(GeoBounds.of(listOf(lisbon, museum, farAway))!!, size, padding)
         val points = listOf(lisbon, museum, farAway).map { camera.point(it, size, padding) }
         for (point in points) {

@@ -4,6 +4,8 @@ import com.eugenebednik.odyssey.core.HttpRequest
 import com.eugenebednik.odyssey.core.HttpResponse
 import com.eugenebednik.odyssey.core.HttpTransport
 import java.io.IOException
+import java.net.UnknownHostException
+import kotlinx.coroutines.awaitCancellation
 
 /**
  * Answers with what the server really sent: recorded from the API with its mock providers, for
@@ -17,6 +19,9 @@ class RecordedServer : HttpTransport {
 
     /** No network at all. */
     var offline = false
+
+    /** No answer comes as long as this is set, nor afterwards to what was asked meanwhile. */
+    var waits = false
     private val instead = mutableMapOf<String, Pair<Int, String>>()
 
     /** Another answer than the usual one, from now on. */
@@ -32,7 +37,8 @@ class RecordedServer : HttpTransport {
         val what = "${request.method} ${request.path}"
         asked += what
         bodies[what] = request.bodyText.orEmpty()
-        if (offline) throw IOException("No network")
+        if (offline) throw UnknownHostException("No network")
+        if (waits) awaitCancellation()
         val (status, body) = instead[what] ?: usual(what, request.bodyText.orEmpty())
         return HttpResponse(status, body.encodeToByteArray(), emptyMap())
     }

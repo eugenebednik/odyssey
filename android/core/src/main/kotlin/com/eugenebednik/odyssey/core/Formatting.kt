@@ -114,14 +114,20 @@ object Format {
     /** "1 place", "4 places". */
     fun plural(n: Int, one: String, many: String = "${one}s"): String = "$n ${if (n == 1) one else many}"
 
+    /** "Your place stays", "Your 3 places stay": the promise that nothing picked is ever lost. */
+    fun yourPlaces(count: Int, one: String, many: String): String = if (count == 1) "Your place $one" else "Your $count places $many"
+
     /** One decimal, without a trailing `.0`. */
     private fun trimmed(value: Double): String =
         BigDecimal(value).setScale(1, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
 
     /** `350 m` / `1.2 km`, or `500 ft` / `0.8 mi`. */
     fun distance(meters: Double, unit: DistanceUnit): String = when (unit) {
-        DistanceUnit.Km ->
-            if (meters < 1000) "${max(10, (meters / 10).rounded() * 10)} m" else "${trimmed(meters / unit.metersPerUnit)} km"
+        DistanceUnit.Km -> {
+            // Rounded first, then the unit is chosen: 996 m is "1 km", not "1000 m".
+            val rounded = max(10, (meters / 10).rounded() * 10)
+            if (rounded < 1000) "$rounded m" else "${trimmed(meters / unit.metersPerUnit)} km"
+        }
         DistanceUnit.Mi -> {
             val miles = meters / unit.metersPerUnit
             if (miles < 0.1) "${max(10, (meters * 3.28084 / 10).rounded() * 10)} ft" else "${trimmed(miles)} mi"
@@ -191,6 +197,18 @@ object Format {
             else -> CalendarDay.text(day)
         }
         return "$name, ${chosen.clockText(format)}"
+    }
+
+    /** When a day starts, above that day: "Today, 3:25 PM", "Yesterday, 12:10 PM", "Sat, Dec 26, 9 AM". */
+    fun dayStart(start: WallClock, now: WallClock, format: TimeFormat): String {
+        val day = start.dateKey
+        val name = when (CalendarDay.number(day) - CalendarDay.number(now.dateKey)) {
+            -1L -> "Yesterday"
+            0L -> "Today"
+            1L -> "Tomorrow"
+            else -> CalendarDay.text(day)
+        }
+        return "$name, ${start.clockText(format)}"
     }
 
     // endregion

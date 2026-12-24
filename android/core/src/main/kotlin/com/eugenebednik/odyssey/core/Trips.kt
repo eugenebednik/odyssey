@@ -100,6 +100,11 @@ data class TripPlan(
     val mode: TravelMode? = null,
     /** The zone the times are in, from `POST /v1/context`. It decides which stop is next. */
     val timeZone: String? = null,
+    /**
+     * When the day sets off. It says no place, and only it tells that the first stop of a day which
+     * sets off at 23:55 is on the next morning. A link does not keep it.
+     */
+    val startTime: String? = null,
     val stops: List<TripStop>,
 )
 

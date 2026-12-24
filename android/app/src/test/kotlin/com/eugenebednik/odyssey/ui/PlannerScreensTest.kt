@@ -8,12 +8,19 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
+import com.eugenebednik.odyssey.RecordedServer
+import com.eugenebednik.odyssey.core.DayWork
 import com.eugenebednik.odyssey.core.PermissionState
 import com.eugenebednik.odyssey.core.Screen
 import com.eugenebednik.odyssey.core.Sheet
+import com.eugenebednik.odyssey.core.StopRow
+import com.eugenebednik.odyssey.core.TravelMode
+import com.eugenebednik.odyssey.core.WallClock
+import com.eugenebednik.odyssey.core.When
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import org.junit.Rule
@@ -241,6 +248,189 @@ class PlannerScreensTest {
         search("museums")
         button("Add: Maritime Museum").assertHeightIsAtLeast(44.dp)
         val _ = button("Menu").assertHeightIsAtLeast(44.dp)
+    }
+
+    // endregion
+
+    // region After the review
+
+    private fun Screens.plan() {
+        search("museums")
+        press("Add: Maritime Museum")
+        press("Add: City Museum of Art")
+    }
+
+    @Test
+    fun theFirstStepCanPlanWhatIsPicked() = with(Screens(compose)) {
+        show()
+        plan()
+        planner.goTo(Screen.Say)
+        settle()
+        shows("What else do you feel like?", "Your 2 places stay in your day.")
+        assertEquals(listOf("Plan my day · 2 places"), glowing())
+        // Typing goes on to "Search".
+        compose.onNode(hasSetTextAction()).performTextInput("lunch")
+        settle()
+        assertEquals(listOf("Search"), glowing())
+        planner.goTo(Screen.Pick)
+        planner.goTo(Screen.Say)
+        settle()
+        assertEquals("lunch", planner.fieldWords)
+        // What is picked can be looked at, taken out, and put back.
+        press("Show")
+        press("Added: Maritime Museum")
+        shows("Maritime Museum taken out.", "Your place stays in your day.")
+        press("Undo")
+        press("Plan my day · 2 places")
+        assertEquals(Screen.Day, planner.screen)
+    }
+
+    @Test
+    fun whenEverythingIsClosedTheBarGoesToAnotherDay() = with(Screens(compose)) {
+        show()
+        search("museums")
+        planner.setWhen(When.At(WallClock.parse("2026-12-23T23:30")!!))
+        settle()
+        shows("Hours are for today, 11:30 PM. These places are closed then.", "Choose a day")
+        val bar = planner.bar.text.replace('\u00A0', ' ')
+        assertTrue(bar.startsWith("See what's open "))
+        assertEquals(listOf(planner.bar.text), glowing())
+        press(bar)
+        assertEquals(planner.chosen, (planner.`when` as When.At).local)
+        assertEquals("10:00", planner.chosen.clockText)
+        assertTrue(planner.rows.any { it.canAdd })
+        shows("Add 2 or more places to plan your day.")
+    }
+
+    @Test
+    fun closedPicksAreSaidBeforePlanning() = with(Screens(compose)) {
+        show()
+        plan()
+        search("lunch")
+        planner.togglePick(planner.current!!.venues[0])
+        planner.setWhen(When.At(WallClock.parse("2026-12-23T23:30")!!))
+        settle()
+        shows("Your 3 places are closed then.")
+        press("Choose another time")
+        assertEquals(Sheet.When, planner.sheet)
+        planner.closeSheet()
+        settle()
+        // Planned all the same: every stop has the one way on that helps.
+        val late = mapOf("12:54" to "23:35", "14:24" to "23:40", "14:39" to "23:45", "16:09" to "23:50", "16:12" to "23:53", "16:52" to "23:58")
+        val plan = late.entries.fold(RecordedServer.recorded("plan")) { text, (was, now) -> text.replace("\"$was\"", "\"$now\"") }
+        server.answer("POST /v1/plans", 200, plan.replace("\"warning\": null", "\"warning\": \"Likely closed when you get there.\""))
+        planner.openDay()
+        settle()
+        assertTrue(planner.stopRows.first().warning != null)
+        press("Choose another time")
+        assertEquals(Sheet.When, planner.sheet)
+    }
+
+    @Test
+    fun aDoubleTapOnPlanMyDayDoesNotStopIt() = with(Screens(compose)) {
+        show()
+        plan()
+        // An answer that takes its time.
+        server.waits = true
+        val bar = button("Plan my day · 2 places")
+        bar.performClick()
+        settle(100)
+        assertEquals(DayWork.Making, planner.dayWork)
+        button("Stop").performClick()
+        settle(100)
+        assertEquals(DayWork.Making, planner.dayWork)
+        // Meant this time.
+        settle(1000)
+        press("Stop")
+        assertEquals(DayWork.None, planner.dayWork)
+        shows("Stopped. Your 2 places are still here.")
+        server.waits = false
+    }
+
+    @Test
+    fun theDayCellSaysWhenTheDayStarts() = with(Screens(compose)) {
+        show()
+        planDay()
+        shows("Today, 12:40 PM")
+        assertFalse(has("Now, 12:40 PM"))
+        planner.goTo(Screen.Pick)
+        settle()
+        shows("Now, 12:40 PM")
+    }
+
+    @Test
+    fun yesterdaysDayOffersANewOne() {
+        val before = Screens(compose)
+        before.app.permissionChanged(PermissionState.Granted)
+        before.app.cameOnScreen()
+        before.settle()
+        before.planDay()
+        before.close()
+        with(Screens(compose, dayStore = before.dayStore, now = NOW.plusSeconds(20 * 3600))) {
+            show()
+            shows("This day was yesterday.", "Start from now", "Yesterday, 12:40 PM", "Share")
+            assertEquals(listOf("Plan a new day"), glowing())
+            press("Plan a new day")
+            assertEquals(Screen.Say, planner.screen)
+            shows("Your day is cleared.")
+            press("Undo")
+            val _ = assertNotNull(planner.day)
+        }
+    }
+
+    @Test
+    fun aNewlyPlannedDayOpensAtItsTop() = with(Screens(compose)) {
+        show()
+        planDay()
+        scrollTo("Clear my day")
+        assertFalse(sees("Your day"))
+        planner.setDayMode(TravelMode.Drive)
+        settle()
+        assertTrue(sees("Your day"))
+        // A change by hand is no new day: the list stays where it is.
+        planner.changeStay(planner.day!!.response.stops.last().id, 1)
+        settle()
+        assertEquals(2, planner.plans)
+    }
+
+    @Test
+    fun nothingIsSaidAboutPlacesNobodyPicked() = with(Screens(compose)) {
+        show()
+        search("museums")
+        scrollTo("Something else too?")
+        shows("Something else too?")
+        assertFalse(has("in your day.", substring = true))
+        planner.togglePick(planner.rows[0].venue)
+        settle()
+        scrollTo("Something else too?")
+        shows("Your place stays in your day.")
+    }
+
+    @Test
+    fun aPinOnTheFirstStepOpensItsPlace() = with(Screens(compose)) {
+        show()
+        plan()
+        planner.goTo(Screen.Say)
+        settle()
+        assertFalse(has("Maritime Museum"))
+        planner.openRow(planner.picks[0].id)
+        settle()
+        shows("Hide", "Maritime Museum", "Ship models and the age-of-discovery galleries. Closes early.")
+    }
+
+    @Test
+    fun anOpenStopHasOneWayToRemoveIt() = with(Screens(compose)) {
+        val short = "Likely closed when you get there."
+        server.answer("POST /v1/plans", 200, RecordedServer.recorded("plan").replaceFirst("\"arrive\": \"12:54\"", "\"arrive\": \"19:00\"").replaceFirst("\"warning\": null", "\"warning\": \"$short\""))
+        show()
+        planDay()
+        val row = planner.stopRows.first { it.warning != null }
+        assertEquals(StopRow.Fix.Remove, row.warningFix)
+        shows("Remove it")
+        planner.openStop(row.stop.id)
+        settle()
+        shows("Remove")
+        assertFalse(has("Remove it"))
     }
 
     // endregion

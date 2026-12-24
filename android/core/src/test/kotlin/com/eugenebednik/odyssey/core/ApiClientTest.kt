@@ -2,6 +2,9 @@ package com.eugenebednik.odyssey.core
 
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.SocketException
+import java.net.UnknownHostException
 import java.net.URI
 import java.time.Instant
 import kotlin.coroutines.cancellation.CancellationException
@@ -209,7 +212,7 @@ class ApiClientTest {
     }
 
     @Test
-    fun `waking the API early costs nothing when it does not answer`() = runTest {
+    fun `and costs nothing when it does not answer`() = runTest {
         val transport = FakeTransport()
         transport.enqueue(IOException("Failed to connect"))
         client(transport).warmUp()
@@ -262,12 +265,27 @@ class ApiClientTest {
         assertEquals("server_error" to 413, failing(413, "<html>too big</html>").first.let { it.code to it.status })
 
         val transport = FakeTransport()
-        transport.enqueue(IOException("Unable to resolve host \"api.example.test\""))
+        transport.enqueue(UnknownHostException("Unable to resolve host \"api.example.test\""))
         val api = client(transport)
         val thrown = assertNotNull(errorOf { api.searchLocations("x") })
         assertEquals("network_error" to 0, thrown.code to thrown.status)
         // Neither the address nor what the library said goes any further.
         assertFalse("example.test" in thrown.message + thrown.cause)
+        assertEquals("You seem to be offline.", thrown.userMessage)
+    }
+
+    /** Cut off on the way is not "offline": who reads that looks at their Wi-Fi, and it is on. */
+    @Test
+    fun aConnectionThatWasLostIsNotCalledOffline() = runTest {
+        for (error in listOf(SocketException("Software caused connection abort"), ConnectException("Failed to connect to api.example.test"), IOException("unexpected end of stream"))) {
+            val transport = FakeTransport()
+            transport.enqueue(error)
+            val api = client(transport)
+            val thrown = assertNotNull(errorOf { api.searchLocations("x") })
+            assertEquals(ApiError.LOST to "The connection was lost.", thrown.code to thrown.userMessage)
+            assertTrue(thrown.canRetry)
+            assertFalse("example.test" in thrown.message + thrown.cause)
+        }
     }
 
     @Test
@@ -418,7 +436,7 @@ class ApiClientTest {
     }
 
     @Test
-    fun `a guest who has to sign in is told so at once - another session would not change it`() = runTest {
+    fun `a guest who has to sign in is told so at once`() = runTest {
         val transport = FakeTransport()
         transport.enqueueSession()
         transport.enqueue(401, refusal("sign_in_required", "Sign in first."))
@@ -487,7 +505,7 @@ class ApiClientTest {
         transport.enqueue(200, """{"open":true}""")
         transport.enqueue(404, refusal("trip_not_found"))
         transport.enqueue(410, refusal("trip_ended"))
-        transport.enqueue(IOException("Failed to connect"))
+        transport.enqueue(UnknownHostException("Unable to resolve host"))
         val api = client(transport)
         assertTrue(api.tripIsOpen("K7M2PQ4T"))
         assertEquals("GET" to "$BASE/v1/trips/K7M2PQ4T/open", transport.requests[1].let { it.method to it.url })
@@ -533,8 +551,8 @@ class ApiClientTest {
     }
 
     @Test
-    fun `a link - the title and the stops, and the address it got`() = runTest {
-        val day = TripPlan(DATE, TravelMode.Walk, NEW_YORK, listOf(TripStop("Market Hall", "Food hall", 40.7, -74.0, "12:45", "13:45")))
+    fun `a link is made from the title and the stops`() = runTest {
+        val day = TripPlan(DATE, TravelMode.Walk, NEW_YORK, stops = listOf(TripStop("Market Hall", "Food hall", 40.7, -74.0, "12:45", "13:45")))
         val transport = FakeTransport()
         transport.enqueueSession()
         transport.enqueue(201, """{"sharedPlan":{"id":"K7M2PQ4TXH","shareUrl":"https://odyssey.example/p/K7M2PQ4TXH","expiresAt":"2027-01-22T17:40:00Z"}}""")
@@ -580,14 +598,14 @@ class ApiErrorTest {
     }
 
     @Test
-    fun `passes through the API's own message rather than shrugging, and falls back only when there is none`() {
+    fun `passes on the API's own words rather than shrugging`() {
         assertEquals("You host as many trips as an account can hold.", said("some_new_code", message = "You host as many trips as an account can hold."))
         assertEquals("Please try again.", said("some_new_code", message = "   "))
     }
 
     // A 5xx can carry a driver error or a stack frame. Whatever the server said, it is not shown.
     @Test
-    fun `never repeats a server-side failure back to the person`() {
+    fun `never repeats a server side failure`() {
         val text = said("unknown_5xx", 503, "SQLSTATE[HY000] connection refused")
         assertFalse("SQLSTATE" in text)
         assertTrue("on our side" in text)
@@ -595,7 +613,7 @@ class ApiErrorTest {
 
     // A fault in our own code is not something a retry fixes.
     @Test
-    fun `does not dress a bug in our code as a transient glitch`() {
+    fun `a fault of our own is not dressed as a passing one`() {
         assertTrue("Closing the app" in describeError(IllegalStateException("boom")))
         assertFalse(canRetry(IllegalStateException("boom")))
     }

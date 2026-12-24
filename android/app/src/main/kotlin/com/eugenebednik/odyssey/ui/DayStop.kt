@@ -48,11 +48,10 @@ import com.eugenebednik.odyssey.theme.OdyIcons
 import com.eugenebednik.odyssey.theme.OdyType
 import com.eugenebednik.odyssey.theme.Small
 import com.eugenebednik.odyssey.theme.Sub
-import com.eugenebednik.odyssey.theme.halo
 import com.eugenebednik.odyssey.theme.textBreaks
 
 /** What is written about a stop, whether it is one's own day or one somebody sent. */
-class ShownStop(val number: Int, val name: String, val time: String, val stay: String, val dim: Boolean = false)
+class ShownStop(val number: Int, val name: String, val time: String, val stay: String, val dim: Boolean = false, val done: Boolean = false)
 
 /** What can be changed about a stop. Null on a day that is only to be looked at. */
 class StopEdit(
@@ -62,6 +61,7 @@ class StopEdit(
     val onMove: (Int) -> Unit,
     val onFirst: () -> Unit,
     val onRemove: () -> Unit,
+    val onTime: () -> Unit,
 )
 
 /** The thread the day hangs on: it runs behind the numbers, from leaving to being back. */
@@ -96,10 +96,10 @@ fun DayStop(stop: ShownStop, modifier: Modifier = Modifier, edit: StopEdit? = nu
                 .padding(horizontal = 11.dp, vertical = 9.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            NumberBadge(stop.number.toString(), Modifier.halo(Nocturne.accent(0.35f), 8.dp, 9.dp), lit = true)
+            NumberBadge(stop.number.toString(), lit = true)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(stop.name, style = OdyType.body(15.5, FontWeight.Medium))
-                if (stop.time.isNotEmpty()) Text(stop.time, style = OdyType.body(14, color = Nocturne.accentTextStrong), modifier = Modifier.dimmed(stop.dim))
+                if (stop.time.isNotEmpty()) Text(stop.time, style = OdyType.body(14, color = if (stop.done) Nocturne.muted else Nocturne.accentTextStrong), modifier = Modifier.dimmed(stop.dim))
                 if (stop.stay.isNotEmpty()) Small(stop.stay)
                 if (edit != null && under) ChangeWord(open)
             }
@@ -129,7 +129,9 @@ private fun Warning(text: String, edit: StopEdit) {
         }
         when (edit.row.warningFix) {
             StopRow.Fix.GoFirst -> LinkButton("Go here first", edit.onFirst, label = "Go to ${edit.row.stop.name} first")
-            StopRow.Fix.Remove -> LinkButton("Remove it", edit.onRemove, label = "Remove ${edit.row.stop.name}")
+            StopRow.Fix.AnotherTime -> LinkButton("Choose another time", edit.onTime)
+            // Open, the stop has a "Remove" already.
+            StopRow.Fix.Remove -> if (!edit.row.open) LinkButton("Remove it", edit.onRemove, label = "Remove ${edit.row.stop.name}")
             null -> {}
         }
     }

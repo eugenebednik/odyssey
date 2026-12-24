@@ -12,6 +12,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.junit4.ComposeTestRule
@@ -25,7 +26,7 @@ import com.eugenebednik.odyssey.core.AppModel
 import com.eugenebednik.odyssey.core.Coordinate
 import com.eugenebednik.odyssey.core.DayStore
 import com.eugenebednik.odyssey.core.InMemoryAccountTokenStore
-import com.eugenebednik.odyssey.core.LeftTrip
+import com.eugenebednik.odyssey.core.KnownTrip
 import com.eugenebednik.odyssey.core.LeftTripStoring
 import com.eugenebednik.odyssey.core.LegalContent
 import com.eugenebednik.odyssey.core.LegalModel
@@ -66,7 +67,7 @@ class PhoneOnPaper : Phone {
     override fun openPage(url: String) { asked += "page $url" }
     override fun openSettings() { asked += "settings" }
     override fun send(text: String) { asked += "send $text" }
-    override fun signIn(provider: Phone.Provider) { asked += "sign in ${provider.wire}" }
+    override fun signInWithGoogle() { asked += "sign in with Google" }
     override var signInProblem: String? by mutableStateOf(null)
     override var locationIsOff = false
     override var isTablet = false
@@ -88,14 +89,21 @@ private class MemoryPrefs : PreferencesStoring {
     override fun save(prefs: Prefs) { this.prefs = prefs }
 }
 
-private class MemoryTrips : TripPassStoring, LeftTripStoring {
+class MemoryTrips : TripPassStoring, LeftTripStoring {
     private val passes = mutableMapOf<String, String>()
-    private var left: LeftTrip? = null
+    private var left: KnownTrip? = null
+    private var last: KnownTrip? = null
     override fun pass(code: String) = passes[code]
     override fun setPass(pass: String?, code: String) { if (pass == null) passes -= code else passes[code] = pass }
-    override fun clear() = passes.clear()
+    override fun all() = passes.toMap()
+    override fun opened() = last
+    override fun rememberOpened(trip: KnownTrip?) { last = trip }
+    override fun clear() {
+        passes.clear()
+        last = null
+    }
     override fun left() = left
-    override fun remember(trip: LeftTrip?) { left = trip }
+    override fun remember(trip: KnownTrip?) { left = trip }
 }
 
 private object NoLegal : LegalStoring {
@@ -108,15 +116,19 @@ private object NoLegal : LegalStoring {
  * The app as it is, on a phone that is not there: real screens and real models, the server's own
  * answers, and a clock that stands still at 12:40 in New York.
  */
-class Screens(private val rule: ComposeTestRule, signedIn: Boolean = false, val dayStore: DayStore = MemoryDayStore()) {
+class Screens(
+    private val rule: ComposeTestRule, signedIn: Boolean = false, val dayStore: DayStore = MemoryDayStore(),
+    /** What the phone keeps of its trips. The app opened again has the same. */
+    val trips: MemoryTrips = MemoryTrips(), private val now: Instant = NOW,
+) {
     val server = RecordedServer()
     val phone = PhoneOnPaper()
     val location = PhoneLocation()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val api = ApiClient("https://odyssey.example", server, { NOW }, InMemoryAccountTokenStore(if (signedIn) "account-session" else null))
+    private val api = ApiClient("https://odyssey.example", server, { now }, InMemoryAccountTokenStore(if (signedIn) "account-session" else null))
     val app = AppModel(
-        api = api, location = location, watcher = location, preferences = MemoryPrefs(), dayStore = dayStore, passes = MemoryTrips(), leftTrips = MemoryTrips(), scope = scope,
-        locale = Locale.US, defaultTimeFormat = TimeFormat.H12, now = { NOW }, deviceZone = { ZoneId.of("America/New_York") },
+        api = api, location = location, watcher = location, preferences = MemoryPrefs(), dayStore = dayStore, passes = trips, leftTrips = trips, scope = scope,
+        locale = Locale.US, defaultTimeFormat = TimeFormat.H12, now = { now }, deviceZone = { ZoneId.of("America/New_York") },
     )
     val planner get() = app.planner
     val legal = LegalModel(api, NoLegal)
@@ -159,6 +171,9 @@ class Screens(private val rule: ComposeTestRule, signedIn: Boolean = false, val 
 
     fun has(text: String, substring: Boolean = false) = rule.onAllNodes(reads(text, substring)).fetchSemanticsNodes().isNotEmpty()
 
+    /** Not only there, but in sight: a list also holds what has been scrolled away. */
+    fun sees(text: String): Boolean = rule.onAllNodes(reads(text)).let { all -> all.fetchSemanticsNodes().indices.any { all[it].isDisplayed() } }
+
     fun shows(vararg words: String) = words.forEach { check(has(it)) { "\"$it\" is not on screen" } }
 
     /** The thing with these words that can be pressed, on what lies on top; scrolled to first, where that is needed. */
@@ -187,6 +202,10 @@ class Screens(private val rule: ComposeTestRule, signedIn: Boolean = false, val 
 
     /** What glows: the one thing to press next. Under a sheet everything is dark, so then only the sheet counts. */
     fun glowing(): List<String> {
+        // A halo can also lie around something that is no button, or inside one that says what it is by itself.
+        val halos = rule.onAllNodes(SemanticsMatcher.keyIsDefined(Glows), useUnmergedTree = true).fetchSemanticsNodes().size
+        val named = rule.onAllNodes(SemanticsMatcher.keyIsDefined(Glows) and hasClickAction()).fetchSemanticsNodes().size
+        check(halos == named) { "$halos things glow, and only $named of them can be pressed" }
         val sheet = if (planner.sheet == null) null else rule.onAllNodes(reads("Close") and hasClickAction()).fetchSemanticsNodes().last().top().id
         return rule.onAllNodes(SemanticsMatcher.keyIsDefined(Glows)).fetchSemanticsNodes().filter { sheet == null || it.top().id == sheet }.map { node ->
             node.config.getOrNull(SemanticsProperties.ContentDescription)?.joinToString(" ") ?: node.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString(" ") { it.text }

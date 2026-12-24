@@ -5,7 +5,11 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.hasSetTextAction
 import com.eugenebednik.odyssey.RecordedServer
 import com.eugenebednik.odyssey.core.PermissionState
+import com.eugenebednik.odyssey.core.Screen
 import com.eugenebednik.odyssey.core.Sheet
+import com.eugenebednik.odyssey.core.TravelMode
+import com.eugenebednik.odyssey.core.WallClock
+import com.eugenebednik.odyssey.core.When
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import kotlin.test.Test
@@ -96,6 +100,106 @@ class PicturesTest(private val size: String, private val qualifiers: String, pri
         planner.openSheet(Sheet.Mode)
         settle()
         picture("12-mode")
+    }
+
+    /** What the review of the redesign added. */
+    @Test
+    fun afterTheReview() = with(Screens(compose)) {
+        show()
+        search("museums")
+        planner.togglePick(planner.current!!.venues[0])
+        planner.togglePick(planner.current!!.venues[1])
+        planner.goTo(Screen.Say)
+        settle()
+        picture("70-say-two")
+        planner.showEarlier(true)
+        settle()
+        picture("71-say-two-shown")
+        planner.goTo(Screen.Pick)
+        planner.setWhen(When.At(WallClock.parse("2026-12-23T23:30")!!))
+        settle()
+        picture("72-pick-closed")
+        planner.togglePick(planner.current!!.venues[0])
+        planner.togglePick(planner.current!!.venues[1])
+        settle()
+        planner.dismissMessage()
+        settle()
+        picture("73-pick-everything-closed")
+        planner.setWhen(When.Now)
+        planDay()
+        planner.goTo(Screen.Pick)
+        planner.openSheet(Sheet.Where)
+        settle()
+        planner.typePlace("Lisbon")
+        settle()
+        picture("74-new-day")
+    }
+
+    @Test
+    fun yesterday() {
+        val before = Screens(compose)
+        before.app.permissionChanged(PermissionState.Granted)
+        before.app.cameOnScreen()
+        before.settle()
+        before.planDay()
+        before.close()
+        with(Screens(compose, dayStore = before.dayStore, now = NOW.plusSeconds(20 * 3600))) {
+            show()
+            picture("75-yesterday")
+            planner.goTo(Screen.Say)
+            planner.openSheet(Sheet.Where)
+            settle()
+            picture("76-where-again")
+        }
+    }
+
+    /** Two stops are over, and then the way to get around changes. */
+    @Test
+    fun underWay() {
+        val before = Screens(compose)
+        before.app.permissionChanged(PermissionState.Granted)
+        before.app.cameOnScreen()
+        before.settle()
+        before.planDay()
+        before.planner.setOff()
+        before.settle()
+        before.close()
+        with(Screens(compose, dayStore = before.dayStore, now = NOW.plusSeconds(105 * 60))) {
+            show()
+            picture("82-day-one-done")
+            planner.setDayMode(TravelMode.Drive)
+            settle(300)
+            picture("83-day-left-out")
+        }
+    }
+
+    @Test
+    fun aTripAgain() {
+        val before = Screens(compose, signedIn = true)
+        before.app.permissionChanged(PermissionState.Granted)
+        before.app.cameOnScreen()
+        before.settle()
+        before.planDay()
+        before.scope.launch { before.app.trips.create("SoHo, Dec 23") }
+        before.settle()
+        before.close()
+        with(Screens(compose, signedIn = true, dayStore = before.dayStore, trips = before.trips)) {
+            show()
+            picture("77-day-in-a-trip")
+            planner.openSheet(Sheet.Share)
+            settle()
+            picture("78-share-in-a-trip")
+            planner.openSheet(Sheet.Menu)
+            settle()
+            picture("79-menu-in-a-trip")
+            planner.closeSheet()
+            scope.launch { app.trips.open(RecordedServer.TRIP) }
+            settle()
+            picture("80-trip-again")
+            planner.openSheet(Sheet.DeleteAccount)
+            settle()
+            picture("81-delete-account")
+        }
     }
 
     @Test

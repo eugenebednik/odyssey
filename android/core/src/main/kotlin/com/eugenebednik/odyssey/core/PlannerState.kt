@@ -41,7 +41,7 @@ data class ApiFailure(
     /** From when on trying again can work; [Kind.TooMany] only. */
     val retryAt: Instant? = null,
 ) {
-    enum class Kind { Offline, Timeout, TooMany, Server }
+    enum class Kind { Offline, Lost, Timeout, TooMany, Server }
 }
 
 data class Search(
@@ -93,7 +93,8 @@ data class Day(
     val started: Boolean = false,
 )
 
-/** Taps on the day that the server has not answered yet. */
+/** The order and the stays as they were tapped, until the server has answered. */
+@Serializable
 data class Draft(val order: List<String>, val dwell: Map<String, Int>)
 
 enum class DayWork { None, Making, Measuring }
@@ -113,6 +114,8 @@ class Message(
     val seconds: Int? = null,
     /** The stop it is about: the focus goes there after Undo. */
     val stopId: String? = null,
+    /** About the person's own day: only the three steps show it, not a sent day or a group trip. */
+    val own: Boolean = false,
 ) {
     class Action(val label: String, val run: () -> Unit)
 
@@ -160,8 +163,9 @@ data class StopRow(
     val number: Int,
     /** The way to it. Null right after a change by hand, when nobody has measured it yet. */
     val leg: LegText?,
-    /** "12:51 – 1:36 PM" */
+    /** "12:51 – 1:36 PM", and ", done" once it is over. */
     val time: String,
+    val done: Boolean,
     /** The times are those from before a change that is still being worked out. */
     val dim: Boolean,
     /** Minutes. */
@@ -172,14 +176,14 @@ data class StopRow(
     val canStayShorter: Boolean,
     val canGoEarlier: Boolean,
     val canGoLater: Boolean,
-    /** The server's sentence, and the one thing that puts it right. */
+    /** The server's sentence, and the one thing that puts it right, if there is one. */
     val warning: String?,
     val warningFix: Fix?,
     val open: Boolean,
     /** From the stop before it, or from the start. */
     val directions: String,
 ) {
-    enum class Fix { GoFirst, Remove }
+    enum class Fix { GoFirst, AnotherTime, Remove }
 
     /** "11 min walk, 0.5 mi" */
     data class LegText(val minutes: Int, val meters: Double, val text: String)
@@ -199,9 +203,9 @@ data class DayTexts(
     val back: String,
     /** The way back, when it has been measured. */
     val backLeg: StopRow.LegText?,
-    /** "This day was to start at 12:40 PM." */
+    /** "This day was to start at 12:40 PM.", or "This day was yesterday." */
     val late: String?,
-    /** What a trip or a link is called: "SoHo, Dec 23". */
+    /** What a trip or a link is called: "A day out, Dec 23". Never the place it starts from, which can be where somebody lives. */
     val title: String,
 )
 
@@ -219,7 +223,7 @@ data class Problem(val title: String, val text: String, val boxed: Boolean)
 
 enum class BarKind {
     /** Only words: too few places, or nothing further to try. */
-    None, Stop, Retry, Widen, Plan, Back, Update
+    None, Stop, Retry, Widen, AnotherDay, Plan, Back, Update
 }
 
 /** The bar under the list. */
@@ -237,6 +241,7 @@ sealed interface MainAction {
     data class Stop(override val text: String = "Stop") : MainAction
     data class Retry(override val text: String = "Try again") : MainAction
     data class Update(override val text: String) : MainAction
+    data class NewDay(override val text: String = "Plan a new day") : MainAction
     data class SendToGroup(override val text: String = "Send the new day to the group") : MainAction
     data class Share(override val text: String = "Share this day") : MainAction
     data class Directions(override val text: String, val number: Int, val name: String, val url: String) : MainAction

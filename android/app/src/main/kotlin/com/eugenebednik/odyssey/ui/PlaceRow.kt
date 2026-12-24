@@ -37,7 +37,6 @@ import com.eugenebednik.odyssey.core.Format
 import com.eugenebednik.odyssey.core.PlaceRow
 import com.eugenebednik.odyssey.core.StatusKind
 import com.eugenebednik.odyssey.core.Venue
-import com.eugenebednik.odyssey.theme.Glows
 import com.eugenebednik.odyssey.theme.LinkButton
 import com.eugenebednik.odyssey.theme.Nocturne
 import com.eugenebednik.odyssey.theme.NumberBadge
@@ -152,7 +151,6 @@ private fun AddButton(venue: Venue, picked: Boolean, glow: Boolean, enabled: Boo
             .semantics {
                 contentDescription = "${if (picked) "Added" else "Add"}: ${venue.name}"
                 stateDescription = if (picked) "In your day" else "Not in your day"
-                if (lit) this[Glows] = true
             }
             .defaultMinSize(minWidth = 76.dp, minHeight = 44.dp)
             .padding(horizontal = 9.dp, vertical = 6.dp),

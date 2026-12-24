@@ -16,16 +16,7 @@ object AppConfig {
     val googleWebClientId: String = BuildConfig.GOOGLE_WEB_CLIENT_ID.trim()
 
     /**
-     * Apple's name for the website, which the sign-in in the browser is addressed to: the same one
-     * the web button uses, so an account is the same person here and there. Public as well.
-     */
-    val appleServicesId: String = BuildConfig.APPLE_SERVICES_ID.trim()
-
-    /** The website. Its address is where Apple sends the answer. */
-    const val WEB_HOST = "odyssey.eugenebednik.com"
-
-    /**
-     * A test build against the API of a development machine, which has a stand-in for Apple and
+     * A test build against the API of a development machine, which has a stand-in for
      * Google. The live API refuses it.
      */
     val hasMockIdentity: Boolean = BuildConfig.DEBUG && Regex("^https?://(localhost|127\\.0\\.0\\.1|10\\.0\\.2\\.2)(:|/|$)").containsMatchIn(apiBaseUrl)

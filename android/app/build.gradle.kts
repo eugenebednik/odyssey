@@ -42,9 +42,6 @@ android {
         // The web OAuth client: Credential Manager asks Google for an ID token addressed to it,
         // and the API checks that audience. Public by design, like the iPhone's client ID.
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", quoted(setting("googleWebClientId")))
-        // Apple's name for the website: Android signs in with Apple through the same page in the
-        // browser, so it is one account here and there. Public as well.
-        buildConfigField("String", "APPLE_SERVICES_ID", quoted(setting("appleServicesId", "com.eugenebednik.odyssey.web")))
         // Empty means the built-in placeholder map, as on the iPhone.
         manifestPlaceholders["mapsApiKey"] = setting("mapsApiKey")
         buildConfigField("boolean", "HAS_MAPS_KEY", setting("mapsApiKey").isNotEmpty().toString())

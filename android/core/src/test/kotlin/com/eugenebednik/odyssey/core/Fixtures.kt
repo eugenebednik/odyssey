@@ -158,6 +158,7 @@ internal fun makeTrip() = Trip(
 )
 
 internal fun offline() = ApiError(ApiError.OFFLINE, message = "Network request failed.")
+internal fun lost() = ApiError(ApiError.LOST, message = "The connection was lost.")
 internal fun broken() = ApiError("upstream_failed", 502, "Venue search is unavailable.")
 
 internal fun atTime(local: String) = When.At(WallClock.parse(local)!!)
@@ -379,14 +380,26 @@ internal class MemoryPasses : TripPassStoring {
         if (pass == null) all.remove(code) else all[code] = pass
     }
 
-    override fun clear() = all.clear()
+    override fun all() = all.toMap()
+
+    /** The trip opened last. */
+    var last: KnownTrip? = null
+    override fun opened() = last
+    override fun rememberOpened(trip: KnownTrip?) {
+        last = trip
+    }
+
+    override fun clear() {
+        all.clear()
+        last = null
+    }
 }
 
 internal class MemoryLeftTrip : LeftTripStoring {
-    var trip: LeftTrip? = null
+    var trip: KnownTrip? = null
 
     override fun left() = trip
-    override fun remember(trip: LeftTrip?) {
+    override fun remember(trip: KnownTrip?) {
         this.trip = trip
     }
 }
@@ -405,8 +418,10 @@ internal class Phone(
     val store: MemoryDayStore = MemoryDayStore(),
     private var now: Instant = NOW,
     run: Int = 1,
+    /** Answers that have to be there before the app is started. */
+    set: FakeApi.() -> Unit = {},
 ) {
-    val api = FakeApi()
+    val api = FakeApi().apply(set)
     val location = FakeLocation()
     val prefs = MemoryPreferences(prefs)
     val planner = PlannerModel(

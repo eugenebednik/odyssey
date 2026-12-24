@@ -116,7 +116,7 @@ class DayStoreTest {
     }
 
     @Test
-    fun `a day further ahead is kept until the day after it, but never longer than 30 days`() = runTest {
+    fun `a day further ahead is kept until the day after it but never longer than thirty days`() = runTest {
         val t = Phone(this).withDay()
         t.planner.setWhen(atTime("2027-01-04T10:00"))
         t.settle()
@@ -258,15 +258,69 @@ class DayStoreTest {
     }
 
     @Test
-    fun `only what is confirmed is kept`() = runTest {
+    fun `what is not confirmed yet is kept beside the day, not as the day`() = runTest {
         val t = Phone(this).withDay()
-        val before = t.store.text
+        val before = t.saved()
         t.planner.removeStop(ART.id)
         t.advance(PlannerModel.EDIT_WAIT_MS - 1)
-        assertEquals(before, t.store.text)
+        assertEquals(before.copy(changedAt = t.saved().changedAt, draft = Draft(listOf(DESIGN.id, MARKET.id), emptyMap())), t.saved())
         t.advance(1)
         t.settle()
-        assertEquals(2, t.saved().picks.size)
+        assertEquals(listOf(DESIGN, MARKET), t.saved().picks)
+        assertNull(t.saved().draft)
+    }
+
+    @Test
+    fun aChangeUnderWayIsKept() = runTest {
+        val t = Phone(this).withDay()
+        t.planner.removeStop(ART.id)
+        t.planner.changeStay(DESIGN.id, 15)
+        t.settle()
+        val again = Phone(this, store = t.store)
+        // The same as before: the new order, with times that are still being worked out.
+        assertEquals(Screen.Day, again.planner.screen)
+        assertEquals(listOf(DESIGN.name, MARKET.name), again.order)
+        assertEquals(listOf(75, true), again.planner.stopRows[0].let { listOf(it.stay, it.dim) })
+        again.settle()
+        assertEquals(1, again.api.plan.asked.size)
+        assertEquals(true, again.lastPlan.keepOrder)
+        assertEquals(listOf(DESIGN.id to 75, MARKET.id to 60), again.lastPlan.stops.map { it.id to it.dwellMinutes })
+        assertEquals(2, again.planner.day!!.response.stops.size)
+        assertNull(again.planner.message)
+        assertNull(t.saved().draft)
+    }
+
+    @Test
+    fun `a change that does not work afterwards leaves the day as it was before it`() = runTest {
+        val t = Phone(this).withDay()
+        t.planner.removeStop(ART.id)
+        t.settle()
+        val again = Phone(this, store = t.store, set = { plan.failsOnce(offline()) })
+        again.settle()
+        assertEquals(3, again.order.size)
+        assertEquals(3, again.planner.picks.size)
+        assertEquals("That change didn't work. Your day is as it was.", again.planner.message?.text)
+    }
+
+    @Test
+    fun everythingThatWasKeptCanBeOpenedAgain() = runTest {
+        val t = Phone(this).withList()
+        val odd = listOf("https://www.joe's-pizza.example/o'neill", "HTTPS://EXAMPLE.COM/Menu", "www.example.com", "http://example.com/a menu", "javascript:alert(1)", "")
+        t.pick(*odd.mapIndexed { i, url -> ART.copy(id = "v$i", name = "Place $i", websiteUrl = url) }.toTypedArray())
+        t.settle()
+        val picks = Phone(this, store = t.store).planner.picks
+        assertEquals(6, picks.size)
+        // Only what is no address is gone.
+        assertEquals(listOf(odd[0], odd[1], null, null, null, null), picks.map { it.websiteUrl })
+    }
+
+    @Test
+    fun `a change that does not fit the day goes, the day stays`() = runTest {
+        val good = Phone(this).withDay().saved()
+        for (order in listOf(emptyList(), listOf("somewhere-else"), listOf(ART.id, ART.id))) {
+            val raw = OdysseyJson.encodeToString(StoredDay.serializer(), good.copy(draft = Draft(order, emptyMap())))
+            assertEquals(good, StoredDay.parse(raw), order.toString())
+        }
     }
 
     /** The JSON with one value in it replaced; numbers in the path are places in a list. */
@@ -289,7 +343,6 @@ class DayStoreTest {
             "no picks" to good.with("picks", to = JsonArray(emptyList())).toString(),
             "too many picks" to good.with("picks", to = JsonArray(List(9) { good.jsonObject["picks"]!!.jsonArray[0] })).toString(),
             "a time that is none" to good.with("day", "response", "stops", 0, "arrive", to = JsonPrimitive("noon")).toString(),
-            "a link that runs code" to good.with("picks", 0, "websiteUrl", to = JsonPrimitive("javascript:alert(1)")).toString(),
             "a reach that is not offered" to good.with("reach", "minutes", to = JsonPrimitive(7)).toString(),
             "a place that is nowhere" to good.with("place", "lat", to = JsonPrimitive(191.0)).toString(),
             "a date that is none" to good.with("when", to = JsonObject(mapOf("kind" to JsonPrimitive("at"), "local" to JsonPrimitive("soon")))).toString(),
@@ -366,7 +419,7 @@ class DayStoreTest {
     }
 
     @Test
-    fun `a file that does not fit is removed`() {
+    fun `what does not fit is removed`() {
         file.writeText("{\"version\":99}")
         assertNull(FileDayStore(file).load())
         assertFalse(file.exists())

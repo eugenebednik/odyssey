@@ -44,7 +44,6 @@ import com.eugenebednik.odyssey.theme.Divider
 import com.eugenebednik.odyssey.theme.ListRow
 import com.eugenebednik.odyssey.theme.Nocturne
 import com.eugenebednik.odyssey.theme.OdyButton
-import com.eugenebednik.odyssey.theme.OdyIcon
 import com.eugenebednik.odyssey.theme.OdyIcons
 import com.eugenebednik.odyssey.theme.OdyTextField
 import com.eugenebednik.odyssey.theme.OdyType
@@ -84,14 +83,21 @@ fun ShareSheet(app: AppModel<*>) {
             if (waits) "Working out the new times" else if (planner.linking) "Making the link" else "Send a link", onClick = { ask(planner::makeLink) },
             Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 10.dp), glow = true, icon = OdyIcons.link, enabled = !waits && !planner.linking,
         )
-        // Whoever has started a trip goes together already, and the day has a way to open it.
-        if (trips.trip?.youAreHost != true) {
+        // Whoever has started a trip goes together already.
+        val hosted = trips.hosted
+        if (hosted != null) {
+            val open = rememberAction { trips.open(hosted.code) }
+            ListRow("Open your group trip", detail = hosted.name, icon = OdyIcons.group, onClick = {
+                planner.closeSheet()
+                open()
+            })
+        } else {
             ListRow(
                 "Go together as a group", onClick = { planner.openSheet(if (trips.isSignedIn) Sheet.TripName else Sheet.SignIn) }, icon = OdyIcons.group, enabled = !waits,
                 detail = "Everyone sees this day and, if they want, each other on the map." + if (trips.isSignedIn) "" else " You sign in, they don't.",
             )
-            Divider()
         }
+        Divider()
         ListRow(
             "Save as PDF", onClick = { ask(planner::savePdf) }, icon = OdyIcons.file, enabled = !waits && !planner.exporting,
             detail = if (planner.exporting) "Making it. This takes a few seconds." else "To print, or to read without a signal.",
@@ -109,14 +115,14 @@ fun SignInSheet(app: AppModel<*>) {
     LaunchedEffect(app.trips.isSignedIn) { if (app.trips.isSignedIn) planner.openSheet(Sheet.TripName) }
     SheetBody("Sign in to start the trip", planner::closeSheet) {
         Sub("Only the person who starts a trip signs in. Your day stays right here.")
-        SignInButtons(app, Modifier.padding(top = 14.dp, bottom = 10.dp))
+        SignInButton(app, Modifier.padding(top = 14.dp, bottom = 10.dp))
         Small("I keep your name and email for the account.")
     }
 }
 
-/** The only two ways to sign in: Apple first, Google second, the same size, and both on every phone. */
+/** The one way to sign in on Android: Google, whose account the phone has already. */
 @Composable
-fun SignInButtons(app: AppModel<*>, modifier: Modifier = Modifier) {
+fun SignInButton(app: AppModel<*>, modifier: Modifier = Modifier) {
     val phone = LocalPhone.current
     // What a failed attempt said earlier is old by now.
     DisposableEffect(Unit) {
@@ -124,31 +130,32 @@ fun SignInButtons(app: AppModel<*>, modifier: Modifier = Modifier) {
         onDispose { app.trips.dismissError() }
     }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        for (provider in Phone.Provider.entries) ProviderButton(provider, enabled = !app.trips.busy, onClick = { phone.signIn(provider) })
+        GoogleButton(enabled = !app.trips.busy, onClick = phone::signInWithGoogle)
         (phone.signInProblem ?: app.trips.error)?.let { Wrong(it) }
+        // The iPhone and the website have a second way in, and its trips are found there.
+        Small("Signed up with Apple? Use the website for those trips.")
     }
 }
 
-/** What both providers ask for on a dark page: Apple's white button, and Google's dark one. */
+/** What Google asks for on a dark page. */
 @Composable
-private fun ProviderButton(provider: Phone.Provider, enabled: Boolean, onClick: () -> Unit) {
-    val apple = provider == Phone.Provider.Apple
+private fun GoogleButton(enabled: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(Nocturne.Radius.button)
     Row(
         Modifier
             .fillMaxWidth()
             .alpha(if (enabled) 1f else 0.55f)
             .clip(shape)
-            .background(if (apple) Color.White else GOOGLE_FILL)
-            .border(1.dp, if (apple) Color.White else GOOGLE_LINE, shape)
+            .background(GOOGLE_FILL)
+            .border(1.dp, GOOGLE_LINE, shape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .defaultMinSize(minHeight = 50.dp)
             .padding(horizontal = 16.dp, vertical = 7.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically,
     ) {
         // Google's mark, unaltered, as their branding requires.
-        if (apple) OdyIcon(OdyIcons.apple, Color.Black, size = 18.dp) else Image(painterResource(R.drawable.ic_google_mark), contentDescription = null, modifier = Modifier.size(18.dp.besideText()))
-        Text("Sign in with ${provider.name}", style = OdyType.body(15.5, FontWeight.Medium, if (apple) Color.Black else GOOGLE_TEXT), textAlign = TextAlign.Center)
+        Image(painterResource(R.drawable.ic_google_mark), contentDescription = null, modifier = Modifier.size(18.dp.besideText()))
+        Text("Sign in with Google", style = OdyType.body(15.5, FontWeight.Medium, GOOGLE_TEXT), textAlign = TextAlign.Center)
     }
 }
 

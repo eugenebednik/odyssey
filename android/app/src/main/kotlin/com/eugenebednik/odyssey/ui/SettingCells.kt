@@ -40,7 +40,7 @@ private class Cell(val sheet: Sheet, val name: String, val value: String, val pl
 @Composable
 fun SettingCells(planner: PlannerModel, modifier: Modifier = Modifier, day: Boolean = false) {
     // A time of one's own is amber; the words say it too.
-    val at = planner.whenCell
+    val at = if (day) planner.dayCell else planner.whenCell
     val cells = if (day) {
         listOf(Cell(Sheet.When, "When", at.text, at.planned), Cell(Sheet.Mode, "Getting around", planner.mode.label))
     } else {

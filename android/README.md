@@ -1,7 +1,7 @@
 # Odyssey — Android app
 
 Kotlin and Jetpack Compose (Android 8 and later) client for the Odyssey API: the same planner,
-group trips and shared plan links as the iPhone app, signing in with Apple or Google. Contract:
+group trips and shared plan links as the iPhone app, signing in with Google. Contract:
 `docs/api-contract.md`. Design: Nocturne, `design/README.md`.
 
 ```
@@ -11,8 +11,8 @@ android/
 │                PlanLinkModel, and AppModel, which joins them.
 │                No Android in it, so its tests run on any JVM in seconds.
 ├── app/         the Android app: Compose screens (one file each in ui/), Google Maps, fused
-│                location, signing in with Google (Credential Manager) and Apple (a browser
-│                tab), App Links, and the file the day is kept in
+│                location, signing in with Google (Credential Manager), App Links, and the
+│                file the day is kept in
 ├── gradle/      version catalog (libs.versions.toml) and the wrapper
 └── odyssey.example.properties
 ```
@@ -56,8 +56,8 @@ On an emulator, give it a position while the app is looking for one:
 CI runs all three, plus a debug build, on every pull request.
 
 The screen tests run on the JVM (Robolectric) against answers recorded from the local API with its
-mock providers (`app/src/test/resources/server/`). They show the placeholder map, so Google's map,
-the browser tab of Apple's sign-in and the phone's own menus still want a look on a real phone.
+mock providers (`app/src/test/resources/server/`). They show the placeholder map, so Google's map
+and the phone's own menus still want a look on a real phone.
 To see every screen, let them save pictures, upright, on its side, with text twice as large and on
 a tablet:
 
@@ -77,10 +77,8 @@ All optional for local work. See `odyssey.example.properties`:
   Google also requires an **Android** OAuth client for the package and each SHA-1, or it refuses
   the request; that client's ID is not used anywhere in the code.
 
-- `appleServicesId` — Apple's name for the website, public, with the live one as its default. Apple
-  has no kit for Android: the app opens Apple's page in a browser tab that hands the answer back to
-  it (an Auth Tab, so an up-to-date Chrome). That works only once the website's `assetlinks.json`
-  names this app's signing key, see below. Until then the button says so and points to Google.
+Google is the only way to sign in on Android. The API still knows Sign in with Apple, for the iPhone
+and the website; an account made with it, and its trips, are found there.
 
 Fingerprints: `./gradlew --no-configuration-cache :app:signingReport` for the debug and upload keys; Play Console → the
 app → Test and release → App integrity → App signing for Play's own.

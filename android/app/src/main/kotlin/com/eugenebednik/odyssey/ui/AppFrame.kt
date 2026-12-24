@@ -40,17 +40,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -207,9 +210,14 @@ fun AppFrame(
     val heading = remember { FocusRequester() }
     StepFocus(view.key, heading)
     val lists = rememberSaveableStateHolder()
-    val body = @Composable {
-        // Each list is where it was when it is on screen again.
-        lists.SaveableStateProvider(view.listKey) { view.body(rememberLazyListState()) }
+    val current by rememberUpdatedState(view)
+    // The same one in the column, in the middle and over the map: with what is typed in it, the phone
+    // can be turned.
+    val body = remember {
+        movableContentOf {
+            // Each list is where it was when it is on screen again.
+            lists.SaveableStateProvider(current.listKey) { current.body(rememberLazyListState()) }
+        }
     }
     fun Modifier.measured(name: String) = onGloballyPositioned { covers[name] = it.boundsInRoot() }
 
@@ -490,8 +498,15 @@ fun Modifier.stepHeading(): Modifier {
 
 @Composable
 private fun screenReaderIsOn(): Boolean {
-    val context = LocalContext.current
-    return remember(context) { context.getSystemService<AccessibilityManager>()?.isTouchExplorationEnabled == true }
+    val manager = LocalContext.current.getSystemService<AccessibilityManager>() ?: return false
+    var isOn by remember(manager) { mutableStateOf(manager.isTouchExplorationEnabled) }
+    // It can be turned on and off while Odyssey is open.
+    DisposableEffect(manager) {
+        val listener = AccessibilityManager.TouchExplorationStateChangeListener { isOn = it }
+        manager.addTouchExplorationStateChangeListener(listener)
+        onDispose { manager.removeTouchExplorationStateChangeListener(listener) }
+    }
+    return isOn
 }
 
 /** After each step, to its heading. */

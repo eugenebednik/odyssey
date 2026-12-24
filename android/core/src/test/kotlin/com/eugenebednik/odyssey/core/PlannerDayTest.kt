@@ -11,6 +11,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 
 // The day: making it, changing it by hand, and what is next. Twin of planner.test.ts.
@@ -73,14 +74,14 @@ class PlannerDayTest {
             DayTexts(
                 whenText = "Wed, Dec 23, 12:40 – 4:20${S}PM", summary = "3 stops, 40 min walking. 46°F, dark from 4:32${S}PM.",
                 leave = "Leave SoHo at 12:40${S}PM", leaveNote = null, back = "Back in SoHo at 4:20${S}PM",
-                backLeg = StopRow.LegText(10, 800.0, "10 min walk, 0.5 mi"), late = null, title = "SoHo, Dec 23",
+                backLeg = StopRow.LegText(10, 800.0, "10 min walk, 0.5 mi"), late = null, title = "A day out, Dec 23",
             ),
             t.planner.dayTexts,
         )
         val row = t.planner.stopRows[1]
         assertEquals(listOf(2, "2 – 3${S}PM", 60, "1 h here, open until 8${S}PM"), listOf(row.number, row.time, row.stay, row.stayText))
         assertEquals(StopRow.LegText(10, 800.0, "10 min walk, 0.5 mi"), row.leg)
-        assertEquals(listOf(false, null), listOf(row.dim, row.warning))
+        assertEquals(listOf(false, false, null), listOf(row.dim, row.done, row.warning))
         assertTrue(row.canGoEarlier && row.canGoLater && row.canStayLonger && row.canStayShorter)
         assertEquals(5, t.planner.path?.size)
         assertEquals(4, t.planner.mapPoints.size)
@@ -120,8 +121,11 @@ class PlannerDayTest {
     fun aFailedPlanKeepsTheOldDay() = runTest {
         val t = Phone(this).withDay()
         val day = t.planner.day
-        t.api.plan.failsOnce(offline())
+        t.planner.goTo(Screen.Pick)
+        t.pick(MARITIME)
         t.planner.setWhen(atTime("2026-12-24T10:00"))
+        t.api.plan.failsOnce(offline())
+        t.planner.openDay()
         t.settle()
         assertSame(day, t.planner.day)
         assertEquals(Problem("I couldn't plan your day.", "You seem to be offline.", boxed = true), t.planner.problem)
@@ -139,8 +143,8 @@ class PlannerDayTest {
         t.api.plan.failsOnce(offline())
         t.planner.startFromNow()
         t.settle()
-        assertIs<MainAction.Retry>(t.planner.mainAction)
-        t.planner.retry()
+        assertEquals("This day was to start at 12:40${S}PM.", t.planner.dayTexts?.late)
+        t.planner.message!!.retry!!()
         t.settle()
         assertEquals("${DATE}T13:40", t.planner.day!!.asked.localTimeString)
     }
@@ -292,7 +296,7 @@ class PlannerDayTest {
     }
 
     @Test
-    fun `stays go from 15 minutes to 8 hours`() = runTest {
+    fun `stays go from fifteen minutes to eight hours`() = runTest {
         val t = Phone(this).withDay()
         repeat(40) { t.planner.changeStay(ART.id, -15) }
         assertEquals(15 to false, t.planner.stopRows[0].let { it.stay to it.canStayShorter })
@@ -446,7 +450,7 @@ class PlannerDayTest {
         assertEquals("Directions back to SoHo", assertIs<MainAction.DirectionsBack>(t.planner.mainAction).text)
         // The next morning nobody is on the way back any more.
         t.pass(14 * 60)
-        assertEquals(MainAction.Share("Share this day"), t.planner.mainAction)
+        assertEquals(MainAction.NewDay("Plan a new day"), t.planner.mainAction)
     }
 
     @Test
@@ -467,7 +471,7 @@ class PlannerDayTest {
     }
 
     @Test
-    fun `before the day, the next thing is to share it`() = runTest {
+    fun `long before the day the next thing is to share it`() = runTest {
         val t = Phone(this).withDay()
         t.planner.setWhen(atTime("${DATE}T15:00"))
         t.settle()
@@ -532,7 +536,7 @@ class PlannerDayTest {
         assertNull(t.planner.handOver)
 
         val (title, plan) = t.api.link.asked[0]
-        assertEquals("SoHo, Dec 23", title)
+        assertEquals("A day out, Dec 23", title)
         assertEquals(listOf(DATE, TravelMode.Walk, NEW_YORK), listOf(plan.date, plan.mode, plan.timeZone))
         assertFalse(SOHO.lat.toString() in OdysseyJson.encodeToString(TripPlan.serializer(), plan))
         t.planner.makeLink()
@@ -578,4 +582,431 @@ class PlannerDayTest {
     }
 
     // endregion
+
+    // region When it is closed
+
+    /** All of a list is closed from 6 PM; on the 24th one opens again, on the 26th two. */
+    private val evening = Instant.parse("2026-12-24T01:00:00Z") // 8 PM in New York
+    private val gallery = ART.copy(id = "gallery", name = "Gallery", hours = makeHours().onDates("2026-12-24" to emptyList()))
+    private val library = ART.copy(id = "library", name = "Library", hours = makeHours().onDates("2026-12-24" to emptyList(), "2026-12-25" to emptyList()))
+    private val archive = library.copy(id = "archive", name = "Archive")
+    private val never = ART.copy(id = "never", name = "Never", hours = makeHours(emptyList()))
+    private fun bar(id: String) = ART.copy(id = id, name = id, hours = makeHours(listOf(window("18:00", "24:00"))))
+
+    private fun TestScope.withShut(vararg venues: Venue, now: Instant = evening, zone: String = NEW_YORK): Phone {
+        val t = Phone(this, zone = zone, now = now)
+        t.api.lists["closed"] = venues.toList()
+        return t.withList("closed")
+    }
+
+    @Test
+    fun whenEverythingIsClosedTheBarGoesToAnotherDay() = runTest {
+        val t = withShut(gallery, library, archive)
+        assertEquals(PickNote("These places are closed now.", "Choose a day"), t.planner.pickNote)
+        // One is open on the 25th, two on the 26th: a day needs two.
+        assertEquals(Bar(BarKind.AnotherDay, "See what's open Sat, Dec 26, 10${S}AM", glows = true), t.planner.bar)
+        t.planner.setWhen(When.At(t.planner.openAgain!!))
+        assertEquals("2026-12-26T10:00", t.planner.chosen.localTimeString)
+        assertTrue(t.planner.rows.all { it.canAdd })
+        assertEquals(PickNote("Hours are for Sat, Dec 26, 10${S}AM.", null), t.planner.pickNote)
+        assertEquals("Hours are now for Sat, Dec 26, 10${S}AM.", t.planner.announcement)
+        assertEquals(BarKind.None, t.planner.bar.kind)
+        assertEquals(1, t.api.search.asked.size)
+    }
+
+    @Test
+    fun `from a chosen evening it looks at the days after that, and one place is better than none`() = runTest {
+        val t = withShut(gallery, never, now = NOW)
+        t.planner.setWhen(atTime("2026-12-24T20:00"))
+        assertEquals(PickNote("Hours are for tomorrow, 8${S}PM. These places are closed then.", "Choose a day"), t.planner.pickNote)
+        assertEquals("2026-12-25T10:00", t.planner.openAgain?.localTimeString)
+    }
+
+    @Test
+    fun `a place that never opens leads to other words`() = runTest {
+        assertEquals(Bar(BarKind.None, "Choose another day, or try other words.", glows = false), withShut(never).planner.bar)
+    }
+
+    @Test
+    fun `with a day to go back to, that is what the bar does`() = runTest {
+        val t = Phone(this).withDay()
+        t.api.lists["closed"] = listOf(never)
+        t.planner.say("closed")
+        t.settle()
+        assertEquals(BarKind.Back, t.planner.bar.kind)
+    }
+
+    @Test
+    fun whenMostIsClosedAnotherDayIsOffered() = runTest {
+        val note = PickNote("Most of these are closed now. Planning ahead?", "Choose a day")
+        assertEquals(note, withShut(gallery, library, MARKET, bar("bar")).planner.pickNote)
+        // Here as well as far away, where the clock is another.
+        val far = withShut(gallery, library, bar("bar"), zone = LISBON_ZONE)
+        assertTrue(far.planner.zoneDiffers)
+        assertEquals(note, far.planner.pickNote)
+        assertNull(withShut(gallery, bar("b1"), bar("b2")).planner.pickNote)
+    }
+
+    @Test
+    fun closedPicksAreSaidBeforePlanning() = runTest {
+        val t = Phone(this).withList()
+        t.pick(ART, DESIGN, MARKET)
+        assertNull(t.planner.closedPicks)
+        t.planner.setWhen(atTime("2026-12-24T19:00"))
+        assertEquals("City Museum of Art is closed then.", t.planner.closedPicks)
+        t.planner.setWhen(atTime("2026-12-24T21:00"))
+        assertEquals("Your 3 places are closed then.", t.planner.closedPicks)
+        val late = Phone(this).withList()
+        late.pick(ART, MARITIME, MARKET)
+        late.pass(6 * 60)
+        assertEquals("2 of your 3 places are closed now.", late.planner.closedPicks)
+    }
+
+    @Test
+    fun aDayOfClosedPlacesOffersAnotherTime() = runTest {
+        val t = Phone(this).withList()
+        t.pick(ART, DESIGN)
+        t.planner.setWhen(atTime("2026-12-24T21:00"))
+        t.planner.openDay()
+        t.settle()
+        assertEquals(listOf<StopRow.Fix?>(StopRow.Fix.AnotherTime, StopRow.Fix.AnotherTime), t.planner.stopRows.map { it.warningFix })
+        assertEquals("Your 2 places are closed then. You can choose another time.", t.planner.announcement)
+        // One of them can be visited: then it is about that one.
+        t.planner.setWhen(atTime("2026-12-24T18:30"))
+        t.settle()
+        assertEquals(listOf(StopRow.Fix.Remove, null), t.planner.stopRows.map { it.warningFix })
+    }
+
+    @Test
+    fun aShortenedVisitOffersNoFix() = runTest {
+        val t = Phone(this).withList()
+        val short = "Closes at 2:00 PM, only 20 min after you get there."
+        t.api.plan.once { asked -> answerPlan(asked).let { plan -> plan.copy(stops = plan.stops.mapIndexed { i, stop -> if (i == 1) stop.copy(dwellMinutes = 20, warning = short) else stop }) } }
+        t.pick(ART, DESIGN)
+        t.planner.openDay()
+        t.settle()
+        assertEquals(short to null, t.planner.stopRows[1].let { it.warning to it.warningFix })
+    }
+
+    @Test
+    fun `what is open at the time asked for is not said to open later`() = runTest {
+        // Lunch from noon to 2, dinner from 6. The server waits for the evening, though it is open now.
+        val t = Phone(this).withList()
+        t.pick(ART.copy(id = "twice", hours = makeHours(listOf(window("12:00", "14:00"), window("18:00", "23:00")))), MARKET)
+        t.api.plan.once { asked -> answerPlan(asked).let { plan -> plan.copy(startTime = "17:50", stops = plan.stops.mapIndexed { i, stop -> if (i == 0) stop.copy(arrive = "18:00", depart = "19:00") else stop }) } }
+        t.planner.openDay()
+        t.settle()
+        assertNull(t.planner.dayTexts?.leaveNote)
+    }
+
+    // endregion
+
+    // region A day under way
+
+    @Test
+    fun aDayUnderWayGoesOnFromHere() = runTest {
+        // 12:50 to 1:50 PM, 2 to 3 PM, 3:10 to 4:10 PM.
+        val t = Phone(this).withDay()
+        t.planner.setOff()
+        t.pass(75) // 1:55 PM
+        assertEquals(
+            listOf(true to "12:50 – 1:50${S}PM, done", false to "2 – 3${S}PM", false to "3:10 – 4:10${S}PM"),
+            t.planner.stopRows.map { it.done to it.time },
+        )
+        t.planner.setDayMode(TravelMode.Drive)
+        t.settle()
+        assertEquals(listOf(DESIGN.id, MARKET.id), t.lastPlan.stops.map { it.id })
+        assertEquals("City Museum of Art is done, so I left it out." to "Put it back", t.planner.message?.let { it.text to it.action?.label })
+        assertEquals(listOf(DESIGN.name, MARKET.name), t.pickNames)
+        assertFalse(t.planner.dayChanged)
+        // It is under way still, whatever the clock says.
+        assertTrue(t.planner.day!!.started)
+
+        // The same for a place that is added: another stop is over by then.
+        t.pass(75)
+        t.planner.goTo(Screen.Pick)
+        t.pick(MARITIME)
+        t.planner.openDay()
+        t.settle()
+        assertEquals(listOf(MARKET.name, MARITIME.name), t.order)
+        assertEquals("Museum of Design is done, so I left it out.", t.planner.message?.text)
+    }
+
+    @Test
+    fun aStopThatWasLeftOutCanBePutBack() = runTest {
+        val t = Phone(this).withDay()
+        t.planner.setOff()
+        t.pass(145) // 3:05 PM: two are over
+        t.planner.setDayMode(TravelMode.Drive)
+        t.settle()
+        assertEquals("2 stops are done, so I left them out." to "Put them back", t.planner.message?.let { it.text to it.action?.label })
+        // By now the one that is left is over, too.
+        val putBack = t.planner.message!!.action!!
+        t.pass(75)
+        t.api.plan.failsOnce(offline())
+        putBack.run()
+        t.settle()
+        // They are asked for again, also the second time.
+        t.planner.retry()
+        t.settle()
+        assertEquals(3, t.order.size)
+        assertEquals(TravelMode.Drive, t.planner.day!!.response.mode)
+        assertNull(t.planner.message)
+    }
+
+    @Test
+    fun `nothing is left out of a day nobody set off for that begins anew or that is all over`() = runTest {
+        val idle = Phone(this).withDay()
+        idle.pass(75)
+        assertFalse(idle.planner.stopRows.any { it.done })
+        idle.planner.setDayMode(TravelMode.Drive)
+        idle.settle()
+        assertEquals(3, idle.order.size)
+
+        val anew = Phone(this).withDay()
+        anew.planner.setOff()
+        anew.pass(75)
+        anew.planner.startFromNow()
+        anew.settle()
+        assertEquals(3, anew.order.size)
+        assertFalse(anew.planner.day!!.started)
+
+        val over = Phone(this).withDay()
+        over.planner.setOff()
+        over.pass(4 * 60)
+        over.planner.setDayMode(TravelMode.Drive)
+        over.settle()
+        assertEquals(3, over.order.size)
+    }
+
+    @Test
+    fun `an order made by hand stays for what is left of it`() = runTest {
+        val t = Phone(this).withDay()
+        t.planner.goFirst(MARKET.id)
+        t.advance(PlannerModel.EDIT_WAIT_MS)
+        t.planner.setOff()
+        t.pass(75)
+        t.planner.setDayMode(TravelMode.Drive)
+        t.settle()
+        assertEquals(true to listOf(ART.id, DESIGN.id), t.lastPlan.let { it.keepOrder to it.stops.map { stop -> stop.id } })
+    }
+
+    @Test
+    fun aTimeThatHasPassedBecomesNow() = runTest {
+        val t = Phone(this).withList()
+        t.planner.setWhen(atTime("${DATE}T13:00"))
+        t.pick(ART, DESIGN)
+        t.pass(40) // 1:20 PM: a little late is still that time
+        t.planner.openDay()
+        t.settle()
+        assertEquals("${DATE}T13:00", t.planner.day!!.asked.localTimeString)
+        t.pass(1)
+        t.planner.setDayMode(TravelMode.Drive)
+        t.settle()
+        assertEquals("${DATE}T13:21", t.planner.day!!.asked.localTimeString)
+        assertEquals("1${S}PM has passed, so this is for now.", t.planner.message?.text)
+        // The same for a search.
+        val list = Phone(this).withList()
+        list.planner.setWhen(atTime("${DATE}T13:00"))
+        list.pass(45)
+        list.planner.say("lunch")
+        list.settle()
+        assertEquals("${DATE}T13:25", list.api.search.asked.last().localTime)
+        assertEquals("1${S}PM has passed, so this is for now.", list.planner.message?.text)
+    }
+
+    @Test
+    fun aStoppedPlanSaysSo() = runTest {
+        val t = Phone(this).withList()
+        t.pick(ART, DESIGN)
+        t.api.plan.neverOnce()
+        t.planner.openDay()
+        t.settle()
+        t.planner.stop()
+        t.settle()
+        assertEquals(Screen.Pick, t.planner.screen)
+        assertEquals("Stopped. Your 2 places are still here.", t.planner.message?.text)
+    }
+
+    @Test
+    fun aFailedNewTimePutsTheSettingBack() = runTest {
+        val t = Phone(this).withDay()
+        val day = t.planner.day
+        for (change in listOf<() -> Unit>({ t.planner.setWhen(atTime("2026-12-24T10:00")) }, { t.planner.setDayMode(TravelMode.Drive) })) {
+            t.api.plan.failsOnce(offline())
+            change()
+            t.settle()
+            assertSame(day, t.planner.day)
+            assertFalse(t.planner.dayChanged)
+            assertEquals(When.Now to TravelMode.Walk, t.planner.`when` to t.planner.mode)
+            // Its buttons are all there: it can be shared and changed as before.
+            assertTrue(t.planner.canEdit)
+            assertNull(t.planner.problem)
+            assertIs<MainAction.Directions>(t.planner.mainAction)
+            assertEquals("That change didn't work. You seem to be offline. Your day is as it was.", t.planner.message?.text)
+        }
+        // The same change once more.
+        t.planner.message!!.retry!!()
+        t.settle()
+        assertEquals(TravelMode.Drive, t.planner.day!!.response.mode)
+        assertNull(t.planner.message)
+    }
+
+    // endregion
+
+    // region When the day is
+
+    @Test
+    fun theDayCellSaysWhenTheDayStarts() = runTest {
+        val t = Phone(this).withDay()
+        t.pass(5)
+        assertEquals(WhenCell("Today, 12:40${S}PM", planned = false), t.planner.dayCell)
+        // On the list "Now" is now.
+        assertEquals("Now, 12:45${S}PM", t.planner.whenCell.text)
+        // Chosen, and not worked out yet.
+        val answer = t.api.plan.later()
+        t.planner.setWhen(atTime("2026-12-26T09:00"))
+        assertEquals(WhenCell("Sat, 9${S}AM", planned = true), t.planner.dayCell)
+        t.settle()
+        answer.complete(answerPlan(t.lastPlan))
+        t.settle()
+        // The day itself: it leaves later than asked, as the first place opens at ten.
+        assertEquals(WhenCell("Sat, Dec 26, 9:50${S}AM", planned = true), t.planner.dayCell)
+        t.pass(2 * 24 * 60)
+        assertEquals("Tomorrow, 9:50${S}AM", t.planner.dayCell.text)
+        t.pass(2 * 24 * 60)
+        assertEquals("Yesterday, 9:50${S}AM", t.planner.dayCell.text)
+    }
+
+    @Test
+    fun yesterdaysDayOffersANewOne() = runTest {
+        val t = Phone(this).withDay()
+        t.pass(11 * 60) // 11:40 PM: still the same date
+        assertFalse(t.planner.dayOver)
+        t.pass(60)
+        assertEquals("This day was yesterday.", t.planner.dayTexts?.late)
+        assertEquals(MainAction.NewDay("Plan a new day"), t.planner.mainAction)
+        t.planner.clearDay()
+        assertEquals(Screen.Say, t.planner.screen)
+        assertEquals("Your day is cleared.", t.planner.message?.text)
+        t.planner.undo()
+        t.planner.startFromNow()
+        t.settle()
+        assertEquals("2026-12-24", t.planner.day!!.response.date)
+        assertNull(t.planner.dayTexts?.late)
+    }
+
+    @Test
+    fun `a night out is not over at midnight`() = runTest {
+        val late = arrayOf(
+            ART.copy(id = "bar", hours = makeHours(listOf(window("18:00", "03:00")))), ART.copy(id = "club", hours = makeHours(listOf(window("20:00", "05:00")))),
+        )
+        // 22:40 in New York; the last stop is over at 1 AM, and they are back at 1:10.
+        val t = Phone(this, now = Instant.parse("2026-12-24T03:40:00Z")).withDay(*late)
+        t.pass(145) // 1:05 AM
+        assertFalse(t.planner.dayOver)
+        t.pass(5)
+        assertTrue(t.planner.dayOver)
+    }
+
+    @Test
+    fun aDayThatIsOverGoesWhenSomebodyComesBack() = runTest {
+        val t = Phone(this).withDay()
+        t.settle()
+        t.setNow(Instant.parse("2026-12-25T04:59:00Z"))
+        t.planner.backOnScreen()
+        assertNotNull(t.planner.day)
+        t.setNow(Instant.parse("2026-12-25T05:00:00Z"))
+        t.planner.backOnScreen()
+        t.settle()
+        assertEquals(listOf(null, emptyList<Venue>(), Screen.Say, null), listOf(t.planner.day, t.planner.picks, t.planner.screen, t.store.text))
+        // It is over: nobody has to be told, and nothing to undo.
+        assertNull(t.planner.message)
+        assertNull(t.planner.keptUntil)
+    }
+
+    @Test
+    fun theTitleDoesNotSayWhereTheDayStarts() = runTest {
+        val t = Phone(this).withDay()
+        assertEquals("SoHo", t.planner.placeName)
+        assertFalse("SoHo" in t.planner.dayTexts!!.title)
+        // The person's own page does say it.
+        assertTrue("SoHo" in t.planner.dayTexts!!.leave)
+    }
+
+    @Test
+    fun directionsKeepTheDevicesPositionOut() = runTest {
+        val t = Phone(this, PermissionState.Granted)
+        t.planner.say("museums")
+        t.settle()
+        t.pick(ART, DESIGN)
+        t.planner.openDay()
+        t.settle()
+        val (first, second) = t.planner.stopRows.map { query(it.directions) }
+        assertFalse("origin" in first)
+        assertEquals("${ART.location.lat},${ART.location.lng}", second["origin"])
+        assertFalse(HERE.lat.toString() in url(t.planner.mainAction))
+        // From a place somebody typed, the way there is what they want to see.
+        val typed = Phone(this).withDay()
+        assertEquals("${SOHO.lat},${SOHO.lng}", query(typed.planner.stopRows[0].directions)["origin"])
+        // Also on the day they have changed the place from.
+        typed.planner.goTo(Screen.Pick)
+        typed.planner.setPlace(MIDTOWN)
+        typed.settle()
+        assertEquals("${SOHO.lat},${SOHO.lng}", query(typed.planner.stopRows[0].directions)["origin"])
+    }
+
+    // endregion
+
+    @Test
+    fun whatWasCutOffWhileOdysseyWasAwayIsAskedAgain() = runTest {
+        val t = Phone(this).withList()
+        t.planner.togglePick(ART)
+        t.planner.togglePick(DESIGN)
+        val first = t.api.plan.later()
+        t.planner.openDay()
+        t.settle()
+        t.planner.offScreen()
+        first.completeExceptionally(lost())
+        t.settle()
+        assertEquals(DayWork.Making, t.planner.dayWork)
+        assertEquals(1, t.api.plan.asked.size)
+        t.planner.backOnScreen()
+        t.settle()
+        assertEquals(2, t.api.plan.asked.size)
+        assertNotNull(t.planner.day)
+
+        // Told only after it was back: the same.
+        val cut = t.api.search.later()
+        t.planner.say("lunch")
+        t.settle()
+        t.planner.offScreen()
+        t.planner.backOnScreen()
+        cut.completeExceptionally(lost())
+        t.settle()
+        assertEquals(Search.State.Ok, t.planner.current?.state)
+
+        // On screen all the time, it is said.
+        t.api.search.failsOnce(lost())
+        t.planner.say("museums")
+        t.settle()
+        assertTrue(t.planner.problem!!.text.startsWith("The connection was lost."))
+    }
+
+    @Test
+    fun whatIsStoppedWhileOdysseyIsAwayIsNotAskedAgain() = runTest {
+        val t = Phone(this).withList()
+        val cut = t.api.search.later()
+        val asked = t.api.search.asked.size
+        t.planner.say("lunch")
+        t.settle()
+        t.planner.offScreen()
+        cut.completeExceptionally(lost())
+        t.settle()
+        t.planner.stop()
+        t.planner.backOnScreen()
+        t.settle()
+        assertEquals(asked + 1, t.api.search.asked.size)
+        assertFalse(t.planner.searching)
+    }
 }

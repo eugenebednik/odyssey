@@ -5,6 +5,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.serialization.json.JsonObject
 
 // Twin of web/tests/unit/dayPlan.test.ts.
 class DayPlanningTest {
@@ -23,7 +24,7 @@ class DayPlanningTest {
     // region The times of a day
 
     @Test
-    fun `times only go forward`() {
+    fun `only go forward`() {
         assertEquals(
             listOf(DayPlanning.Span(1350, 1420), DayPlanning.Span(1435, 1490), DayPlanning.Span(1510, 1560)),
             DayPlanning.timeline(late),
@@ -63,11 +64,13 @@ class DayPlanningTest {
         val shared = DayPlanning.sharedDay(plan.copy(encodedPolyline = "abc"), NEW_YORK)
         assertEquals(
             TripPlan(
-                DATE, TravelMode.Walk, NEW_YORK,
+                DATE, TravelMode.Walk, NEW_YORK, plan.startTime,
                 plan.stops.map { TripStop(it.name, it.kind, it.location.lat, it.location.lng, it.arrive, it.depart) },
             ),
             shared,
         )
+        val sent = OdysseyJson.encodeToJsonElement(TripPlan.serializer(), shared) as JsonObject
+        assertEquals(setOf("date", "mode", "timeZone", "startTime", "stops"), sent.keys)
     }
 
     @Test
@@ -94,6 +97,13 @@ class DayPlanningTest {
         assertEquals(HoursStatus.ClosingSoon, DayPlanning.stopRequest(KITCHEN, at("${DATE}T23:00")).hours.status)
         assertEquals(PlanStopHours(HoursStatus.Unknown, false, emptyList()), DayPlanning.stopRequest(PARK, noon).hours)
         assertNull(DayPlanning.stopRequest(PARK, noon).address)
+    }
+
+    @Test
+    fun `a place that never closes, shut on that day, is not sent as always open`() {
+        val always = ART.copy(hours = makeHours(listOf(window("00:00", "24:00"))).copy(alwaysOpen = true).onDates("2026-12-24" to emptyList()))
+        assertEquals(HoursStatus.Open to true, DayPlanning.stopRequest(always, noon).hours.let { it.status to it.alwaysOpen })
+        assertEquals(PlanStopHours(HoursStatus.Closed, false, emptyList()), DayPlanning.stopRequest(always, at("2026-12-24T12:00")).hours)
     }
 
     @Test

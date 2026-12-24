@@ -3,7 +3,6 @@ package com.eugenebednik.odyssey
 import android.app.Activity
 import android.app.Application
 import android.text.format.DateFormat
-import androidx.browser.auth.AuthTabIntent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -17,7 +16,6 @@ import com.eugenebednik.odyssey.core.Message
 import com.eugenebednik.odyssey.core.PermissionState
 import com.eugenebednik.odyssey.core.TimeFormat
 import com.eugenebednik.odyssey.services.AppConfig
-import com.eugenebednik.odyssey.services.AppleSignIn
 import com.eugenebednik.odyssey.services.FusedLocationProvider
 import com.eugenebednik.odyssey.services.GoogleSignIn
 import com.eugenebednik.odyssey.services.Identity
@@ -30,7 +28,6 @@ import com.eugenebednik.odyssey.services.SignInFailure
 import com.eugenebednik.odyssey.services.dayFile
 import com.eugenebednik.odyssey.services.fusedLocationWatch
 import com.eugenebednik.odyssey.ui.LegalPage
-import com.eugenebednik.odyssey.ui.Phone
 import kotlinx.coroutines.launch
 
 /**
@@ -42,7 +39,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val api = ApiClient(AppConfig.apiBaseUrl, accountStore = KeystoreTokenStore(application))
     private val tripStore = SharedPreferencesTrips(application)
     private val google = GoogleSignIn()
-    private val apple = AppleSignIn()
     val locationPermission = LocationPermission()
     val legal = LegalModel(api, SharedPreferencesLegalStore(application))
 
@@ -86,16 +82,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var signInProblem: String? by mutableStateOf(null)
         private set
 
-    /** Apple's page is open in the browser for this attempt. */
-    private var attempt: AppleSignIn.Attempt? = null
-
-    private fun signIn(provider: Phone.Provider, ask: suspend () -> Identity) {
+    fun signInWithGoogle(activity: Activity) {
         signInProblem = null
         app.trips.dismissError()
         viewModelScope.launch {
             try {
-                val identity = ask()
-                app.trips.signIn(provider.wire, identity.idToken, identity.displayName)
+                val identity = if (AppConfig.googleWebClientId.isEmpty() && AppConfig.hasMockIdentity) MOCK else google.signIn(activity)
+                app.trips.signIn("google", identity.idToken, identity.displayName)
             } catch (_: SignInFailure.Cancelled) {
                 // Backing out is a choice.
             } catch (failure: SignInFailure) {
@@ -103,37 +96,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-
-    fun signInWithGoogle(activity: Activity) = signIn(Phone.Provider.Google) {
-        if (AppConfig.googleWebClientId.isEmpty() && AppConfig.hasMockIdentity) mock(Phone.Provider.Google) else google.signIn(activity)
-    }
-
-    /** [open] shows Apple's page in the browser that is named. The answer comes to [appleAnswered]. */
-    fun signInWithApple(activity: Activity, open: (AppleSignIn.Attempt, browser: String) -> Unit) {
-        if (AppConfig.hasMockIdentity) return signIn(Phone.Provider.Apple) { mock(Phone.Provider.Apple) }
-        signInProblem = null
-        app.trips.dismissError()
-        try {
-            val browser = AppleSignIn.browser(activity) ?: throw SignInFailure.Because(AppleSignIn.NEEDS_CHROME)
-            open(apple.begin().also { attempt = it }, browser)
-        } catch (failure: SignInFailure) {
-            signInProblem = failure.message
-        }
-    }
-
-    fun appleAnswered(resultCode: Int, answer: String?) {
-        // None: the system closed the app while Apple's page was open. There is nothing to check the
-        // answer against, so it is not used.
-        val asked = attempt ?: return
-        attempt = null
-        signIn(Phone.Provider.Apple) {
-            if (resultCode != AuthTabIntent.RESULT_OK || answer == null) throw AppleSignIn.failure(resultCode)
-            apple.finish(asked, answer)
-        }
-    }
-
-    /** What the API of a development machine takes for a sign-in. */
-    private fun mock(provider: Phone.Provider) = Identity("mock:${provider.wire}-local:local@example.com:Traveller", null)
 
     // endregion
 
@@ -158,4 +120,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // endregion
+
+    private companion object {
+        /** What the API of a development machine takes for a sign-in. */
+        val MOCK = Identity("mock:google-local:local@example.com:Traveller", null)
+    }
 }

@@ -103,8 +103,9 @@ object HoursLogic {
             closes = closes?.let { if (it == DAY) "24:00" else clockText(it) },
         )
 
-        if (hours.alwaysOpen) return status(StatusKind.Open)
-        val windows = windowsOn(hours, date) ?: return status(StatusKind.Unknown)
+        // The date's own hours come first: a place that never closes can be shut on a holiday.
+        val windows = windowsOn(hours, date) ?: return status(if (hours.alwaysOpen) StatusKind.Open else StatusKind.Unknown)
+        if (hours.alwaysOpen && spans(windows).any { it.open == 0 && it.close >= DAY }) return status(StatusKind.Open)
 
         // The night before can still be going on: a bar that closes at 2 is open at 1.
         val lastNight = spans(neighbour(hours, date, -1))

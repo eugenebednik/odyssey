@@ -72,7 +72,7 @@ fun WhereScreen(planner: PlannerModel, state: LazyListState, onBack: () -> Unit)
             Sub(
                 when {
                     planner.choices != null -> "There is more than one."
-                    planner.isBlocked -> "Your phone isn't sharing your location. That's fine: a place works just as well. I'll look for \"$words\" there."
+                    planner.isBlocked -> "Your ${LocalPhone.current.word} isn't sharing your location. That's fine: a place works just as well. I'll look for \"$words\" there."
                     else -> "I'll look for \"$words\" around there."
                 },
                 Modifier.padding(top = 6.dp, bottom = 14.dp),
@@ -91,12 +91,14 @@ fun WhereForm(planner: PlannerModel) {
     // What was typed for the place there is now is no answer to where to look next.
     val state = rememberTextFieldState(if (planner.placeError != null || planner.choices != null) planner.typed else "")
     val focus = rememberFocus()
+    val word = LocalPhone.current.word
     var another by rememberSaveable { mutableStateOf(false) }
 
     val blocked = planner.isBlocked
     val noFix = planner.placeError?.kind == PlaceError.Kind.NoFix
-    // The field comes first when the phone cannot tell, or has told already.
-    val fieldOnly = blocked || noFix || (planner.place != null && planner.placeSource == PlaceSource.Device)
+    // The field comes first when the phone cannot tell, or has told already. Told before Odyssey was
+    // closed, they can be somewhere else by now.
+    val fieldOnly = blocked || noFix || (planner.place != null && planner.placeSource == PlaceSource.Device && planner.here != null)
     val fieldGlows = fieldOnly || state.text.isNotBlank()
     val asks = planner.choices == null && planner.locating == Locating.No
 
@@ -125,7 +127,7 @@ fun WhereForm(planner: PlannerModel) {
         } else if (planner.locating != Locating.No) {
             Strip(
                 buildAnnotatedString {
-                    append("Finding you. If your phone asks, choose ")
+                    append("Finding you. If your $word asks, choose ")
                     withStyle(SpanStyle(fontWeight = FontWeight.Medium)) { append("Allow") }
                     append(".")
                 },
@@ -138,7 +140,7 @@ fun WhereForm(planner: PlannerModel) {
         } else {
             if (!fieldOnly) {
                 OdyButton("Use my location", planner::useDevice, Modifier.fillMaxWidth(), glow = !fieldGlows, icon = OdyIcons.target)
-                Small("Your phone asks first. I use it to search and don't keep it.", Modifier.padding(bottom = 10.dp))
+                Small("Your $word asks first. I use it to search. If you make a day, its start stays only on this $word.", Modifier.padding(bottom = 10.dp))
             }
             val label = if (fieldOnly) "City, area or address" else "Or type a place"
             Text(label, style = OdyType.small, modifier = Modifier.clearAndSetSemantics { })

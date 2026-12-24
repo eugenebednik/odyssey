@@ -70,7 +70,8 @@ class PlanLinkModel(
      * The time zone at the first stop. A link does not store one, and which stop is next is decided
      * by the clock there. Null = not known: the phone's clock stands in.
      */
-    private var zone: String? by mutableStateOf(null)
+    var zone: String? by mutableStateOf(null)
+        private set
     private var clock: Instant by mutableStateOf(now())
     private var generation = 0
 
@@ -100,10 +101,14 @@ class PlanLinkModel(
         }
     }
 
+    /** It is that day, by the clock at the place. */
+    private fun isOn(plan: TripPlan): Boolean =
+        plan.date != null && DayPlanning.minutesInto(plan.date, localNow) >= 0 && !DayPlanning.hasPassed(plan.date, plan.stops, localNow)
+
     /** On the day itself the way to the next stop; else a day of one's own. */
     val mainAction: MainAction
         get() {
-            val plan = link?.plan?.takeIf { it.date == localNow.dateKey } ?: return MainAction.PlanOwn()
+            val plan = link?.plan?.takeIf(::isOn) ?: return MainAction.PlanOwn()
             val index = nextIndex ?: return MainAction.PlanOwn()
             val stop = plan.stops[index]
             return MainAction.Directions(

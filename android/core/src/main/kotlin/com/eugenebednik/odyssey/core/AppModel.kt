@@ -57,16 +57,18 @@ class AppModel<Api>(
         if (onScreen) return
         onScreen = true
         val first = !planner.ready
+        if (first) trips.begin()
         planner.start()
         if (first) listen()
+        planner.backOnScreen()
         ticking = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             while (true) {
                 planner.tick()
+                trips.tick()
                 links.tick()
                 delay(TICK_MS)
             }
         }
-        if (planner.placeSource == PlaceSource.Device && planner.here != null) planner.follow()
         followInTrip()
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             if (first) trips.restore()
@@ -82,7 +84,7 @@ class AppModel<Api>(
         if (!onScreen) return
         onScreen = false
         ticking?.cancel()
-        planner.unfollow()
+        planner.offScreen()
         trips.offScreen()
     }
 
@@ -102,13 +104,14 @@ class AppModel<Api>(
         // are somewhere; and again once they are somewhere else.
         scope.launch { snapshotFlow { planner.here }.collect { trips.keepRoute() } }
         scope.launch {
-            snapshotFlow { trips.trip to trips.viewing }.collect { (trip, _) ->
-                // What the group sees, for "Send the new day to the group". Only the host is asked to.
-                planner.groupPlan = trip?.takeIf { it.youAreHost }?.let { GroupPlan(it.sharedPlan?.plan) }
-                followInTrip()
-            }
+            // What the group sees, for "Send the new day to the group". Only the host is asked to.
+            snapshotFlow { trips.hosted }.collect { trip -> planner.groupPlan = trip?.let { GroupPlan(it.sharedPlan?.plan) } }
         }
+        scope.launch { snapshotFlow { trips.trip to trips.viewing }.collect { followInTrip() } }
     }
+
+    /** The one message strip. What is about the person's own day is not said over a sent day or a group trip. */
+    val message: Message? get() = planner.message?.takeUnless { it.own && (links.openId != null || trips.viewing) }
 
     /** Seeing a trip is reason enough to know the way to it, but not to ask for the location: only where that is allowed already. */
     private fun followInTrip() {

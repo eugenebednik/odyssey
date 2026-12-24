@@ -40,7 +40,6 @@ import com.eugenebednik.odyssey.theme.Nocturne
 import com.eugenebednik.odyssey.theme.OdyIcon
 import com.eugenebednik.odyssey.theme.OdyIcons
 import com.eugenebednik.odyssey.theme.OdyType
-import com.eugenebednik.odyssey.theme.halo
 import com.eugenebednik.odyssey.theme.textBreaks
 
 private val STEPS = listOf(Screen.Say to "Say it", Screen.Pick to "Pick places", Screen.Day to "Your day")
@@ -132,7 +131,6 @@ private fun Step(number: Int, name: String, now: Boolean, done: Boolean, onClick
         } else {
             Box(
                 Modifier
-                    .then(if (now) Modifier.halo(Nocturne.accent(0.45f), 8.dp, 11.dp) else Modifier)
                     .defaultMinSize(20.dp, 20.dp)
                     .border(1.25.dp, if (now) Nocturne.accent else Nocturne.line, CircleShape),
                 contentAlignment = Alignment.Center,

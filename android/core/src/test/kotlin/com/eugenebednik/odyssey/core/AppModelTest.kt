@@ -93,7 +93,7 @@ class AppModelTest {
     }
 
     @Test
-    fun `asks who is signed in once, however often it comes to the front, and not for the location`() = runTest {
+    fun `asks who is signed in but not for the location and opens no trip`() = runTest {
         val t = Bench(this, api = FakeServer(trips = FakeTripApi(isSignedIn = true)))
         repeat(3) {
             t.show()
@@ -123,7 +123,7 @@ class AppModelTest {
     }
 
     @Test
-    fun `the clock on screen moves while the app is seen`() = runTest {
+    fun `the clock goes on while it is seen`() = runTest {
         val t = Bench(this)
         t.show()
         t.advance(30_000)
@@ -143,7 +143,7 @@ class AppModelTest {
     // region The pin and the screen
 
     @Test
-    fun `follows the person while the app is seen, and not a moment longer`() = runTest {
+    fun `the pin follows the person while it is seen and not a moment longer`() = runTest {
         val t = Bench(this)
         t.show()
         t.planner.useDevice()
@@ -163,7 +163,7 @@ class AppModelTest {
     }
 
     @Test
-    fun `in a trip too, but only where the location is allowed already`() = runTest {
+    fun `in a trip the pin follows too but only where the location is allowed already`() = runTest {
         val t = inTrip(PermissionState.Prompt)
         assertEquals(0, t.watching)
         t.app.permissionChanged(PermissionState.Granted)
@@ -178,7 +178,7 @@ class AppModelTest {
     @Test
     fun `the way to the group is asked for as soon as the phone says where it is`() = runTest {
         val stop = TripStop("Market Hall", "Food hall", 40.726276, -73.999308, "13:00", "14:00")
-        val t = inTrip(trip = makeTrip().copy(sharedPlan = SharedPlan("SoHo, Dec 23", "Ana", "2026-12-23T16:20:00Z", TripPlan(DATE, TravelMode.Walk, NEW_YORK, listOf(stop)))))
+        val t = inTrip(trip = makeTrip().copy(sharedPlan = SharedPlan("SoHo, Dec 23", "Ana", "2026-12-23T16:20:00Z", TripPlan(DATE, TravelMode.Walk, NEW_YORK, stops = listOf(stop)))))
         assertNull(t.trips.card?.way)
         t.location.moveTo(HERE)
         t.settle()
@@ -192,7 +192,7 @@ class AppModelTest {
     // region Sharing and the screen
 
     @Test
-    fun `stops when the app is hidden and goes on when it is back, if it was turned on here`() = runTest {
+    fun `sharing stops off screen and goes on when it is back if it was turned on here`() = runTest {
         val t = inTrip()
         t.trips.startSharing()
         t.location.moveTo(HERE)
@@ -230,10 +230,10 @@ class AppModelTest {
     }
 
     @Test
-    fun `never starts by itself, and looks at once at what the others see`() = runTest {
+    fun `sharing never starts by itself and what the others see is looked at at once`() = runTest {
         // From before the app was closed.
         val t = inTrip { place(HERE) }
-        assertEquals(SwitchState.On, t.trips.switchState)
+        assertEquals(SwitchState.Old, t.trips.switchState)
         t.app.leftScreen()
         // Too old to be shown by now.
         t.api.trips.goQuiet()
@@ -283,7 +283,7 @@ class AppModelTest {
     // region Links, back, and the map
 
     @Test
-    fun `a link opens over whatever is there, one at a time`() = runTest {
+    fun `a link opens what it is for and the map shows that`() = runTest {
         val t = inTrip()
         assertTrue(t.trips.viewing)
         assertTrue(t.open("odyssey://p/$PLAN_ID"))
@@ -299,7 +299,7 @@ class AppModelTest {
     }
 
     @Test
-    fun `Back takes what lies on top, and leaves the app from the first screen only`() = runTest {
+    fun `back takes what lies on top first and a trip goes on`() = runTest {
         val t = inTrip()
         t.trips.leaveView()
         t.planDay()
@@ -344,7 +344,7 @@ class AppModelTest {
     fun `everyone in a trip is on its map, and the stops`() = runTest {
         val at = Coordinate(40.7301, -73.9923)
         val ben = BEN_MEMBER.copy(sharing = true, position = TripPosition(at.lat, at.lng, 8, "2026-12-23T17:39:00Z"))
-        val plan = TripPlan(DATE, TravelMode.Walk, NEW_YORK, listOf(TripStop("Art", null, 40.727838, -73.995807, "10:00", "11:00"), TripStop("Market", null, 40.726276, -73.999308, "13:00", "14:00")))
+        val plan = TripPlan(DATE, TravelMode.Walk, NEW_YORK, stops = listOf(TripStop("Art", null, 40.727838, -73.995807, "10:00", "11:00"), TripStop("Market", null, 40.726276, -73.999308, "13:00", "14:00")))
         val t = inTrip(trip = makeTrip().copy(members = listOf(ANA_MEMBER, ben), sharedPlan = SharedPlan("SoHo, Dec 23", "Ana", "2026-12-23T16:20:00Z", plan)))
         t.location.moveTo(HERE)
         t.settle()
@@ -356,6 +356,79 @@ class AppModelTest {
         assertNull(scene.focus)
         t.trips.showStop(0)
         assertEquals("stop-0", t.app.mapScene(compact = true)?.focus)
+    }
+
+    // endregion
+
+    // region Off screen, and coming back
+
+    @Test
+    fun anAnswerThatComesOffScreenStartsNothing() = runTest {
+        val trips = FakeTripApi(isSignedIn = true)
+        val t = Bench(this, api = FakeServer(trips = trips), passes = MemoryPasses().apply { all[CODE] = "pass-1" })
+        val account = trips.me.later()
+        val fix = t.location.fix.later()
+        val trip = trips.trip.later()
+        t.show()
+        t.planner.useDevice()
+        t.open("https://odyssey.example/t/$CODE")
+        t.app.leftScreen()
+        account.complete(ANA)
+        fix.complete(HERE)
+        trip.complete(trips.server)
+        t.settle()
+        assertEquals(PlaceSource.Device, t.planner.placeSource)
+        assertEquals(CODE, t.trips.trip?.code)
+        assertEquals(0, t.watching)
+        val asked = trips.trip.asked.size
+        t.advance(60_000)
+        assertEquals(asked, trips.trip.asked.size)
+
+        // Back again, all of it goes on.
+        t.show()
+        t.advance(TripModel.PING_INTERVAL_MS)
+        assertTrue(t.watching > 0)
+        assertTrue(trips.trip.asked.size > asked)
+    }
+
+    @Test
+    fun `a day that is over is gone when somebody comes back to an app that was never closed`() = runTest {
+        val t = Bench(this)
+        t.show()
+        t.planDay()
+        t.app.leftScreen()
+        t.advance(2 * 24 * 3_600_000L)
+        t.show()
+        assertNull(t.planner.day)
+        assertNull(t.store.text)
+        assertEquals(Screen.Say, t.planner.screen)
+    }
+
+    @Test
+    fun `a host's day still belongs to their trip afterwards`() = runTest {
+        val passes = MemoryPasses()
+        val first = Bench(this, passes = passes)
+        first.show()
+        first.planDay()
+        first.trips.create("SoHo, Dec 23")
+        first.settle()
+        val again = Bench(this, store = first.store, api = first.api, passes = passes)
+        again.show()
+        assertEquals(KnownTrip(CODE, "SoHo, Dec 23"), again.trips.running)
+        assertEquals(MainAction.SendToGroup("Send the new day to the group"), again.planner.mainAction)
+    }
+
+    @Test
+    fun aMessageAboutTheDayStaysOnTheSteps() = runTest {
+        val t = inTrip()
+        t.planner.tell(Message("Your day is cleared.", own = true))
+        assertNull(t.app.message)
+        t.trips.leaveView()
+        assertEquals("Your day is cleared.", t.app.message?.text)
+        // What the trip says is no part of the day.
+        t.planner.tell(Message("You are signed out."))
+        t.open("https://odyssey.example/t/$CODE")
+        assertEquals("You are signed out.", t.app.message?.text)
     }
 
     // endregion

@@ -6,16 +6,17 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.browser.auth.AuthTabIntent
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.runtime.CompositionLocalProvider
@@ -29,8 +30,6 @@ import androidx.lifecycle.viewModelScope
 import com.eugenebednik.odyssey.core.HandOver
 import com.eugenebednik.odyssey.core.Message
 import com.eugenebednik.odyssey.core.Sheet
-import com.eugenebednik.odyssey.services.AppConfig
-import com.eugenebednik.odyssey.services.AppleSignIn
 import com.eugenebednik.odyssey.services.hasLocationPermission
 import com.eugenebednik.odyssey.services.locationIsOn
 import com.eugenebednik.odyssey.theme.Nocturne
@@ -40,6 +39,7 @@ import com.eugenebednik.odyssey.ui.LocalAppScope
 import com.eugenebednik.odyssey.ui.LocalPhone
 import com.eugenebednik.odyssey.ui.Phone
 import com.eugenebednik.odyssey.ui.RootScreen
+import com.eugenebednik.odyssey.ui.word
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -53,7 +53,8 @@ class MainActivity : ComponentActivity(), Phone {
     private val model: AppViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        // Always light on dark: Odyssey is dark, whatever the phone's own theme is.
+        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         super.onCreate(savedInstanceState)
         // Which app was chosen is not looked at, only that one was.
         ContextCompat.registerReceiver(this, chosen, IntentFilter(CHOSEN), ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -168,7 +169,7 @@ class MainActivity : ComponentActivity(), Phone {
         }
     }
 
-    private fun nothingToOpenWith() = model.app.planner.tell(Message("This phone has no app that can open that. Install a browser, then try again.", seconds = 10))
+    private fun nothingToOpenWith() = model.app.planner.tell(Message("This $word has no app that can open that. Install a browser, then try again.", seconds = 10))
 
     // endregion
 
@@ -232,21 +233,9 @@ class MainActivity : ComponentActivity(), Phone {
 
     // endregion
 
-    // region Signing in
-
-    /** Registered with the activity, so that the answer finds it again after a rotation. */
-    private val applePage = AuthTabIntent.registerActivityResultLauncher(this) { model.appleAnswered(it.resultCode, it.resultUri?.toString()) }
-
-    override fun signIn(provider: Phone.Provider) = when (provider) {
-        Phone.Provider.Google -> model.signInWithGoogle(this)
-        Phone.Provider.Apple -> model.signInWithApple(this) { attempt, browser ->
-            AuthTabIntent.Builder().build().apply { intent.setPackage(browser) }.launch(applePage, attempt.url.toUri(), AppConfig.WEB_HOST, AppleSignIn.PATH)
-        }
-    }
+    override fun signInWithGoogle() = model.signInWithGoogle(this)
 
     override val signInProblem: String? get() = model.signInProblem
-
-    // endregion
 
     private companion object {
         const val CHOSEN = "com.eugenebednik.odyssey.LINK_SENT"

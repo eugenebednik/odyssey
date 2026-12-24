@@ -44,12 +44,15 @@ fun MenuScreen(app: AppModel<*>, onPage: (LegalPage) -> Unit) {
         Column(verticalArrangement = Arrangement.spacedBy(22.dp)) {
             // Not the one that is on screen under the menu: its line would lead nowhere.
             val others = trips.trips.filterNot { trips.viewing && it.code == trips.trip?.code }
+            // The one opened last, while nothing more than its name is known.
+            val opened = trips.opened?.takeIf { last -> !trips.viewing && trips.trips.none { it.code == last.code } }
             val left = trips.left?.takeIf { gone -> trips.trips.none { it.code == gone.code } }
-            if (others.isNotEmpty() || left != null) {
+            if (others.isNotEmpty() || opened != null || left != null) {
                 Group("Your group trips") {
                     for (trip in others) {
                         TripLine(app, trip.code, trip.name, "${Format.plural(trip.members.size, "person", "people")}${untilText(trip)}")
                     }
+                    if (opened != null) TripLine(app, opened.code, opened.name, null)
                     if (left != null) TripLine(app, left.code, left.name, "You left this trip. You can join again.")
                 }
             }
@@ -81,7 +84,7 @@ private fun Group(title: String, content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun TripLine(app: AppModel<*>, code: String, name: String, detail: String) {
+private fun TripLine(app: AppModel<*>, code: String, name: String, detail: String?) {
     val open = rememberAction { app.trips.open(code) }
     ListRow(name, detail = detail, icon = OdyIcons.group, onClick = {
         app.planner.closeSheet()
@@ -98,23 +101,24 @@ private fun Account(app: AppModel<*>) {
     val planner = app.planner
     val trips = app.trips
     val account = trips.account
+    val word = LocalPhone.current.word
     if (account == null) {
         Group("Sign in") {
             Sub("Only needed to start a group trip.", Modifier.padding(bottom = 10.dp))
-            SignInButtons(app)
+            SignInButton(app)
         }
         return
     }
     Group("Your account") {
-        val provider = Phone.Provider.entries.firstOrNull { it.wire == account.provider }
-        Sub(if (provider != null) "${account.displayName}, signed in with ${provider.name}" else account.displayName)
+        // "google", or "apple" of whoever signed in before Android had one way only.
+        Sub("${account.displayName}, signed in with ${account.provider.replaceFirstChar(Char::uppercase)}")
         LinkButton("Sign out", onClick = {
             val inTrip = trips.trip != null
             trips.signOut()
-            planner.tell(Message(if (inTrip) "You are signed out. Your group trip is closed on this phone." else "You are signed out.", seconds = 6))
+            planner.tell(Message(if (inTrip) "You are signed out. Your group trip is closed on this $word." else "You are signed out.", seconds = 6))
         })
         // Somebody else may have this phone next.
-        if (planner.keptUntil != null) Small("This also clears the day kept on this ${LocalPhone.current.word}.")
+        if (planner.keptUntil != null) Small("This also clears the day kept on this $word.")
         LinkButton("Delete my account", onClick = { planner.openSheet(Sheet.DeleteAccount) })
     }
 }

@@ -30,7 +30,8 @@ interface Phone {
     /** To the phone's share menu. */
     fun send(text: String)
 
-    fun signIn(provider: Provider)
+    /** The one way to sign in on Android. */
+    fun signInWithGoogle()
 
     /** Why the last attempt to sign in came to nothing, before the API was asked. */
     val signInProblem: String?
@@ -40,8 +41,6 @@ interface Phone {
 
     /** "Kept on this phone" */
     val isTablet: Boolean
-
-    enum class Provider(val wire: String) { Apple("apple"), Google("google") }
 }
 
 val LocalPhone = staticCompositionLocalOf<Phone> { error("No phone provided") }

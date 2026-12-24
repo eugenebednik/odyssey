@@ -2,7 +2,7 @@ package com.eugenebednik.odyssey.services
 
 import android.content.SharedPreferences
 import com.eugenebednik.odyssey.core.ApiClient
-import com.eugenebednik.odyssey.core.LeftTrip
+import com.eugenebednik.odyssey.core.KnownTrip
 import com.eugenebednik.odyssey.core.LegalContent
 import com.eugenebednik.odyssey.core.LegalModel
 import com.eugenebednik.odyssey.core.Prefs
@@ -118,8 +118,8 @@ class StoresTest {
         assertNull(trips.pass("ABC123"))
 
         assertNull(trips.left())
-        trips.remember(LeftTrip("ABC123", "Lisbon weekend"))
-        assertEquals(LeftTrip("ABC123", "Lisbon weekend"), trips.left())
+        trips.remember(KnownTrip("ABC123", "Lisbon weekend"))
+        assertEquals(KnownTrip("ABC123", "Lisbon weekend"), trips.left())
         prefs.edit().putString("odyssey.left-trip", "{broken").apply()
         assertNull(trips.left())
         trips.remember(null)

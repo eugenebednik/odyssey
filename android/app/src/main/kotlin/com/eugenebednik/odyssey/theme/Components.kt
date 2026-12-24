@@ -101,8 +101,9 @@ fun AccentHairline(modifier: Modifier = Modifier) {
 
 /**
  * A soft halo around a shape, and nothing inside it: the glow the design asks for instead of fills.
+ * It is for the one next thing to press. Whatever else is accent has a line and no halo.
  */
-fun Modifier.halo(color: Color, radius: Dp, cornerRadius: Dp): Modifier = drawBehind {
+fun Modifier.halo(color: Color, radius: Dp, cornerRadius: Dp): Modifier = semantics { this[Glows] = true }.drawBehind {
     val corner = cornerRadius.toPx()
     val inside = Path().apply { addRoundRect(RoundRect(0f, 0f, size.width, size.height, CornerRadius(corner))) }
     clipPath(inside, ClipOp.Difference) {
@@ -120,7 +121,7 @@ fun Modifier.halo(color: Color, radius: Dp, cornerRadius: Dp): Modifier = drawBe
 
 private const val STEPS = 8
 
-/** Marks the one thing on a screen that glows. Read by the tests, which allow only one. */
+/** Set by every [halo]. Read by the tests, which allow only one on a screen. */
 val Glows = SemanticsPropertyKey<Boolean>("Glows")
 
 // endregion
@@ -204,7 +205,6 @@ fun OdyButton(
             .then(if (plain) Modifier else Modifier.border(1.dp, if (lit) Nocturne.accent else if (danger) Nocturne.warning.copy(alpha = 0.5f) else Nocturne.hairline(0.16f), shape))
             .clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics {
-                if (lit) this[Glows] = true
                 if (label != null) contentDescription = label
             }
             .defaultMinSize(minHeight = minHeight)
@@ -426,7 +426,7 @@ fun OdyTextField(
 @Composable
 fun LogoMark(size: Dp = 22.dp) {
     Box(
-        Modifier.size(size).halo(Nocturne.accent(0.4f), 8.dp, size / 2).border(1.5.dp, Nocturne.accent, CircleShape).clearAndSetSemantics { },
+        Modifier.size(size).border(1.5.dp, Nocturne.accent, CircleShape).clearAndSetSemantics { },
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.size(size * 0.4f).clip(CircleShape).background(Nocturne.accentTextStrong))

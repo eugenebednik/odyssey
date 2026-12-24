@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.runTest
 private val payload = """
 {
   "app": "Odyssey",
+  "updated": "2099-01-01",
   "tagline": "What is open around you, right now.",
   "authors": ["Roman Javadyan", "Eugene Bednik"],
   "year": 2026,
@@ -118,7 +119,7 @@ class LegalContentTest {
 
     // The day is kept on the phone since December 2026: the texts have to say so, and no longer the opposite.
     @Test
-    fun `the bundled copy says that the day is kept on the phone, and for how long`() {
+    fun `the bundled copy says that the day stays on this phone`() {
         val day = LegalContent.bundled.cookies.detail.first { it.name == "odyssey.day" }
         assertTrue(day.kind.startsWith("On your device"), day.kind)
         assertTrue("closing the app does not lose them" in day.purpose, day.purpose)
@@ -308,6 +309,25 @@ class LegalModelTest {
         assertEquals(0, store.saveCount) // nothing rewritten
         assertEquals(listOf("W/\"abc\""), store.touched)
         assertTrue(model.hasRefreshed)
+    }
+
+    @Test
+    fun anOlderCopyOfTheTextsIsNotUsed() = runTest {
+        val bundled = LegalContent.bundled
+        assertTrue(bundled.updated.isNotEmpty())
+        // Up to December 2026 they said nothing about when they were written.
+        for (updated in listOf("", "2026-01-01")) {
+            val old = legal(payload).copy(updated = updated)
+            val api = FakeLegal()
+            val (model, _) = makeModel(api, MemoryLegalStore(old, "W/\"old\""))
+            assertEquals(bundled, model.content, updated)
+            // Not asked "is it still that one", for the answer would be yes.
+            api.result = Result.success(LegalFetch.Modified(old, "W/\"old\""))
+            model.refreshOnce()
+            assertEquals(bundled, model.content, updated)
+        }
+        val newer = legal(payload)
+        assertEquals(newer, makeModel(FakeLegal(), MemoryLegalStore(newer, null)).first.content)
     }
 
     @Test

@@ -50,7 +50,7 @@ class ReachTest {
     }
 
     @Test
-    fun `nothing inside '30 min walk' says 31`() {
+    fun `nothing inside thirty minutes says thirty one`() {
         for (reach in Reach.all) {
             assertTrue(reach.estimatedMinutes(reach.meters) <= reach.minutes, reach.text)
             assertTrue(reach.estimatedMinutes(reach.meters * 1.2) > reach.minutes, reach.text)

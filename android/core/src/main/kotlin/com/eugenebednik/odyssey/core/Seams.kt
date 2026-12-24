@@ -58,26 +58,36 @@ fun interface LocationWatch {
     fun stop()
 }
 
-/** One trip pass per trip, so relaunching does not make you a second pin on the map. */
+/** A trip by the code of its link and its name: nothing that grants access. */
+@Serializable
+data class KnownTrip(val code: String, val name: String)
+
+/**
+ * One trip pass per trip, so relaunching does not make you a second pin on the map. It grants nothing
+ * beyond that one trip and holds no position.
+ */
 interface TripPassStoring {
     fun pass(code: String): String?
     fun setPass(pass: String?, code: String)
 
-    /** All of them: somebody signed out, and this phone may be somebody else's next. */
+    /** Every pass on this phone, by the code of its trip. */
+    fun all(): Map<String, String>
+
+    /** The trip opened last, so that closing Odyssey does not lose the way back to it. */
+    fun opened(): KnownTrip?
+    fun rememberOpened(trip: KnownTrip?)
+
+    /** All of it: somebody signed out, and this phone may be somebody else's next. */
     fun clear()
 }
-
-/** A trip somebody left, kept so that leaving is not a dead end. */
-@Serializable
-data class LeftTrip(val code: String, val name: String)
 
 /**
  * Remembers the last trip this device left, so "you can rejoin later" is a button rather than a
  * hope that somebody still has the link.
  */
 interface LeftTripStoring {
-    fun left(): LeftTrip?
-    fun remember(trip: LeftTrip?)
+    fun left(): KnownTrip?
+    fun remember(trip: KnownTrip?)
 }
 
 /**

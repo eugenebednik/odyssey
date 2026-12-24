@@ -3,14 +3,18 @@ package com.eugenebednik.odyssey.ui
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
 import com.eugenebednik.odyssey.core.HandOver
+import com.eugenebednik.odyssey.core.PermissionState
 import com.eugenebednik.odyssey.core.Screen
 import com.eugenebednik.odyssey.core.Sheet
 import com.eugenebednik.odyssey.core.TimeFormat
 import com.eugenebednik.odyssey.core.UnitSystem
 import com.eugenebednik.odyssey.core.When
+import com.eugenebednik.odyssey.core.shortName
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -103,27 +107,24 @@ class SheetsTest {
     // region Menu and account
 
     @Test
-    fun theMenuHasBothWaysToSignInAppleFirst() = with(Screens(compose)) {
+    fun theMenuHasOneWayToSignIn() = with(Screens(compose)) {
         show()
         press("Menu")
-        shows("Sign in", "Only needed to start a group trip.", "Sign in with Apple", "Sign in with Google", "Units and clock", "Distance", "Temperature", "Clock", "About Odyssey")
+        shows("Sign in", "Only needed to start a group trip.", "Sign in with Google", "Units and clock", "Distance", "Temperature", "Clock", "About Odyssey")
+        assertFalse(has("Sign in with Apple"))
+        shows("Signed up with Apple? Use the website for those trips.")
         assertEquals(emptyList(), glowing())
-        val apple = button("Sign in with Apple").fetchSemanticsNode().boundsInRoot
-        val google = button("Sign in with Google").fetchSemanticsNode().boundsInRoot
-        assertTrue(apple.bottom < google.top)
-        assertEquals(apple.size, google.size)
-        press("Sign in with Apple")
         press("Sign in with Google")
-        assertEquals(listOf("sign in apple", "sign in google"), phone.asked)
+        assertEquals(listOf("sign in with Google"), phone.asked)
     }
 
     @Test
-    fun whySigningInDidNotWorkIsSaidUnderTheButtons() = with(Screens(compose)) {
+    fun whySigningInDidNotWorkIsSaidUnderTheButton() = with(Screens(compose)) {
         show()
         press("Menu")
-        phone.signInProblem = "Could not sign in with Apple. Try again."
+        phone.signInProblem = "Could not sign in with Google. Try again."
         settle()
-        shows("Could not sign in with Apple. Try again.")
+        shows("Could not sign in with Google. Try again.")
     }
 
     @Test
@@ -154,7 +155,7 @@ class SheetsTest {
         show()
         press("Menu")
         press("Delete my account")
-        shows("Delete your account?", "Your account and the trips you started are deleted at once. This can't be undone.", "Keep my account")
+        shows("Delete your account?", "Your account and the trips you started are deleted at once, and you leave the trips you joined. This can't be undone.", "Keep my account")
         assertEquals(emptyList(), glowing())
         assertFalse("DELETE /v1/me" in server.asked)
         server.offline = true
@@ -204,16 +205,18 @@ class SheetsTest {
         press("Share")
         press("Go together as a group")
         shows("Sign in to start the trip", "Only the person who starts a trip signs in. Your day stays right here.", "I keep your name and email for the account.")
-        press("Sign in with Apple")
-        scope.launch { app.trips.signIn("apple", "mock:ana") }
+        assertFalse(has("Sign in with Apple"))
+        shows("Signed up with Apple? Use the website for those trips.")
+        press("Sign in with Google")
+        scope.launch { app.trips.signIn("google", "mock:ana") }
         settle()
         // The next question comes by itself.
-        shows("What should we call the trip?", "Your friends see this name.", "SoHo, Dec 23")
+        shows("What should we call the trip?", "Your friends see this name.", "A day out, Dec 23")
         assertEquals(listOf("Start the trip"), glowing())
-        compose.onNode(hasSetTextAction() and hasText("SoHo, Dec 23")).performTextClearance()
+        compose.onNode(hasSetTextAction() and hasText("A day out, Dec 23")).performTextClearance()
         press("Start the trip")
         // An emptied field means the name that was there.
-        assertTrue("SoHo, Dec 23" in server.bodies.getValue("POST /v1/trips"))
+        assertTrue("A day out, Dec 23" in server.bodies.getValue("POST /v1/trips"))
         assertNull(planner.sheet)
         assertNotNull(app.trips.trip)
         assertTrue(app.trips.viewing)
@@ -232,6 +235,60 @@ class SheetsTest {
         button("Close").performClick()
         settle()
         assertNull(app.trips.error)
+    }
+
+    // endregion
+
+    // region Where, and another area
+
+    @Test
+    fun whereSaysWhatBecomesOfTheLocation() = with(Screens(compose)) {
+        show(PermissionState.Prompt)
+        press("Museums")
+        shows("Use my location", "Your phone asks first. I use it to search. If you make a day, its start stays only on this phone.")
+        assertEquals(listOf("Use my location"), glowing())
+    }
+
+    @Test
+    fun afterAReloadTheLocationCanBeUsedAgain() {
+        val before = Screens(compose)
+        before.app.permissionChanged(PermissionState.Granted)
+        before.app.cameOnScreen()
+        before.settle()
+        before.planDay()
+        before.close()
+        with(Screens(compose, dayStore = before.dayStore)) {
+            show()
+            planner.goTo(Screen.Say)
+            settle()
+            open(Sheet.Where)
+            press("Use my location")
+            assertNull(planner.sheet)
+            assertNotNull(planner.here)
+            // Now it is known, and there is nothing to ask a second time.
+            open(Sheet.Where)
+            assertFalse(has("Use my location"))
+        }
+    }
+
+    @Test
+    fun aNewDayElsewhereCanBeUndone() = with(Screens(compose)) {
+        show()
+        planDay()
+        planner.goTo(Screen.Pick)
+        settle()
+        open(Sheet.Where)
+        compose.onAllNodes(hasSetTextAction()).onLast().performTextInput("Lisbon")
+        press("Look here")
+        assertEquals(Sheet.NewDay, planner.sheet)
+        val there = planner.pendingPlace!!.shortName
+        shows("Start a new day in $there?", "$there is far from the 3 places you picked in New York. A day can only be in one area, so a new day there removes your 3 places and your day in New York.")
+        press("Start a new day in $there")
+        shows("New day in $there.")
+        assertNull(planner.day)
+        press("Undo")
+        assertNotNull(planner.day)
+        assertEquals(3, planner.picks.size)
     }
 
     // endregion

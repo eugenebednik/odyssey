@@ -23,8 +23,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,10 +43,14 @@ import com.eugenebednik.odyssey.theme.OdyTextField
 import com.eugenebednik.odyssey.theme.OdyType
 import com.eugenebednik.odyssey.theme.Wrong
 import com.eugenebednik.odyssey.theme.textBreaks
+import kotlinx.coroutines.flow.drop
 
-/** What somebody feels like, in their own words. [words] are those it starts with; the first letter of new ones replaces them. */
+/**
+ * What somebody feels like, in their own words. [words] are those it starts with; the first letter of
+ * new ones replaces them. [onType] is told what is typed, where that is to stay.
+ */
 @Composable
-fun SearchField(words: String, glow: Boolean, onSearch: (String) -> Boolean, modifier: Modifier = Modifier) {
+fun SearchField(words: String, glow: Boolean, onSearch: (String) -> Boolean, modifier: Modifier = Modifier, onType: (String) -> Unit = {}) {
     val state = rememberTextFieldState(words)
     var shown by rememberSaveable { mutableStateOf(words) }
     var empty by remember { mutableStateOf(false) }
@@ -55,8 +61,10 @@ fun SearchField(words: String, glow: Boolean, onSearch: (String) -> Boolean, mod
     LaunchedEffect(words) {
         if (shown == words) return@LaunchedEffect
         shown = words
-        state.setTextAndPlaceCursorAtEnd(words)
+        if (state.text.toString() != words) state.setTextAndPlaceCursorAtEnd(words)
     }
+    val type by rememberUpdatedState(onType)
+    LaunchedEffect(state) { snapshotFlow { state.text.toString() }.drop(1).collect { type(it) } }
     LaunchedEffect(state.text.isEmpty()) { if (state.text.isNotEmpty()) empty = false }
 
     fun search() {

@@ -8,6 +8,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -27,19 +32,34 @@ import com.eugenebednik.odyssey.core.BarKind
 import com.eugenebednik.odyssey.core.Message
 import com.eugenebednik.odyssey.core.PlannerModel
 import com.eugenebednik.odyssey.core.Search
+import com.eugenebednik.odyssey.core.When
 import com.eugenebednik.odyssey.theme.LinkButton
 import com.eugenebednik.odyssey.theme.Nocturne
 import com.eugenebednik.odyssey.theme.OdyButton
 import com.eugenebednik.odyssey.theme.OdyType
 import com.eugenebednik.odyssey.theme.Strip
+import kotlinx.coroutines.delay
 
 /**
  * The bottom bar: the one next action, or one plain sentence that says what to do first. Every
  * screen with something to do next has it in the same place.
  */
 @Composable
-fun BarButton(text: String, onClick: () -> Unit, glow: Boolean = true, detail: String? = null, icon: ImageVector? = null, enabled: Boolean = true) =
-    OdyButton(text, onClick, Modifier.fillMaxWidth(), glow = glow, detail = detail, icon = icon, enabled = enabled, minHeight = 52.dp)
+fun BarButton(
+    text: String, onClick: () -> Unit, glow: Boolean = true, detail: String? = null, icon: ImageVector? = null, enabled: Boolean = true,
+    /** What it does, where that changes under the finger. */
+    kind: Any? = null,
+) {
+    // The second tap of a double tap on "Plan my day" is not meant for the "Stop" that has taken its place.
+    var meant by remember(kind) { mutableStateOf(false) }
+    LaunchedEffect(kind) {
+        delay(SECOND_TAP_MS)
+        meant = true
+    }
+    OdyButton(text, { if (meant) onClick() }, Modifier.fillMaxWidth(), glow = glow, detail = detail, icon = icon, enabled = enabled, minHeight = 52.dp)
+}
+
+private const val SECOND_TAP_MS = 700L
 
 /** What was just done, with the way back; or what went wrong, with "Try again". Read out by the frame's live region. */
 @Composable
@@ -52,7 +72,7 @@ fun MessageStrip(planner: PlannerModel, message: Message) {
     Strip(AnnotatedString(message.text), trailing = action?.let { (label, run) -> { LinkButton(label, run) } })
 }
 
-/** Step 2: from "Add 2 or more places" to "Plan my day". Null when there is nothing to say either. */
+/** Step 2: from "Add 2 or more places" to "Plan my day". Null when there is nothing to say either. Step 1 has it too, once there is something to plan. */
 fun pickBar(planner: PlannerModel): (@Composable () -> Unit)? {
     val bar = planner.bar
     if (bar.kind == BarKind.None) {
@@ -68,11 +88,12 @@ fun pickBar(planner: PlannerModel): (@Composable () -> Unit)? {
                     BarKind.Stop -> planner.stop()
                     BarKind.Retry -> planner.retry()
                     BarKind.Widen -> planner.widen()
-                    else -> planner.openDay()
+                    BarKind.AnotherDay -> planner.openAgain?.let { planner.setWhen(When.At(it)) }
+                    BarKind.None, BarKind.Plan, BarKind.Back, BarKind.Update -> planner.openDay()
                 }
             },
             // Stopping is there for whoever wants it. It is not what to do next.
-            glow = bar.glows && bar.kind != BarKind.Stop, enabled = wait == 0,
+            glow = bar.glows && bar.kind != BarKind.Stop, enabled = wait == 0, kind = bar.kind,
         )
     }
 }

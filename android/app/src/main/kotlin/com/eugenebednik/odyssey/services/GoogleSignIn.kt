@@ -15,7 +15,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
-/** Who somebody is, as Apple or Google say. The API checks the token before believing any of it. */
+/** Who somebody is, as Google says. The API checks the token before believing any of it. */
 data class Identity(val idToken: String, val displayName: String?)
 
 /** Why nobody is signed in. The message is for the person who pressed the button. */
@@ -26,7 +26,7 @@ sealed class SignInFailure(message: String) : Exception(message) {
 }
 
 /** Made for one attempt, and to be found again in what comes back. */
-internal fun randomToken(): String {
+private fun randomToken(): String {
     val bytes = ByteArray(24).also { SecureRandom().nextBytes(it) }
     return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 }
@@ -35,7 +35,7 @@ internal fun randomToken(): String {
  * The nonce rides inside the token as a claim: a token that does not carry ours does not answer this
  * attempt. Read without verifying anything, which is the API's to do.
  */
-internal fun nonceClaim(idToken: String): String? = runCatching {
+private fun nonceClaim(idToken: String): String? = runCatching {
     val json = Base64.getUrlDecoder().decode(idToken.split(".")[1]).decodeToString()
     Json.parseToJsonElement(json).jsonObject["nonce"]?.jsonPrimitive?.content
 }.getOrNull()
@@ -48,7 +48,7 @@ internal fun nonceClaim(idToken: String): String? = runCatching {
  */
 class GoogleSignIn(private val webClientId: String = AppConfig.googleWebClientId) {
     suspend fun signIn(activity: Activity): Identity {
-        if (webClientId.isEmpty()) throw SignInFailure.Because("Signing in with Google isn't set up in this build yet. Use Apple instead.")
+        if (webClientId.isEmpty()) throw SignInFailure.Because("Signing in with Google isn't set up in this build yet.")
         val nonce = randomToken()
         // The explicit "Sign in with Google" sheet: the person picks the account every time.
         // Phones get handed round, and joining a trip as the wrong person is worse than a tap.
@@ -60,7 +60,7 @@ class GoogleSignIn(private val webClientId: String = AppConfig.googleWebClientId
         } catch (_: GetCredentialCancellationException) {
             throw SignInFailure.Cancelled
         } catch (_: NoCredentialException) {
-            throw SignInFailure.Because("Add a Google account to this phone in Settings, then try again.")
+            throw SignInFailure.Because("Add a Google account in Settings, then try again.")
         } catch (_: GetCredentialException) {
             throw SignInFailure.Because("Could not sign in with Google. Try again.")
         }

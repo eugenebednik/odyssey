@@ -25,7 +25,7 @@ class HoursLogicTest {
     }
 
     @Test
-    fun `closes soon in the last 90 minutes, both ends included`() {
+    fun `closes soon in the last ninety minutes both ends included`() {
         assertEquals(StatusKind.Open, kind(museum, at(16, 29)))
         assertEquals(StatusKind.Soon, kind(museum, at(16, 30)))
         assertEquals("Closes soon, at 6 PM", says(museum, at(17, 59)))
@@ -53,8 +53,20 @@ class HoursLogicTest {
 
     @Test
     fun `always open, and open around the clock from one day to the next`() {
-        assertEquals("Open 24 hours", says(makeHours(emptyList()).copy(alwaysOpen = true), at(3)))
-        assertEquals("Open 24 hours", says(makeHours(listOf(window("00:00", "24:00"))), at(23, 30)))
+        val allDay = makeHours(listOf(window("00:00", "24:00")))
+        assertEquals("Open 24 hours", says(allDay.copy(alwaysOpen = true), at(3)))
+        assertEquals("Open 24 hours", says(allDay, at(23, 30)))
+        // Without a word about that date, "always" is what is known.
+        assertEquals("Open 24 hours", says(UNKNOWN_HOURS.copy(alwaysOpen = true), at(3)))
+    }
+
+    @Test
+    fun `shut on a holiday also when it never closes otherwise`() {
+        val hours = makeHours(listOf(window("00:00", "24:00"))).copy(alwaysOpen = true).onDates("2026-12-24" to emptyList(), "2026-12-25" to listOf(window("12:00", "18:00")))
+        assertEquals("Open 24 hours", says(hours, at(12)))
+        assertEquals(StatusKind.Closed, HoursLogic.status(hours, "2026-12-24", at(12)).kind)
+        assertEquals(StatusKind.Later, HoursLogic.status(hours, "2026-12-25", at(9)).kind)
+        assertEquals("18:00", HoursLogic.status(hours, "2026-12-25", at(12)).closes)
     }
 
     @Test
@@ -121,7 +133,7 @@ class HoursLogicTest {
     }
 
     @Test
-    fun `open first, then later, then unknown, then closed, and the server's order within each`() {
+    fun `open first then later then unknown then closed in the server's order`() {
         fun venue(id: String, hours: Hours) = ART.copy(id = id, hours = hours)
         val venues = listOf(
             venue("closed", makeHours(emptyList())), venue("unknown", UNKNOWN_HOURS), venue("later", KITCHEN.hours),

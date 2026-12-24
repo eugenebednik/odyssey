@@ -33,10 +33,13 @@ sealed interface AppLink {
             } else if (scheme != "https" && scheme != "http") {
                 return null
             }
-            if (parts.size != 2 || parts[1].isEmpty()) return null
+            if (parts.size != 2) return null
+            // Both are letters and digits. A mail or chat program may have taken the full stop behind the
+            // link into it.
+            val id = parts[1].takeWhile { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }.ifEmpty { return null }
             return when (parts[0]) {
-                "t" -> Trip(parts[1])
-                "p" -> Plan(parts[1])
+                "t" -> Trip(id)
+                "p" -> Plan(id)
                 else -> null
             }
         }
@@ -70,11 +73,6 @@ data class PlanLink(
         return CalendarDay.text(date) + times
     }
 
-    /** "4 stops, walking" */
-    val summary: String
-        get() = Format.plural(plan.stops.size, "stop") + when (plan.mode) {
-            TravelMode.Walk -> ", walking"
-            TravelMode.Drive -> ", driving"
-            null -> ""
-        }
+    /** Under that: "4 stops, on foot." */
+    val summary: String get() = "${Format.plural(plan.stops.size, "stop")}${plan.mode?.let { ", ${it.label.lowercase()}" } ?: ""}."
 }

@@ -15,7 +15,7 @@ class WallClockTest {
     private fun at(local: String) = WallClock.parse(local)!!
 
     @Test
-    fun `reads and writes wall-clock time with no offset`() {
+    fun `zero pads every field`() {
         val time = at("2026-09-20T14:05")
         assertEquals(WallClock(2026, 9, 20, 14, 5), time)
         assertEquals(listOf("2026-09-20T14:05", "2026-09-20", "14:05"), listOf(time.localTimeString, time.dateKey, time.clockText))
@@ -33,7 +33,7 @@ class WallClockTest {
     }
 
     @Test
-    fun `reads the same instant on the clock of a zone`() {
+    fun `reads the same moment on the clock of a zone`() {
         val instant = Instant.parse("2026-12-23T15:06:00Z")
         val expected = mapOf(
             "Europe/Lisbon" to "2026-12-23T15:06", "America/Los_Angeles" to "2026-12-23T07:06",
@@ -64,7 +64,7 @@ class WallClockTest {
     }
 
     @Test
-    fun `names days`() {
+    fun `names them`() {
         assertEquals(listOf(1, 3, 7, 3), listOf("2026-12-21", "2026-12-23", "2026-12-27", "1969-12-31").map(CalendarDay::weekday))
         assertEquals("Thursday", CalendarDay.weekdayName("2026-12-24"))
         assertEquals("Jan 4", CalendarDay.monthDay("2027-01-04"))
@@ -83,7 +83,7 @@ class WallClockTest {
     // region The choices behind "When"
 
     @Test
-    fun `this evening is 6 PM, from 5 PM on 8-30 PM, and from 8 PM on there is none`() {
+    fun `this evening is six then half past eight then there is none`() {
         assertEquals(at("2026-12-23T18:00"), at("2026-12-23T12:40").thisEvening)
         assertEquals(at("2026-12-23T18:00"), at("2026-12-23T16:59").thisEvening)
         assertEquals(at("2026-12-23T20:30"), at("2026-12-23T17:00").thisEvening)
@@ -134,7 +134,7 @@ class WallClockTest {
     }
 
     @Test
-    fun `default from the locale's hour cycle`() {
+    fun `the clock a phone is set to`() {
         assertEquals(TimeFormat.H12, TimeFormat.default(Locale.US))
         for (tag in listOf("en-GB", "de-DE", "ja-JP")) assertEquals(TimeFormat.H24, TimeFormat.default(Locale.forLanguageTag(tag)), tag)
         assertEquals("1:30${S}PM" to "13:30", TimeFormat.H12.label to TimeFormat.H24.label)

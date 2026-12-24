@@ -8,7 +8,7 @@ import kotlin.test.assertTrue
 // Twin of web/tests/unit/polyline.test.ts.
 class PolylineTest {
     @Test
-    fun `decodes Google's reference example, precision 5`() {
+    fun `decodes Google's reference example`() {
         assertEquals(
             listOf(Coordinate(38.5, -120.2), Coordinate(40.7, -120.95), Coordinate(43.252, -126.453)),
             Polyline.decode("_p~iF~ps|U_ulLnnqC_mqNvxq`@"),
@@ -25,7 +25,7 @@ class PolylineTest {
     }
 
     @Test
-    fun `empty and damaged input never throw`() {
+    fun `damaged input never crashes and never yields impossible places`() {
         assertEquals(emptyList(), Polyline.decode(""))
         // Half a pair at the end is dropped.
         assertEquals(listOf(Coordinate(38.5, -120.2)), Polyline.decode("_p~iF~ps|U_ulL"))
