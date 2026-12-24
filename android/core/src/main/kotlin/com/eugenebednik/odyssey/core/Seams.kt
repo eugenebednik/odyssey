@@ -60,7 +60,12 @@ fun interface LocationWatch {
 
 /** A trip by the code of its link and its name: nothing that grants access. */
 @Serializable
-data class KnownTrip(val code: String, val name: String)
+data class KnownTrip(
+    val code: String,
+    val name: String,
+    /** False once it is over: then only the Menu leads to it. */
+    val running: Boolean = true,
+)
 
 /**
  * One trip pass per trip, so relaunching does not make you a second pin on the map. It grants nothing

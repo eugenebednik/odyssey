@@ -447,7 +447,7 @@ class PlannerModel(
     val canEdit: Boolean get() = day != null && dayWork != DayWork.Making && !dayChanged
 
     /** The number of the stop to go to, from 1. Null = all of them are over. */
-    val nextStop: Int? get() = day?.let { DayPlanning.nextStopIndex(it.response.date, it.response.stops, localNow) }?.plus(1)
+    val nextStop: Int? get() = day?.let { DayPlanning.nextStopIndex(it.response, localNow) }?.plus(1)
 
     /** The place a day starts from, by its latest name. */
     val dayPlace: LocationResult?
@@ -469,7 +469,7 @@ class PlannerModel(
         get() {
             val response = day?.response?.takeIf { it.date < today } ?: return false
             var back = minutesOf(response.endTime)
-            while (back < (DayPlanning.timeline(response.stops).lastOrNull()?.depart ?: 0)) back += 1440
+            while (back < (DayPlanning.timeline(response).lastOrNull()?.depart ?: 0)) back += 1440
             return DayPlanning.minutesInto(response.date, localNow) >= back
         }
 
@@ -489,14 +489,14 @@ class PlannerModel(
         get() {
             val response = day?.response?.takeUnless { notSetOff } ?: return emptySet()
             val now = DayPlanning.minutesInto(response.date, localNow)
-            return response.stops.zip(DayPlanning.timeline(response.stops)).filter { (_, at) -> at.depart <= now }.map { (stop, _) -> stop.id }.toSet()
+            return response.stops.zip(DayPlanning.timeline(response)).filter { (_, at) -> at.depart <= now }.map { (stop, _) -> stop.id }.toSet()
         }
 
     /** Not one of them can be visited when one would get there. */
     private val nothingOpen: Boolean
         get() {
             val response = day?.response ?: return false
-            return response.stops.zip(DayPlanning.timeline(response.stops)).all { (stop, at) ->
+            return response.stops.zip(DayPlanning.timeline(response)).all { (stop, at) ->
                 isShut(statusAt(picks.firstOrNull { it.id == stop.id }, response.date, at.arrive))
             }
         }
@@ -510,7 +510,7 @@ class PlannerModel(
         val over = doneStops
         val taps = draft
         val byId = response.stops.associateBy { it.id }
-        val times = response.stops.map { it.id }.zip(DayPlanning.timeline(response.stops)).toMap()
+        val times = response.stops.map { it.id }.zip(DayPlanning.timeline(response)).toMap()
         val order = taps?.order ?: response.stops.map { it.id }
         fun changedStay(id: String) = taps != null && taps.dwell[id] != of.dwell[id]
         val firstChange = if (taps == null) -1 else order.indices.indexOfFirst { order[it] != response.stops.getOrNull(it)?.id || changedStay(order[it]) }
@@ -560,7 +560,8 @@ class PlannerModel(
     private fun openText(status: PlaceStatus?): String = when (status?.kind) {
         null, StatusKind.Closed, StatusKind.Later -> ""
         StatusKind.Unknown -> ", hours unknown"
-        StatusKind.Open, StatusKind.Soon -> status.closes?.let { ", open until ${show(it)}" } ?: ", open 24 hours"
+        StatusKind.Open, StatusKind.Soon ->
+            status.closes?.let { ", open until ${show(it)}" } ?: if (status.neverCloses) ", open 24 hours" else ", open past midnight"
     }
 
     /** Open when one gets there: the visit is only cut short, and nothing has to be put right. */
@@ -713,7 +714,7 @@ class PlannerModel(
             // Reached by Back: it is still the old day, and nothing is worked out without being asked.
             if (dayChanged) return MainAction.Update("Update my day · ${Format.plural(picks.size, "place")}")
             if (dayOver) return MainAction.NewDay()
-            val group = groupPlan
+            val group = groupPlan?.takeUnless { DayPlanning.isLongBefore(of.response.date, it.plan) }
             if (group != null && dayWork == DayWork.None && !DayPlanning.isSameDay(of.response, group.plan)) return MainAction.SendToGroup()
             return directions(of) ?: MainAction.Share()
         }
@@ -723,7 +724,7 @@ class PlannerModel(
         val into = DayPlanning.minutesInto(of.response.date, localNow)
         val number = nextStop
         if (number == null) {
-            val end = DayPlanning.timeline(of.response.stops).lastOrNull()?.depart ?: return null
+            val end = DayPlanning.timeline(of.response).lastOrNull()?.depart ?: return null
             if (into - end >= HOMEWARD_MINUTES) return null
             return MainAction.DirectionsBack(
                 "Directions back to ${start.shortName ?: "the start"}", Format.directionsUrl(MapPlace(start.coordinate), of.response.mode),
@@ -763,11 +764,16 @@ class PlannerModel(
         text: String, undo: (() -> Unit)? = null, retry: (() -> Unit)? = null, action: Message.Action? = null, seconds: Int? = null, stopId: String? = null,
     ) = tell(Message(text, undo, retry, action, seconds, stopId, own = true))
 
+    /** For the screen reader only: something on screen has changed by itself. */
+    fun announce(text: String) {
+        announcement = text
+    }
+
     private fun tellPlain(text: String) = tellOwn(text, seconds = PLAIN_MESSAGE_SECONDS)
 
-    /** Beside what is being said already, which keeps its button. */
+    /** Beside what is being said of this day already, which keeps its button. Not beside news of the group. */
     private fun tellToo(text: String) {
-        val there = message ?: return tellPlain(text)
+        val there = message?.takeIf { it.own } ?: return tellPlain(text)
         tell(Message("${there.text} $text", there.undo, there.retry, there.action, there.seconds, there.stopId, there.own))
     }
 
@@ -1281,8 +1287,10 @@ class PlannerModel(
         return scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 val answer = api.context(at, localNow.localTimeString)
+                // Another place by now, or signed out: then nothing of this one may come back.
+                if (seq != contextSeq) return@launch
                 contexts = contexts.takeLast(4) + KnownContext(at, answer, since)
-                if (seq == contextSeq) useContext(answer)
+                useContext(answer)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -1301,23 +1309,29 @@ class PlannerModel(
         if (localNow != before) orderAt = chosen
     }
 
+    /** The phone's own clock is right for where the phone is; anywhere else the zone has to be known. */
+    private val clockIsRight: Boolean get() = zone != null || place == null || placeSource == PlaceSource.Device
+
     /**
      * Waits, briefly, until we know what time it is at the place. Asking "what is open" by the clock
      * in the visitor's hand gets a certain-looking wrong answer: at 7 AM in Los Angeles every museum
-     * in Lisbon was "closed" at 3 in the afternoon. A time the person picked needs no zone, and the
-     * phone's own clock is right for where the phone is.
+     * in Lisbon was "closed" at 3 in the afternoon. A time the person picked waits too: only the clock
+     * there can say that it is over.
      */
     private suspend fun zoneReady() {
-        if (`when` is When.At || placeSource == PlaceSource.Device || zone != null) return
+        if (clockIsRight) return
         // Nothing under way: the last attempt failed, so this is also the moment to ask again.
         val request = contextRequest?.takeIf { it.isActive } ?: loadContext() ?: return
         withTimeoutOrNull(ZONE_WAIT_MS) { request.join() }
     }
 
-    /** A chosen time that is over: what is asked for next is asked for now, and that is said. */
+    /**
+     * A chosen time that is over: what is asked for next is asked for now, and that is said. By the
+     * wrong clock nothing is over: the time stays as it was chosen.
+     */
     private fun dropPastTime(): String? {
         val at = (`when` as? When.At)?.local ?: return null
-        if (at.minutesTo(localNow) <= LATE_MINUTES) return null
+        if (!clockIsRight || at.minutesTo(localNow) <= LATE_MINUTES) return null
         `when` = When.Now
         return "${at.clockText(timeFormat)} has passed, so this is for now."
     }
@@ -1579,7 +1593,7 @@ class PlannerModel(
     /** False = that time is over. */
     @JvmName("chooseWhen")
     fun setWhen(next: When): Boolean {
-        if (next is When.At && next.local.hasPassed(localNow)) return false
+        if (next is When.At && clockIsRight && next.local.hasPassed(localNow)) return false
         val again = `when` == next && !startLate
         `when` = next
         orderAt = chosen
@@ -1620,8 +1634,16 @@ class PlannerModel(
         if (isPicked(venue.id)) {
             val before = asItIs()
             picks = before.picks.filter { it.id != venue.id }
-            // Its row goes with it, when it is in no list on screen: nothing but this brings it back.
-            if (screen != Screen.Pick || rows.none { it.venue.id == venue.id }) {
+            if (picks.isEmpty() && day != null) {
+                // Nothing is left of the day either. In memory it would come back with the next place.
+                val base = editBase ?: before
+                cancelEdit()
+                editBase = null
+                draft = null
+                day = null
+                tellOwn("${venue.name} taken out. Your day is empty.", undo = { putBack(base, showIt = false) })
+            } else if (screen != Screen.Pick || rows.none { it.venue.id == venue.id }) {
+                // Its row goes with it, when it is in no list on screen: nothing but this brings it back.
                 tellOwn("${venue.name} taken out.", stopId = venue.id, undo = {
                     picks = before.picks
                     // It was the last one, and another area has been chosen since. A day can only be in one.
@@ -1683,9 +1705,11 @@ class PlannerModel(
         return said
     }
 
-    /** [whole]: also the stops that are over, because somebody wants them. [anew]: the day begins now, with all of them. */
-    private fun plan(fromDay: Boolean, whole: Whole? = null, anew: Boolean = false) {
+    /** [putBack]: also the stops that are over, because somebody wants them. [anew]: the day begins now, with all of them. */
+    private fun plan(fromDay: Boolean, putBack: Whole? = null, anew: Boolean = false) {
         if (!canPlan) return
+        // Another time chosen while they are being put back: they still are.
+        val whole = putBack ?: planWhole.takeIf { dayWork == DayWork.Making }
         cancelEdit()
         planRequest?.stop()
         val request = Request().also { planRequest = it }
@@ -1697,24 +1721,24 @@ class PlannerModel(
         dismissMessage()
         startSlow()
         val wanted = `when` to dayMode
-        val passed = dropPastTime()
         val old = day
         // The order the person made, with what they tapped a moment ago in it.
         val all = whole ?: Whole(
             picks, old?.response, order = draft?.order ?: old?.response?.stops?.map { it.id } ?: emptyList(), own = draft != null || old?.own == true,
             stays = draft?.dwell ?: old?.dwell ?: emptyMap(),
         )
-        // Who is under way goes on from here: what is over is not planned a second time.
-        val over = if (whole != null || anew || `when` != When.Now) emptySet() else doneStops
-        val left = all.places.filter { it.id in over }.takeIf { it.size < all.places.size } ?: emptyList()
-        val places = all.places - left.toSet()
-        announcement = "Putting your ${Format.plural(places.size, "place")} in order"
 
         request.run(scope) {
             try {
                 zoneReady()
                 val at = place
                 if (request.stopped || at == null) return@run
+                val passed = dropPastTime()
+                // Who is under way goes on from here: what is over is not planned a second time.
+                val over = if (whole != null || anew || `when` != When.Now) emptySet() else doneStops
+                val left = all.places.filter { it.id in over }.takeIf { it.size < all.places.size } ?: emptyList()
+                val places = all.places - left.toSet()
+                announcement = "Putting your ${Format.plural(places.size, "place")} in order"
                 val asked = chosen
                 val basis = basisNow(at.coordinate).copy(ids = places.map { it.id }.sorted())
                 val dwell = all.stays.filterKeys { it in basis.ids }
@@ -1960,8 +1984,8 @@ class PlannerModel(
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 val created = api.createPlanLink(title, DayPlanning.sharedDay(of.response, of.basis.zone ?: zone))
-                // Cleared, or signed out, while it was being made.
-                if (day == null) return@launch
+                // Cleared, or another day by now, while it was being made.
+                if (day?.response != of.response) return@launch
                 val made = DayLink(created.shareUrl, created.lastDay(deviceZone()) ?: "")
                 link = of.response to made
                 handOver = HandOver.Link(made)
@@ -1985,7 +2009,7 @@ class PlannerModel(
             try {
                 val bytes = api.planPdf(request)
                 // Our own name for it: what the server calls it is nothing to build a path from.
-                if (day != null) handOver = HandOver.Pdf(bytes, "odyssey-day-${of.response.date}.pdf")
+                if (day?.response == of.response) handOver = HandOver.Pdf(bytes, "odyssey-day-${of.response.date}.pdf")
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -2073,7 +2097,14 @@ class PlannerModel(
 
     /** "Clear my day". Undo brings it back as long as the message is there. */
     fun clearDay() {
-        if (picks.isEmpty() && day == null) return
+        if (picks.isEmpty() && day == null) {
+            // The first search of a new day is under way, and the day before it is still in the file.
+            if (kept == null) return
+            dayStore.clear()
+            kept = null
+            closeLayer()
+            return tellPlain("Your day is cleared.")
+        }
         // What is being worked out is not the day yet, and neither is the time it was to be for.
         cancelSearch()
         cancelPlan()

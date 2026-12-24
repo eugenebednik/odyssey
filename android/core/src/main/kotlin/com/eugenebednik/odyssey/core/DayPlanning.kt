@@ -8,6 +8,16 @@ interface TimedStop {
     val depart: String?
 }
 
+/** The person's own day, a trip's, or one sent as a link. */
+interface TimedDay {
+    /** Missing in a day sent by an app from before there was one. */
+    val date: String?
+
+    /** When it sets off. Missing in a link, whose date is that of its first stop. */
+    val startTime: String?
+    val stops: List<TimedStop>
+}
+
 object DayPlanning {
     /** Minutes after midnight of the day's own date. */
     data class Span(val arrive: Int, val depart: Int)
@@ -16,18 +26,18 @@ object DayPlanning {
     data class Leg(val minutes: Int, val meters: Double)
 
     /**
-     * The times as minutes after midnight of the day's own date. They only ever go forward, so
-     * one that reads earlier than the one before it is past midnight.
+     * The times as minutes after midnight of the day's own date. They only ever go forward from when it
+     * sets off, so one that reads earlier than the one before it is past midnight.
      */
-    fun timeline(stops: List<TimedStop>): List<Span> {
-        var last = 0
+    fun timeline(day: TimedDay): List<Span> {
+        var last = day.startTime?.let(HoursLogic::minutes) ?: 0
         fun after(hhmm: String?): Int {
             var at = hhmm?.let(HoursLogic::minutes) ?: return last
             while (at < last) at += 1440
             last = at
             return at
         }
-        return stops.map { Span(arrive = after(it.arrive), depart = after(it.depart)) }
+        return day.stops.map { Span(arrive = after(it.arrive), depart = after(it.depart)) }
     }
 
     /** [now] as minutes after midnight of [date]: below 0 before that day, above 1440 after it. */
@@ -37,23 +47,39 @@ object DayPlanning {
      * The first stop whose end is still to come, by the clock at the place; before the day that is
      * the first one. Null = all of them are over. Stops without times are never over.
      */
-    fun nextStopIndex(date: String?, stops: List<TimedStop>, now: WallClock): Int? {
+    fun nextStopIndex(day: TimedDay, now: WallClock): Int? {
+        val stops = day.stops
         if (stops.isEmpty()) return null
-        val times = timeline(stops)
-        var at = minutesInto(date ?: now.dateKey, now)
+        val times = timeline(day)
+        var at = minutesInto(day.date ?: now.dateKey, now)
         // A day without a date (an older app sent it) is today's. Then half past midnight is the
         // end of last night rather than the wait for tonight, when that end is the nearer of the two.
+        val start = day.startTime?.let(HoursLogic::minutes) ?: times.first().arrive
         val end = times.last().depart
-        if (date == null && end >= 1440 && at + 1440 - end < times.first().arrive - at) at += 1440
+        if (day.date == null && end >= 1440 && at + 1440 - end < start - at) at += 1440
         return stops.indices.firstOrNull { stops[it].depart.isNullOrEmpty() || times[it].depart > at }
     }
 
     /**
      * Whether a sent day, or a trip's, is over: past its last stop, and past midnight. An evening that
-     * ends at half past one is that day's until then.
+     * ends at half past one is that day's until then. One without a date never is.
      */
-    fun hasPassed(date: String, stops: List<TimedStop>, now: WallClock): Boolean =
-        minutesInto(date, now) >= maxOf(1440, timeline(stops).lastOrNull()?.depart ?: 0)
+    fun hasPassed(day: TimedDay, now: WallClock): Boolean {
+        val date = day.date ?: return false
+        return minutesInto(date, now) >= maxOf(1440, timeline(day).lastOrNull()?.depart ?: 0)
+    }
+
+    /**
+     * The days a trip with this day on it can end on: from that day, or from today when it is over or there
+     * is none, to a year from today.
+     */
+    fun lastDays(day: TimedDay?, now: WallClock): ClosedRange<String> {
+        val first = day?.date?.takeUnless { hasPassed(day, now) } ?: now.dateKey
+        return first..maxOf(first, CalendarDay.adding(365, now.dateKey))
+    }
+
+    /** More than a week before the day the group sees: planned as if there were no trip yet. */
+    fun isLongBefore(mine: String, theirs: TripPlan?): Boolean = theirs?.date?.let { CalendarDay.adding(7, mine) < it } == true
 
     /**
      * What a trip or a link keeps of a day: the stops and their times. Never where it starts,

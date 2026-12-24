@@ -186,6 +186,10 @@ class Screens(
         return rule.onAllNodes(match).onLast()
     }
 
+    /** Whether a row is folded, as a screen reader says it. */
+    fun stateOf(text: String): String? =
+        rule.onAllNodes(reads(text)).fetchSemanticsNodes().firstNotNullOfOrNull { it.config.getOrNull(SemanticsProperties.StateDescription) }
+
     fun press(text: String) {
         val node = button(text)
         val _ = runCatching { node.performScrollTo() }

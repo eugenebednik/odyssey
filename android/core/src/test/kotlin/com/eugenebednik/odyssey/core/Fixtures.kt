@@ -1,7 +1,9 @@
 package com.eugenebednik.odyssey.core
 
 import java.io.IOException
+import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
 import kotlin.random.Random
@@ -245,9 +247,15 @@ internal class FakeApi : OdysseyApi {
     override suspend fun warmUp() = Unit
 }
 
+/** It is over when that day ends at the place, and deleted 30 days later. */
+internal fun Trip.endingOn(day: String, zone: String = LISBON_ZONE): Trip {
+    val end = LocalDate.parse(day).plusDays(1).atStartOfDay(ZoneId.of(zone)).toInstant()
+    return copy(lastDay = day, timeZone = zone, endsAt = end.toString(), expiresAt = end.plus(Duration.ofDays(30)).toString(), over = false)
+}
+
 /** Accounts and trips. What one call changes, the next one sees, as on the real server. What was asked is kept as a list of what was sent. */
 internal class FakeTripApi(
-    /** The trip as the server has it. */
+    /** The trip as the server has it. A test that is about the end of a trip asks for it with [current]. */
     var server: Trip = makeTrip(),
     override var isSignedIn: Boolean = false,
     var mine: List<Trip> = emptyList(),
@@ -261,39 +269,64 @@ internal class FakeTripApi(
         ANA
     }
     val me = Question<Unit, Account> { ANA }
-    val deleteAccount = Question<Unit, Unit> {}
-    val createTrip = Question<String, TripResponse> { TripResponse(server, "pass-host") }
+    /** The passes that went along. */
+    val deleteAccount = Question<List<String>, Unit> {}
+    val createTrip = Question<List<Any?>, TripResponse> { TripResponse(current(), "pass-host") }
+    val changeLastDay = Question<List<Any?>, Trip> { (_, _, day, zone) ->
+        // Whoever was on the map when it ended is off it before it can go on again.
+        server = current().endingOn(day as String, server.timeZone ?: zone as String)
+        current()
+    }
     val myTrips = Question<Unit, List<Trip>> { mine }
-    val joinTrip = Question<List<Any?>, TripResponse> { TripResponse(server, "pass-guest") }
+    val joinTrip = Question<List<Any?>, TripResponse> { TripResponse(current(), "pass-guest") }
     val tripIsOpen = Question<String, Boolean> { true }
-    val trip = Question<List<Any?>, Trip> { server }
+    val trip = Question<List<Any?>, Trip> { current() }
     val putPosition = Question<List<Any?>, Trip> { (_, _, at, accuracy) ->
+        if (current().over) throw ApiError("trip_over", 409, "The trip is over. Nobody is on the map any more.")
         place(at as Coordinate, accuracy as Int?)
-        server
+        current()
     }
     val stopSharing = Question<List<Any?>, Trip> {
         place(null)
-        server
+        current()
     }
     val leaveTrip = Question<List<Any?>, Unit> {}
     val endTrip = Question<List<Any?>, Unit> {}
     val sharePlan = Question<List<Any?>, Trip> { (_, _, title, plan) ->
-        server = server.copy(sharedPlan = SharedPlan(title as String, "Ana", now().toString(), plan as TripPlan))
-        server
+        val day = plan as TripPlan
+        server = current().copy(sharedPlan = SharedPlan(title as String, "Ana", now().toString(), day))
+        // It never makes a trip shorter.
+        server.lastDay?.let { last -> day.date?.takeIf { it > last }?.let { server = server.endingOn(it, day.timeZone!!) } }
+        current()
     }
     val unsharePlan = Question<List<Any?>, Trip> {
         server = server.copy(sharedPlan = null)
-        server
+        current()
     }
     val memberRoute = Question<List<Any?>, MemberRoute> { asked -> routeTo(asked[5] as Int) }
 
-    private val questions =
-        listOf(loadProviders, signIn, me, deleteAccount, createTrip, myTrips, joinTrip, tripIsOpen, trip, putPosition, stopSharing, leaveTrip, endTrip, sharePlan, unsharePlan, memberRoute)
+    private val questions = listOf(
+        loadProviders, signIn, me, deleteAccount, createTrip, changeLastDay, myTrips, joinTrip, tripIsOpen, trip, putPosition, stopSharing, leaveTrip, endTrip,
+        sharePlan, unsharePlan, memberRoute,
+    )
     val isUntouched: Boolean get() = questions.all { it.asked.isEmpty() }
+
+    /** The trip as it is told at this moment. Once it is over, nobody's position is there any more, and none comes back. */
+    fun current(): Trip {
+        val end = server.endsAt?.let(Instant::parse) ?: return server
+        val over = now() >= end
+        server = server.copy(over = over, now = now().toString())
+        if (over) server = server.copy(members = server.members.map { it.copy(sharing = false, position = null) })
+        return server
+    }
+
+    /** The next answer carries this one, because the trip lives longer or shorter than the last one says. */
+    var newPass: String? = null
+    private fun answered(trip: Trip) = TripAnswer(trip, newPass).also { newPass = null }
 
     fun routeTo(index: Int): MemberRoute {
         val stop = server.sharedPlan!!.plan.stops[index]
-        return MemberRoute(MemberRoute.Stop(index, stop.name, stop.lat, stop.lng, stop.arrive, stop.depart), 14, 1120.0, estimated = true)
+        return MemberRoute(MemberRoute.Stop(index, stop.name, stop.lat, stop.lng, stop.arrive, stop.depart), 14, 1120.0, estimated = false)
     }
 
     private fun changeYou(change: (TripMember) -> TripMember) {
@@ -315,20 +348,23 @@ internal class FakeTripApi(
     }
 
     override suspend fun me() = me.invoke(Unit)
-    override suspend fun deleteAccount() = deleteAccount.invoke(Unit)
-    override suspend fun createTrip(name: String) = createTrip.invoke(name)
+    override suspend fun deleteAccount(tripTokens: List<String>) = deleteAccount.invoke(tripTokens)
+    override suspend fun createTrip(name: String, lastDay: String, timeZone: String) = createTrip.invoke(listOf(name, lastDay, timeZone))
+    override suspend fun changeLastDay(code: String, pass: String, lastDay: String, timeZone: String) =
+        answered(changeLastDay.invoke(listOf(code, pass, lastDay, timeZone)))
+
     override suspend fun myTrips() = myTrips.invoke(Unit)
     override suspend fun joinTrip(code: String, displayName: String) = joinTrip.invoke(listOf(code, displayName))
     override suspend fun tripIsOpen(code: String) = tripIsOpen.invoke(code)
-    override suspend fun trip(code: String, pass: String) = trip.invoke(listOf(code, pass))
+    override suspend fun trip(code: String, pass: String) = answered(trip.invoke(listOf(code, pass)))
     override suspend fun putPosition(code: String, pass: String, lat: Double, lng: Double, accuracyM: Int?) =
-        putPosition.invoke(listOf(code, pass, Coordinate(lat, lng), accuracyM))
+        answered(putPosition.invoke(listOf(code, pass, Coordinate(lat, lng), accuracyM)))
 
-    override suspend fun stopSharing(code: String, pass: String) = stopSharing.invoke(listOf(code, pass))
+    override suspend fun stopSharing(code: String, pass: String) = answered(stopSharing.invoke(listOf(code, pass)))
     override suspend fun leaveTrip(code: String, pass: String) = leaveTrip.invoke(listOf(code, pass))
     override suspend fun endTrip(code: String, pass: String) = endTrip.invoke(listOf(code, pass))
-    override suspend fun sharePlan(code: String, pass: String, title: String, plan: TripPlan) = sharePlan.invoke(listOf(code, pass, title, plan))
-    override suspend fun unsharePlan(code: String, pass: String) = unsharePlan.invoke(listOf(code, pass))
+    override suspend fun sharePlan(code: String, pass: String, title: String, plan: TripPlan) = answered(sharePlan.invoke(listOf(code, pass, title, plan)))
+    override suspend fun unsharePlan(code: String, pass: String) = answered(unsharePlan.invoke(listOf(code, pass)))
     override suspend fun memberRoute(code: String, pass: String, origin: Coordinate, mode: TravelMode, localTime: String, stopIndex: Int?) =
         memberRoute.invoke(listOf(code, pass, origin, mode, localTime, stopIndex))
 }

@@ -150,7 +150,9 @@ private fun plannerView(app: AppModel<*>, onPrivacy: () -> Unit): FrameView {
     val planner = app.planner
     // A trip goes on while somebody plans, and after Odyssey was closed. This is the way back to it.
     val strip: (@Composable () -> Unit)? = app.trips.running?.let {
-        { Strip(AnnotatedString("You're in a group trip: ${it.name}"), Modifier.padding(bottom = 12.dp)) { LinkButton("Open it", rememberAction { app.trips.open(it.code) }) } }
+        // Nobody is on somebody's map without reading so on every step.
+        val where = if (app.trips.isOnMap) "You're on the group's map" else "You're in a group trip"
+        { Strip(AnnotatedString("$where: ${it.name}"), Modifier.padding(bottom = 12.dp)) { LinkButton("Open it", rememberAction { app.trips.open(it.code) }) } }
     }
     val top: @Composable () -> Unit = { StepBar(planner) }
     return when (planner.screen) {
@@ -200,8 +202,10 @@ private fun tripView(app: AppModel<*>, wasIn: Boolean, onShareLocation: () -> Un
     val code = trips.joining
     val error = trips.error
     return when {
-        trips.dead -> if (wasIn) {
-            message("ended", "The host ended this trip", "Everyone's place on the map is deleted, and the link doesn't work any more.", OWN_DAY) { trips::leaveView }
+        trips.dead -> if (wasIn || trips.ended) {
+            message(
+                "ended", if (trips.endedByHost) "The host ended this trip" else "This trip has ended", "Everyone's place on the map is deleted, and the link doesn't work any more.", OWN_DAY,
+            ) { trips::leaveView }
         } else {
             message("dead", "This invite doesn't work any more", "The trip has ended, or part of the link is missing. Ask your friend to send it again.", OWN_DAY) { trips::leaveView }
         }
@@ -217,7 +221,7 @@ private fun tripView(app: AppModel<*>, wasIn: Boolean, onShareLocation: () -> Un
                     onMenu = { planner.openSheet(Sheet.Menu) },
                 )
             },
-            bar = tripBar(trips),
+            bar = tripBar(app),
         ) { TripScreen(app, it, onShareLocation, onShow) }
         code != null -> FrameView("invite $code", "A friend invited you to a group trip", PanelShape.Card, top = null, bar = null) { InviteScreen(trips, code, it) }
         error != null -> message("failed", "I couldn't open this trip", error, "Try again") { rememberAction(trips::retry) }

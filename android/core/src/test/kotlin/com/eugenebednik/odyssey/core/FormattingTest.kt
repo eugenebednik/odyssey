@@ -26,6 +26,13 @@ class FormattingTest {
     }
 
     @Test
+    fun `how far away somebody is, roughly`() {
+        val metric = mapOf(5_570_400.0 to "5,570 km", 215_000.0 to "220 km", 99_600.0 to "100 km", 17_300.0 to "17 km", 9_640.0 to "9.6 km", 850.0 to "850 m")
+        for ((meters, text) in metric) assertEquals(text, Format.roughDistance(meters, DistanceUnit.Km))
+        assertEquals("3,460 mi", Format.roughDistance(5_570_400.0, DistanceUnit.Mi))
+    }
+
+    @Test
     fun `miles where people think in miles`() {
         assertEquals(DistanceUnit.Km to DistanceUnit.Mi, UnitSystem.Metric.distanceUnit to UnitSystem.Imperial.distanceUnit)
         for (tag in listOf("en-US", "en-GB", "en-LR", "my-MM", "es-US")) assertEquals(UnitSystem.Imperial, UnitSystem.default(Locale.forLanguageTag(tag)), tag)
@@ -154,6 +161,11 @@ class FormattingTest {
             mapOf("api" to "1", "destination" to "38.7139,-9.1334", "destination_place_id" to "ChIJabc", "travelmode" to "walking"),
             query(url),
         )
+    }
+
+    @Test
+    fun `without a way of getting there Google Maps chooses one`() {
+        assertEquals(setOf("api", "destination", "destination_place_id"), query(Format.directionsUrl(to, null)).keys)
     }
 
     @Test

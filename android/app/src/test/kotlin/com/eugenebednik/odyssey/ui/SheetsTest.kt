@@ -150,6 +150,21 @@ class SheetsTest {
         assertFalse(app.trips.isSignedIn)
     }
 
+    /** Opened without a connection: whose sign-in this is could not be asked. */
+    @Test
+    fun aSignInCanAlwaysBeEnded() = with(Screens(compose, signedIn = true)) {
+        server.offline = true
+        show()
+        press("Menu")
+        shows("Your account", "You are signed in.", "Sign out")
+        assertFalse(has("Sign in with Google"))
+        assertFalse(has("Delete my account"))
+        press("Close")
+        server.offline = false
+        press("Menu")
+        shows("Ana, signed in with Apple", "Sign out", "Delete my account")
+    }
+
     @Test
     fun theAccountIsDeletedAfterOneQuestion() = with(Screens(compose, signedIn = true)) {
         show()
@@ -212,11 +227,15 @@ class SheetsTest {
         settle()
         // The next question comes by itself.
         shows("What should we call the trip?", "Your friends see this name.", "A day out, Dec 23")
+        shows("Last day, Wed, Dec 23", "Going for several days? Choose the last one. After it, nobody is shown on the map.")
         assertEquals(listOf("Start the trip"), glowing())
         compose.onNode(hasSetTextAction() and hasText("A day out, Dec 23")).performTextClearance()
+        press("Last day, Wed, Dec 23")
+        press("Monday, December 28, 2026")
+        press("Choose this day")
         press("Start the trip")
         // An emptied field means the name that was there.
-        assertTrue("A day out, Dec 23" in server.bodies.getValue("POST /v1/trips"))
+        assertEquals("""{"name":"A day out, Dec 23","lastDay":"2026-12-28","timeZone":"America/New_York"}""", server.bodies["POST /v1/trips"])
         assertNull(planner.sheet)
         assertNotNull(app.trips.trip)
         assertTrue(app.trips.viewing)

@@ -691,15 +691,46 @@ class PlannerModelTest {
     }
 
     @Test
-    fun `a chosen time needs no zone and neither does where the phone is`() = runTest {
-        val typed = Phone(this)
-        typed.api.context.neverOnce()
-        typed.planner.setPlace(LISBON)
-        typed.planner.setWhen(atTime("2026-12-24T10:00"))
-        typed.planner.say("museums")
-        typed.settle()
-        assertEquals("2026-12-24T10:00", typed.api.search.asked[0].localTime)
+    fun aChosenTimeIsNotJudgedByTheWrongClock() = runTest {
+        // It is 5:40 PM on this phone, and 12:40 PM where they are looking. The next place is 70 km from there.
+        val upstate = LocationResult(lat = 41.35, lng = -74.0, label = "Highlands · New York", city = "Highlands")
+        for (answer in listOf("known", "failed", "never")) {
+            val t = Phone(this, zone = LISBON_ZONE).withList()
+            assertTrue(t.planner.setWhen(atTime("${DATE}T15:00")))
+            val zone = t.api.context.later()
+            t.planner.setPlace(upstate)
+            t.settle()
+            // Nor is it refused when it is chosen now.
+            assertTrue(t.planner.setWhen(atTime("${DATE}T14:00")), answer)
+            assertTrue(t.planner.setWhen(atTime("${DATE}T15:00")), answer)
+            t.planner.say("lunch")
+            t.advance(400)
+            if (answer == "known") zone.complete(makeContext(NEW_YORK))
+            if (answer == "failed") zone.completeExceptionally(offline())
+            t.advance(PlannerModel.ZONE_WAIT_MS)
+            assertEquals(atTime("${DATE}T15:00") to null, t.planner.`when` to t.planner.message, answer)
+            assertEquals("${DATE}T15:00", t.api.search.asked.last().localTime, answer)
+            // The same for the day.
+            t.pick(ART, DESIGN)
+            t.planner.openDay()
+            t.advance(PlannerModel.ZONE_WAIT_MS)
+            assertEquals("${DATE}T15:00" to null, t.lastPlan.localTime to t.planner.message, answer)
+        }
+        // By the right clock it is over, also when that is not known at first.
+        val late = Phone(this, zone = LISBON_ZONE).withList(place = LISBON)
+        late.planner.setWhen(atTime("${DATE}T18:00"))
+        late.pass(60) // 6:40 PM in Lisbon
+        val zone = late.api.context.later()
+        late.planner.setPlace(LISBON.copy(lat = 38.0))
+        late.planner.say("lunch")
+        late.settle()
+        zone.complete(makeContext(LISBON_ZONE))
+        late.settle()
+        assertEquals(When.Now to "6${S}PM has passed, so this is for now.", late.planner.`when` to late.planner.message?.text)
+    }
 
+    @Test
+    fun `where the phone is needs no zone`() = runTest {
         val device = Phone(this, PermissionState.Granted)
         device.api.context.neverOnce()
         device.planner.say("museums")
@@ -1191,6 +1222,65 @@ class PlannerModelTest {
         assertEquals(listOf(Screen.Day, When.Now, false), emptied.planner.run { listOf(screen, `when`, dayChanged) })
     }
 
+    @Test
+    fun theLastPlaceTakesTheOldDayWithIt() = runTest {
+        val t = Phone(this).withDay(ART, DESIGN)
+        val day = t.planner.day
+        t.planner.goTo(Screen.Say)
+        t.pick(ART, DESIGN)
+        t.settle()
+        assertEquals(Triple(0, null, null), Triple(t.planner.picks.size, t.planner.day, t.store.text))
+        assertEquals("Museum of Design taken out. Your day is empty.", t.planner.message?.text)
+        t.planner.undo()
+        assertEquals(listOf(DESIGN.name) to day, t.pickNames to t.planner.day)
+
+        // A new place somewhere else is the first of a new day.
+        t.pick(DESIGN)
+        t.goToLisbon()
+        t.planner.say("museums")
+        t.settle()
+        t.pick(ART)
+        assertNull(t.planner.day)
+        assertFalse(t.planner.mainAction is MainAction.Update)
+    }
+
+    /** The file of the day before is there until the first list of the new one is. */
+    @Test
+    fun clearingWorksDuringASearch() = runTest {
+        val t = Phone(this).withDay()
+        t.settle()
+        t.planner.goTo(Screen.Pick)
+        t.planner.openSheet(Sheet.Where)
+        t.planner.typePlace("lisbon")
+        t.settle()
+        val list = t.api.search.later()
+        t.planner.startNewDay()
+        t.settle()
+        assertEquals(true to "Dec 24", t.planner.searching to t.planner.keptUntil)
+        t.planner.openSheet(Sheet.Menu)
+        t.planner.clearDay()
+        assertEquals(listOf<Any?>(null, null, null, "Your day is cleared."), listOf(t.store.text, t.planner.keptUntil, t.planner.sheet, t.planner.message?.text))
+        // The search goes on.
+        list.complete(makeResponse())
+        t.settle()
+        assertEquals(Triple(false, 3, null), Triple(t.planner.searching, t.planner.rows.size, t.store.text))
+    }
+
+    /** Signed out while the clock of the place was still being asked for: where they were is not known any more. */
+    @Test
+    fun `nothing of a place comes back after signing out`() = runTest {
+        val t = Phone(this)
+        val slow = t.api.context.later()
+        t.planner.setPlace(SOHO)
+        t.settle()
+        t.planner.forgetDay()
+        slow.complete(makeContext())
+        t.settle()
+        t.planner.setPlace(SOHO)
+        t.settle()
+        assertEquals(2, t.api.context.asked.size)
+    }
+
     /** That other time never came about. */
     @Test
     fun clearedWhileItIsWorkedOutTheOldDayComesBack() = runTest {
@@ -1301,7 +1391,7 @@ class PlannerModelTest {
     }
 
     @Test
-    fun `it is said beside other news, too`() = runTest {
+    fun aPassedTimeIsNotSaidAboutTheGroup() = runTest {
         val t = reopened(at = aFewSteps)
         t.planner.setWhen(atTime("${DATE}T13:00"))
         t.pass(45)
@@ -1310,7 +1400,8 @@ class PlannerModelTest {
         t.planner.tell(Message("Ben joined the trip.", seconds = 6))
         fix.complete(aFewSteps)
         t.settle()
-        assertEquals("Ben joined the trip. 1${S}PM has passed, so this is for now.", t.planner.message?.text)
+        // It is about their own day, and stays on the three steps.
+        assertEquals("1${S}PM has passed, so this is for now." to true, t.planner.message?.let { it.text to it.own })
     }
 
     /** Two places picked near the phone, and Odyssey opened again. */

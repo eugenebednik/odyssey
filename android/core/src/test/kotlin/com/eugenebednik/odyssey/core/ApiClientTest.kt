@@ -27,6 +27,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.double
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -477,7 +478,8 @@ class ApiClientTest {
         val transport = FakeTransport()
         transport.enqueueSession()
         transport.enqueue(200, tripBody)
-        val trip = client(transport).putPosition("K7M2PQ4T", "pass-1", 40.7233, -74.0, 12)
+        val (trip, newPass) = client(transport).putPosition("K7M2PQ4T", "pass-1", 40.7233, -74.0, 12)
+        assertNull(newPass)
         assertEquals(Coordinate(40.7233, -74.0), trip.you?.position?.coordinate)
         assertEquals(1, trip.pins.size)
         assertEquals("Market Hall", trip.sharedPlan?.plan?.stops?.single()?.name)
@@ -485,6 +487,65 @@ class ApiClientTest {
         assertEquals("PUT" to "$BASE/v1/trips/K7M2PQ4T/me/position", request.method to request.url)
         assertEquals("pass-1", request.header("X-Trip-Token"))
         assertEquals("""{"lat":40.7233,"lng":-74.0,"accuracyM":12}""", request.bodyText)
+    }
+
+    @Test
+    fun `a trip is started with its last day, and only the host moves it`() = runTest {
+        val transport = FakeTransport()
+        transport.enqueueSession()
+        transport.enqueue(201, tripBody.trimEnd().dropLast(1) + ""","tripToken":"pass-1"}""")
+        transport.enqueue(200, tripBody.trimEnd().dropLast(1) + ""","tripToken":"pass-2"}""")
+        transport.enqueue(403, refusal("not_the_host"))
+        val api = client(transport)
+        assertEquals("pass-1", api.createTrip("Lisbon with friends", "2026-12-28", LISBON_ZONE).tripToken)
+        assertEquals("""{"name":"Lisbon with friends","lastDay":"2026-12-28","timeZone":"Europe/Lisbon"}""", transport.requests[1].bodyText)
+        // The trip lives longer now, and so does the new pass.
+        assertEquals("pass-2", api.changeLastDay("K7M2PQ4T", "pass-1", "2026-12-30", LISBON_ZONE).tripToken)
+        val request = transport.requests[2]
+        assertEquals("PATCH" to "$BASE/v1/trips/K7M2PQ4T", request.method to request.url)
+        assertEquals("pass-1", request.header("X-Trip-Token"))
+        assertEquals("""{"lastDay":"2026-12-30","timeZone":"Europe/Lisbon"}""", request.bodyText)
+        assertEquals("not_the_host", errorOf { api.changeLastDay("K7M2PQ4T", "pass-1", "2026-12-30", LISBON_ZONE) }?.code)
+    }
+
+    /** One request, with the passes of the trips in its body and nowhere else. */
+    @Test
+    fun `deleting the account sends the passes along, and never asks twice`() = runTest {
+        val gone = FakeTransport()
+        gone.enqueue(204, "")
+        val api = signedIn(gone)
+        api.deleteAccount(listOf("pass-1", "pass-2"))
+        assertEquals("DELETE" to "$BASE/v1/me", gone.requests.single().let { it.method to it.url })
+        assertEquals("""{"tripTokens":["pass-1","pass-2"]}""", gone.requests[0].bodyText)
+        assertEquals("Bearer account-token", gone.requests[0].header("Authorization"))
+        assertFalse(api.isSignedIn)
+
+        // An earlier try got through. Asked again without the sign-in, the answer would say nothing.
+        val lost = FakeTransport()
+        lost.enqueue(401, refusal("sign_in_required", "That account no longer exists."))
+        assertEquals("sign_in_required", errorOf { signedIn(lost).deleteAccount(emptyList()) }?.code)
+        assertEquals(1, lost.requests.size)
+
+        // The sign-in has run out: the account is still there, and signing in again is the way to it.
+        val old = FakeTransport()
+        old.enqueue(401, refusal("token_expired"))
+        val expired = signedIn(old)
+        assertEquals("token_expired", errorOf { expired.deleteAccount(emptyList()) }?.code)
+        assertEquals(1 to false, old.requests.size to expired.isSignedIn)
+        assertEquals("token_expired", errorOf { expired.deleteAccount(emptyList()) }?.code)
+        assertEquals(1, old.requests.size)
+
+        // Whatever passes by itself leaves everything as it was.
+        val offline = FakeTransport()
+        offline.enqueue(UnknownHostException("Unable to resolve host"))
+        val away = signedIn(offline)
+        assertEquals("network_error", errorOf { away.deleteAccount(emptyList()) }?.code)
+        assertTrue(away.isSignedIn)
+
+        val many = FakeTransport()
+        many.enqueue(204, "")
+        signedIn(many).deleteAccount((1..60).map { "pass-$it" })
+        assertEquals(50, many.requests[0].json()["tripTokens"]!!.jsonArray.size)
     }
 
     @Test
@@ -591,7 +652,8 @@ class ApiErrorTest {
     @Test
     fun `names the group-trip failures`() {
         assertEquals("This invite doesn't work any more.", said("trip_not_found"))
-        assertEquals("The host ended this trip.", said("trip_ended"))
+        // Nobody can say who it was: it can have been over.
+        assertEquals("This trip has ended.", said("trip_ended"))
         assertTrue("invite link" in said("not_a_member"))
         assertTrue("started this trip" in said("not_the_host"))
         assertEquals("This trip is full. Ask your friend to make room.", said("trip_full"))

@@ -19,16 +19,22 @@ data class PlaceStatus(
     /** `HH:mm`, for [StatusKind.Later]. */
     val opens: String? = null,
     /**
-     * `HH:mm`: when it closes or, for [StatusKind.Closed], since when it is. Null = open 24 hours,
-     * or closed all day.
+     * `HH:mm`: when it closes or, for [StatusKind.Closed], since when it is. Null = not today and not
+     * tomorrow, or closed all day.
      */
     val closes: String? = null,
+    /** Open around the clock on every day that is known, not only today and tomorrow. */
+    val neverCloses: Boolean = false,
 ) {
     /** [today] is the date at the place now: "Closed today" is not for another day. */
     fun text(today: String, format: TimeFormat): String {
         val closing = Format.clock(closes, format)
         return when (kind) {
-            StatusKind.Open -> if (closing.isEmpty()) "Open 24 hours" else "Open until $closing"
+            StatusKind.Open -> when {
+                closing.isNotEmpty() -> "Open until $closing"
+                neverCloses -> "Open 24 hours"
+                else -> "Open past midnight"
+            }
             StatusKind.Soon -> "Closes soon, at $closing"
             StatusKind.Later -> "Opens at ${Format.clock(opens, format)}, closes $closing"
             StatusKind.Closed -> when {
@@ -92,6 +98,12 @@ object HoursLogic {
         return windowsOn(hours, other) ?: emptyList()
     }
 
+    /** Said of all the days that can be asked about next, so it has to be true of each of them. */
+    private fun neverCloses(hours: Hours): Boolean {
+        val known = hours.week.orEmpty().map { it.windows } + hours.usual.orEmpty().map { it.windows }
+        return if (known.isEmpty()) hours.alwaysOpen else known.all { windows -> spans(windows).any { it.open == 0 && it.close >= DAY } }
+    }
+
     fun status(hours: Hours, at: WallClock): PlaceStatus = status(hours, at.dateKey, at.minutesOfDay)
 
     /** Whether a place is open on [date] at [minutes] after midnight, by the clock at the place. */
@@ -103,9 +115,10 @@ object HoursLogic {
             closes = closes?.let { if (it == DAY) "24:00" else clockText(it) },
         )
 
+        val open = PlaceStatus(StatusKind.Open, date, neverCloses = neverCloses(hours))
         // The date's own hours come first: a place that never closes can be shut on a holiday.
-        val windows = windowsOn(hours, date) ?: return status(if (hours.alwaysOpen) StatusKind.Open else StatusKind.Unknown)
-        if (hours.alwaysOpen && spans(windows).any { it.open == 0 && it.close >= DAY }) return status(StatusKind.Open)
+        val windows = windowsOn(hours, date) ?: return if (hours.alwaysOpen) open else status(StatusKind.Unknown)
+        if (open.neverCloses) return open
 
         // The night before can still be going on: a bar that closes at 2 is open at 1.
         val lastNight = spans(neighbour(hours, date, -1))
@@ -118,7 +131,7 @@ object HoursLogic {
             var close = current.close
             // Midnight is not the end where the next day begins open.
             if (close == DAY) spans(neighbour(hours, date, 1)).firstOrNull { it.open == 0 }?.let { close += it.close }
-            if (close >= 2 * DAY) return status(StatusKind.Open)
+            if (close >= 2 * DAY) return open
             return status(if (close - minutes <= CLOSING_SOON_MINUTES) StatusKind.Soon else StatusKind.Open, closes = close)
         }
 

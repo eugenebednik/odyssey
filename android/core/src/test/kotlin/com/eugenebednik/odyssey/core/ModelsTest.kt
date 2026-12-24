@@ -427,6 +427,23 @@ class ModelsTest {
         assertEquals(listOf("On the map", "Not on the map"), trip.members.map { it.status })
     }
 
+    @Test
+    fun `the last day of a trip, and the moment it is over`() {
+        val told = """
+            {"trip":{"code":"K7M2PQ4T","name":"Lisbon","shareUrl":"https://odyssey.example/t/K7M2PQ4T","expiresAt":"2027-01-28T00:00:00Z",
+             "lastDay":"2026-12-28","timeZone":"Europe/Lisbon","endsAt":"2026-12-29T00:00:00Z","over":true,"now":"2026-12-29T08:00:00Z",
+             "youAreHost":true,"sharedPlan":null,"members":[]},"tripToken":"pass-3"}
+        """
+        val (trip, pass) = decode(TripAnswer.serializer(), told)
+        assertEquals("pass-3", pass)
+        assertEquals(
+            listOf<Any?>("2026-12-28", "Europe/Lisbon", "2026-12-29T00:00:00Z", true, "2026-12-29T08:00:00Z"), trip.run { listOf(lastDay, timeZone, endsAt, over, now) },
+        )
+        // Most answers have no new pass, and an older trip no last day.
+        val (old, none) = decode(TripAnswer.serializer(), told.replace("\"2026-12-28\"", "null").replace(",\"tripToken\":\"pass-3\"", ""))
+        assertEquals(null to null, old.lastDay to none)
+    }
+
     // Sent by an app from before a plan had a date, a way of getting there or times.
     @Test
     fun `an older plan still reads`() {

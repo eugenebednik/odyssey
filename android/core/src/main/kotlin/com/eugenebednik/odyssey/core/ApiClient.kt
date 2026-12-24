@@ -1,5 +1,8 @@
 package com.eugenebednik.odyssey.core
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.NoRouteToHostException
@@ -54,12 +57,13 @@ class ApiError(
             "validation_failed" -> details.values.firstOrNull()?.firstOrNull() ?: message
             "upstream_failed" -> "Venue data is unavailable right now. Try again shortly."
             // Group trips and accounts.
-            "trip_ended" -> "The host ended this trip."
+            "trip_ended" -> "This trip has ended."
             "trip_not_found" -> "This invite doesn't work any more."
             "not_a_member" -> "Open the invite link again to rejoin this trip."
-            "not_the_host" -> "Only the person who started this trip can end it."
+            "not_the_host" -> "Only the person who started this trip can do that."
             "trip_full" -> "This trip is full. Ask your friend to make room."
             "sign_in_required" -> "Sign in to start a group trip."
+            "token_expired" -> "Your sign-in has run out. Sign in again, then try once more."
             "sign_in_unavailable" -> "That way of signing in is not set up yet."
             "identity_rejected" -> "That sign-in could not be verified. Try again."
             // The API writes its 4xx messages for people. A 5xx can carry internals (a driver's
@@ -205,9 +209,16 @@ interface TripApi {
     suspend fun signIn(provider: String, idToken: String, name: String?): Account
     fun signOut()
     suspend fun me(): Account
-    suspend fun deleteAccount()
 
-    suspend fun createTrip(name: String): TripResponse
+    /**
+     * Takes the person out of every trip these passes are for as well, in the same step. When it throws, the
+     * account is still there, but for one answer: `sign_in_required` to somebody who [isSignedIn] means
+     * that there is no such account any more.
+     */
+    suspend fun deleteAccount(tripTokens: List<String>)
+
+    /** [timeZone] is the clock [lastDay] is on. */
+    suspend fun createTrip(name: String, lastDay: String, timeZone: String): TripResponse
     suspend fun myTrips(): List<Trip>
     suspend fun joinTrip(code: String, displayName: String): TripResponse
 
@@ -216,13 +227,16 @@ interface TripApi {
      * is yes or no: not what the trip is called, whose it is, or how many are in it.
      */
     suspend fun tripIsOpen(code: String): Boolean
-    suspend fun trip(code: String, pass: String): Trip
-    suspend fun putPosition(code: String, pass: String, lat: Double, lng: Double, accuracyM: Int?): Trip
-    suspend fun stopSharing(code: String, pass: String): Trip
+    suspend fun trip(code: String, pass: String): TripAnswer
+    suspend fun putPosition(code: String, pass: String, lat: Double, lng: Double, accuracyM: Int?): TripAnswer
+    suspend fun stopSharing(code: String, pass: String): TripAnswer
     suspend fun leaveTrip(code: String, pass: String)
     suspend fun endTrip(code: String, pass: String)
-    suspend fun sharePlan(code: String, pass: String, title: String, plan: TripPlan): Trip
-    suspend fun unsharePlan(code: String, pass: String): Trip
+
+    /** The host only. [timeZone] counts for a trip that has none of its own. */
+    suspend fun changeLastDay(code: String, pass: String, lastDay: String, timeZone: String): TripAnswer
+    suspend fun sharePlan(code: String, pass: String, title: String, plan: TripPlan): TripAnswer
+    suspend fun unsharePlan(code: String, pass: String): TripAnswer
     suspend fun memberRoute(code: String, pass: String, origin: Coordinate, mode: TravelMode, localTime: String, stopIndex: Int? = null): MemberRoute
 }
 
@@ -243,8 +257,11 @@ class ApiClient(
     @Volatile private var session: Session? = null
     private val sessionLock = Mutex()
 
-    /** Set while signed in, and kept by [accountStore] so an account survives a relaunch. */
-    @Volatile private var accountToken: String? = accountStore.read()
+    /**
+     * Set while signed in, and kept by [accountStore] so an account survives a relaunch. Snapshot state: the
+     * Menu offers "Sign out" for as long as there is one.
+     */
+    private var accountToken: String? by mutableStateOf(accountStore.read())
 
     /**
      * Which sign-in providers this deployment can use, learned from the session response. Empty
@@ -300,18 +317,34 @@ class ApiClient(
 
     override suspend fun me(): Account = decode(AccountWrapper.serializer(), send("v1/me", null, method = "GET")).account
 
-    /** Erasure: the account, its trips, and everyone's positions in them. */
-    override suspend fun deleteAccount() {
-        send("v1/me", null, method = "DELETE")
-        signOut()
+    /**
+     * Erasure: the account, its trips, and everyone's positions in them. Asked once and with the sign-in
+     * only, unlike [send]: an anonymous session would be told `sign_in_required` as well, and that would
+     * look like an account that is gone.
+     */
+    override suspend fun deleteAccount(tripTokens: List<String>) {
+        val token = accountToken ?: throw ApiError("token_expired", 401)
+        val body = encode(DeletionBody.serializer(), DeletionBody(tripTokens.take(MAX_TRIP_TOKENS)))
+        val response = perform(makeRequest("v1/me", body, token, "DELETE"))
+        if (response.status in 200..299) return signOut()
+        val error = error(response)
+        // The sign-in has run out. The account is still there, and signing in again is the way to it.
+        if (response.status == 401 && error.code != "sign_in_required") signOut()
+        throw error
     }
 
     // endregion
 
     // region Group trips
 
-    override suspend fun createTrip(name: String): TripResponse =
-        decode(TripResponse.serializer(), send("v1/trips", encode(buildJsonObject { put("name", name) })))
+    override suspend fun createTrip(name: String, lastDay: String, timeZone: String): TripResponse {
+        val body = buildJsonObject {
+            put("name", name)
+            put("lastDay", lastDay)
+            put("timeZone", timeZone)
+        }
+        return decode(TripResponse.serializer(), send("v1/trips", encode(body)))
+    }
 
     override suspend fun myTrips(): List<Trip> = decode(TripsWrapper.serializer(), send("v1/trips", null, method = "GET")).trips
 
@@ -328,23 +361,23 @@ class ApiClient(
         false
     }
 
-    override suspend fun trip(code: String, pass: String): Trip =
-        decode(TripWrapper.serializer(), send("v1/trips/${Url.pathSegment(code)}", null, method = "GET", headers = pass(pass))).trip
+    override suspend fun trip(code: String, pass: String): TripAnswer =
+        decode(TripAnswer.serializer(), send("v1/trips/${Url.pathSegment(code)}", null, method = "GET", headers = pass(pass)))
 
     /** Overwrites the one position held for you. There is no second row to write. */
-    override suspend fun putPosition(code: String, pass: String, lat: Double, lng: Double, accuracyM: Int?): Trip {
+    override suspend fun putPosition(code: String, pass: String, lat: Double, lng: Double, accuracyM: Int?): TripAnswer {
         val body = encode(PositionBody.serializer(), PositionBody(lat, lng, accuracyM))
         return decode(
-            TripWrapper.serializer(),
+            TripAnswer.serializer(),
             send("v1/trips/${Url.pathSegment(code)}/me/position", body, method = "PUT", headers = pass(pass)),
-        ).trip
+        )
     }
 
     /** Withdrawing: the coordinates are erased on the server, not merely no longer sent. */
-    override suspend fun stopSharing(code: String, pass: String): Trip = decode(
-        TripWrapper.serializer(),
+    override suspend fun stopSharing(code: String, pass: String): TripAnswer = decode(
+        TripAnswer.serializer(),
         send("v1/trips/${Url.pathSegment(code)}/me/position", null, method = "DELETE", headers = pass(pass)),
-    ).trip
+    )
 
     override suspend fun leaveTrip(code: String, pass: String) {
         send("v1/trips/${Url.pathSegment(code)}/me", null, method = "DELETE", headers = pass(pass))
@@ -354,16 +387,24 @@ class ApiClient(
         send("v1/trips/${Url.pathSegment(code)}", null, method = "DELETE", headers = pass(pass))
     }
 
+    override suspend fun changeLastDay(code: String, pass: String, lastDay: String, timeZone: String): TripAnswer {
+        val body = buildJsonObject {
+            put("lastDay", lastDay)
+            put("timeZone", timeZone)
+        }
+        return decode(TripAnswer.serializer(), send("v1/trips/${Url.pathSegment(code)}", encode(body), method = "PATCH", headers = pass(pass)))
+    }
+
     /**
      * Puts the day plan on the trip, where everyone in it sees the same one. A trip holds one, so
      * this replaces whatever was there.
      */
-    override suspend fun sharePlan(code: String, pass: String, title: String, plan: TripPlan): Trip {
+    override suspend fun sharePlan(code: String, pass: String, title: String, plan: TripPlan): TripAnswer {
         val body = encode(TitledPlan.serializer(), TitledPlan(title, plan))
         return decode(
-            TripWrapper.serializer(),
+            TripAnswer.serializer(),
             send("v1/trips/${Url.pathSegment(code)}/plan", body, method = "PUT", headers = pass(pass)),
-        ).trip
+        )
     }
 
     /**
@@ -385,10 +426,10 @@ class ApiClient(
         )
     }
 
-    override suspend fun unsharePlan(code: String, pass: String): Trip = decode(
-        TripWrapper.serializer(),
+    override suspend fun unsharePlan(code: String, pass: String): TripAnswer = decode(
+        TripAnswer.serializer(),
         send("v1/trips/${Url.pathSegment(code)}/plan", null, method = "DELETE", headers = pass(pass)),
-    ).trip
+    )
 
     private fun pass(token: String) = mapOf("X-Trip-Token" to token)
 
@@ -574,7 +615,7 @@ class ApiClient(
 
     @Serializable private data class AccountWrapper(val account: Account)
     @Serializable private data class TripsWrapper(val trips: List<Trip>)
-    @Serializable private data class TripWrapper(val trip: Trip)
+    @Serializable private data class DeletionBody(val tripTokens: List<String>)
     @Serializable private data class Health(val status: String)
     @Serializable private data class PositionBody(val lat: Double, val lng: Double, val accuracyM: Int? = null)
     @Serializable private data class TitledPlan(val title: String, val plan: TripPlan)
@@ -600,6 +641,9 @@ class ApiClient(
         /** How long an answer may take. A search and a plan ask a language model and Google first. */
         internal val TIMEOUT = 15.seconds
         internal val SLOW_TIMEOUT = 35.seconds
+
+        /** So many trip passes the deletion of an account takes along. */
+        private const val MAX_TRIP_TOKENS = 50
 
         /** The first request of a visit can find the API asleep. */
         internal val SESSION_TIMEOUT = 30.seconds

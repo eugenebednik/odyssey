@@ -86,7 +86,8 @@ fun PlaceRowView(
                 Modifier
                     .weight(1f)
                     .clickable(enabled = enabled, role = Role.Button, onClickLabel = if (row.open) "close" else "read more", onClick = onOpen)
-                    .semantics(mergeDescendants = true) { stateDescription = if (row.open) "Open" else "Closed" }
+                    // Not "open" and "closed": that is what its hours say, in the same breath.
+                    .semantics(mergeDescendants = true) { stateDescription = if (row.open) "Expanded" else "Collapsed" }
                     .padding(start = 11.dp, end = 8.dp, top = 11.dp, bottom = 11.dp),
                 horizontalArrangement = Arrangement.spacedBy(11.dp),
             ) {

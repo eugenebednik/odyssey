@@ -36,6 +36,7 @@ class AppModel<Api>(
         here = { planner.here },
         travelMode = { planner.mode },
         timeFormat = { planner.timeFormat },
+        units = { planner.units },
         tell = planner::tell,
         forgetDay = planner::forgetDay,
         now = now,
@@ -50,8 +51,8 @@ class AppModel<Api>(
 
     /**
      * Each time the app comes to the front (`onStart`), after [permissionChanged]. The first time
-     * also begins: what is kept on this phone is read, and who is signed in is asked. It opens no
-     * trip and shares nothing.
+     * also begins: what is kept on this phone is read. Who is signed in is asked until it is known: the
+     * first time there may have been no connection. It opens no trip and shares nothing.
      */
     fun cameOnScreen() {
         if (onScreen) return
@@ -70,10 +71,8 @@ class AppModel<Api>(
             }
         }
         followInTrip()
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            if (first) trips.restore()
-            if (onScreen) trips.backOnScreen()
-        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { trips.backOnScreen() }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { trips.restore() }
     }
 
     /**
@@ -108,6 +107,10 @@ class AppModel<Api>(
             snapshotFlow { trips.hosted }.collect { trip -> planner.groupPlan = trip?.let { GroupPlan(it.sharedPlan?.plan) } }
         }
         scope.launch { snapshotFlow { trips.trip to trips.viewing }.collect { followInTrip() } }
+        // Its screen says so by itself, and the switch that was there a moment ago is gone.
+        scope.launch { snapshotFlow { trips.viewing && trips.over }.collect { if (it) planner.announce("The trip is over. Nobody is on the map any more.") } }
+        // It shows whose account this is, and which trips they have.
+        scope.launch { snapshotFlow { planner.sheet == Sheet.Menu }.collect { if (it) trips.restore() } }
     }
 
     /** The one message strip. What is about the person's own day is not said over a sent day or a group trip. */
@@ -116,6 +119,16 @@ class AppModel<Api>(
     /** Seeing a trip is reason enough to know the way to it, but not to ask for the location: only where that is allowed already. */
     private fun followInTrip() {
         if (onScreen && trips.trip != null && trips.viewing && planner.permission == PermissionState.Granted) planner.follow()
+    }
+
+    // endregion
+
+    // region From a trip to the three steps
+
+    /** For the group's next day, or for one of this person's own. Their old one goes when there is nothing left of it to do. */
+    fun planAnotherDay() {
+        trips.leaveView()
+        if (planner.day != null && (planner.dayOver || planner.nextStop == null)) planner.clearDay()
     }
 
     // endregion

@@ -155,10 +155,12 @@ fun Wrong(text: String, modifier: Modifier = Modifier) {
  * is reached from around it as well, which Compose sees to.
  */
 @Composable
-fun SentenceLink(text: String, link: String, onClick: () -> Unit, modifier: Modifier = Modifier, color: Color = Nocturne.muted, size: Double = 13.0, enabled: Boolean = true) {
+fun SentenceLink(
+    text: String, link: String, onClick: () -> Unit, modifier: Modifier = Modifier, color: Color = Nocturne.muted, size: Double = 13.0, enabled: Boolean = true, label: String? = null,
+) {
     FlowRow(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
         Text(text, style = OdyType.body(size, color = color))
-        LinkButton(link, onClick, enabled = enabled, size = size + 0.5, minHeight = 34.dp)
+        LinkButton(link, onClick, enabled = enabled, label = label, size = size + 0.5, minHeight = 34.dp)
     }
 }
 

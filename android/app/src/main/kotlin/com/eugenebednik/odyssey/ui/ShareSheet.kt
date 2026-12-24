@@ -83,8 +83,8 @@ fun ShareSheet(app: AppModel<*>) {
             if (waits) "Working out the new times" else if (planner.linking) "Making the link" else "Send a link", onClick = { ask(planner::makeLink) },
             Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 10.dp), glow = true, icon = OdyIcons.link, enabled = !waits && !planner.linking,
         )
-        // Whoever has started a trip goes together already.
-        val hosted = trips.hosted
+        // Whoever has started a trip goes together already. A day long before that trip has nothing to do with it.
+        val hosted = trips.hosted?.takeUnless { trip -> planner.day?.let { DayPlanning.isLongBefore(it.response.date, trip.sharedPlan?.plan) } == true }
         if (hosted != null) {
             val open = rememberAction { trips.open(hosted.code) }
             ListRow("Open your group trip", detail = hosted.name, icon = OdyIcons.group, onClick = {
@@ -167,8 +167,8 @@ private val GOOGLE_TEXT = Color(0xFFE3E3E3)
 class TripStart(val title: String, val plan: TripPlan)
 
 /**
- * The last question before a group trip: what it is called. It is filled in, so one tap is enough,
- * and an emptied field means the name that was suggested.
+ * The last question before a group trip: what it is called, and how long it goes on. Both are filled in,
+ * so one tap is enough for an outing of one day. An emptied name means the one that was suggested.
  */
 @Composable
 fun TripNameSheet(app: AppModel<*>, sharedDay: TripStart?) {
@@ -179,6 +179,8 @@ fun TripNameSheet(app: AppModel<*>, sharedDay: TripStart?) {
     }
     val suggested = start?.title.orEmpty().take(LONGEST_NAME).ifBlank { "Our day" }
     val name = rememberTextFieldState(suggested)
+    val days = remember { trips.lastDays(start?.plan) }
+    var lastDay by rememberSaveable { mutableStateOf(days.start) }
     // It ran out, or somebody signed out: without an account there is no trip to start.
     LaunchedEffect(trips.isSignedIn) { if (!trips.isSignedIn) planner.openSheet(Sheet.SignIn) }
     DisposableEffect(Unit) {
@@ -187,7 +189,7 @@ fun TripNameSheet(app: AppModel<*>, sharedDay: TripStart?) {
     }
     val go = rememberAction {
         if (start == null || trips.busy) return@rememberAction
-        if (trips.createAround(name.text.trim().toString().ifEmpty { suggested }, start.title, start.plan)) {
+        if (trips.createAround(name.text.trim().toString().ifEmpty { suggested }, start.title, start.plan, lastDay)) {
             app.links.close()
             planner.closeSheet()
         }
@@ -201,6 +203,7 @@ fun TripNameSheet(app: AppModel<*>, sharedDay: TripStart?) {
             name, placeholder = suggested, label = "Name of the trip", imeAction = ImeAction.Go, capitalization = KeyboardCapitalization.Sentences, autoCorrect = true, maxLength = LONGEST_NAME,
             selectOnFocus = true, onSubmit = go,
         )
+        LastDayField(lastDay, days, onDate = { lastDay = it }, Modifier.padding(top = 14.dp))
         trips.error?.let { Wrong("I couldn't start the trip. $it", Modifier.padding(top = 8.dp)) }
     }
 }

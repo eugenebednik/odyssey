@@ -79,7 +79,7 @@ class PlanLinkModel(
     private val localNow: WallClock get() = WallClock.of(clock, zoneOrNull(zone) ?: deviceZone())
 
     /** The stop the day is at, or due at next; the first one before it begins. Null = it is over. */
-    val nextIndex: Int? get() = link?.plan?.let { DayPlanning.nextStopIndex(it.date, it.stops, localNow) }
+    val nextIndex: Int? get() = link?.plan?.let { DayPlanning.nextStopIndex(it, localNow) }
 
     fun rows(format: TimeFormat): List<SharedStopRow> {
         val plan = link?.plan ?: return emptyList()
@@ -103,7 +103,7 @@ class PlanLinkModel(
 
     /** It is that day, by the clock at the place. */
     private fun isOn(plan: TripPlan): Boolean =
-        plan.date != null && DayPlanning.minutesInto(plan.date, localNow) >= 0 && !DayPlanning.hasPassed(plan.date, plan.stops, localNow)
+        plan.date != null && DayPlanning.minutesInto(plan.date, localNow) >= 0 && !DayPlanning.hasPassed(plan, localNow)
 
     /** On the day itself the way to the next stop; else a day of one's own. */
     val mainAction: MainAction

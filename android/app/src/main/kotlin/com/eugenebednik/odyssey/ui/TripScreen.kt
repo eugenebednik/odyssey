@@ -45,6 +45,7 @@ import com.eugenebednik.odyssey.core.SharedStopRow
 import com.eugenebednik.odyssey.core.Sheet
 import com.eugenebednik.odyssey.core.SwitchState
 import com.eugenebednik.odyssey.core.TravelMode
+import com.eugenebednik.odyssey.core.Trip
 import com.eugenebednik.odyssey.core.TripMember
 import com.eugenebednik.odyssey.core.TripModel
 import com.eugenebednik.odyssey.map.initial
@@ -62,8 +63,11 @@ import com.eugenebednik.odyssey.theme.Small
 import com.eugenebednik.odyssey.theme.Sub
 import com.eugenebednik.odyssey.theme.reducedMotion
 
+/** The host of a trip that goes on after the day on it: planning the next one is what comes next. */
+internal val TripModel.plansNext: Boolean get() = awaitsNextDay && trip?.youAreHost == true
+
 /** Only the one who started it is in it: then the next thing is to send the invite. */
-internal val TripModel.isAlone: Boolean get() = members.size == 1 && trip?.youAreHost == true
+internal val TripModel.isAlone: Boolean get() = members.size == 1 && trip?.youAreHost == true && !over && !plansNext
 
 /**
  * A group trip, from the most to the least urgent: where the group is next, whether the others see
@@ -88,7 +92,7 @@ fun TripScreen(
 
     PanelList(state) {
         item("card") { NextStop(trips) }
-        item("switch") { SharingSwitch(app, onShareLocation, Modifier.padding(top = 10.dp)) }
+        if (!trips.over) item("switch") { SharingSwitch(app, onShareLocation, Modifier.padding(top = 10.dp)) }
         // With a sheet over it, the sheet says what went wrong in it.
         val error = trips.error
         if (error != null && planner.sheet == null) {
@@ -105,7 +109,8 @@ fun TripScreen(
             if (index > 0) Divider()
             Person(member, onShow = { onShow(member) })
         }
-        if (!trips.isAlone) item("invite") { LinkButton("Invite more people", invite, icon = OdyIcons.plus) }
+        if (!trips.isAlone && !trips.over) item("invite") { LinkButton("Invite more people", invite, icon = OdyIcons.plus) }
+        item("last day") { LastDay(trip, onChange = { planner.openSheet(Sheet.LastDay) }) }
 
         val stops = trips.stopRows
         if (stops.isNotEmpty()) {
@@ -117,7 +122,7 @@ fun TripScreen(
         }
         item("ways out") {
             Column(Modifier.padding(top = 18.dp)) {
-                if (!trip.youAreHost && !planner.hasOwnDay) LinkButton(OWN_DAY, trips::leaveView)
+                if (!trip.youAreHost && !planner.hasOwnDay && !trips.over) LinkButton(OWN_DAY, trips::leaveView)
                 if (trips.canTakeOff) LinkButton("Take this day off the trip", onClick = { planner.openSheet(Sheet.RemovePlan) })
                 if (trip.youAreHost) LinkButton("End the trip for everyone", onClick = { planner.openSheet(Sheet.EndTrip) })
                 else LinkButton("Leave the trip", onClick = { planner.openSheet(Sheet.LeaveTrip) })
@@ -135,6 +140,10 @@ private fun NextStop(trips: TripModel) {
     val card = trips.card
     OutlinedBox(color = Nocturne.accent(0.6f)) {
         when {
+            trips.over -> {
+                Heading("The trip is over.", Modifier.stepHeading(), small = true)
+                Sub("Nobody is on the map any more.", Modifier.padding(top = 3.dp))
+            }
             // Somebody who tapped a stop wants to see that one, alone or not.
             trips.isAlone && card?.isNext != false -> {
                 Heading("Your trip is ready", Modifier.stepHeading(), small = true)
@@ -146,7 +155,13 @@ private fun NextStop(trips: TripModel) {
                 card.time?.let { Sub(it, Modifier.padding(top = 2.dp)) }
                 val other = if (trips.mode == TravelMode.Walk) TravelMode.Drive else TravelMode.Walk
                 val way = card.way ?: "Working out your way.".takeIf { trips.routing }
-                if (way != null) SentenceLink(way, if (other == TravelMode.Drive) "Go by car" else "Go on foot", rememberAction { trips.setMode(other) }, color = Nocturne.textTertiary, size = 14.0)
+                // By car it is no nearer on foot.
+                if (way != null && card.far && other == TravelMode.Walk) Sub(way, Modifier.padding(vertical = 6.dp))
+                else if (way != null) SentenceLink(way, if (other == TravelMode.Drive) "Go by car" else "Go on foot", rememberAction { trips.setMode(other) }, color = Nocturne.textTertiary, size = 14.0)
+            }
+            trips.awaitsNextDay -> {
+                Heading("This day is over.", Modifier.stepHeading(), small = true)
+                Sub("The next one shows here once it is added.", Modifier.padding(top = 3.dp))
             }
             trips.dayDone -> Heading("The day is done", Modifier.stepHeading(), small = true)
             else -> {
@@ -157,6 +172,14 @@ private fun NextStop(trips: TripModel) {
     }
 }
 
+/** After it nobody is on the map. Everyone reads the same date, wherever they are; the host can move it, also when it has passed. */
+@Composable
+private fun LastDay(trip: Trip, onChange: () -> Unit) {
+    val text = "Last day: ${trip.lastDay?.let(CalendarDay::text) ?: "not set"}"
+    if (trip.youAreHost) SentenceLink(text, "Change", onChange, color = Nocturne.textTertiary, size = 14.0, label = "Change the last day")
+    else if (trip.lastDay != null) Sub(text, Modifier.padding(vertical = 6.dp))
+}
+
 /** What the switch says in each of its states: what the others see, not what was pressed. */
 internal class SwitchWords(val title: String, val line: String, val on: Boolean, val waits: Boolean = false, val warns: Boolean = false)
 
@@ -164,7 +187,7 @@ internal class SwitchWords(val title: String, val line: String, val on: Boolean,
 internal fun switchWords(state: SwitchState, device: String, until: String? = null): SwitchWords = when (state) {
     SwitchState.Off -> SwitchWords("Show me on the map", "Off. The others see only your name.", on = false)
     SwitchState.Waiting -> SwitchWords("Show me on the map", "Finding you. Nobody sees you yet.", on = false, waits = true)
-    SwitchState.On -> SwitchWords("You're on the map", "The others see you while Odyssey is open.", on = true)
+    SwitchState.On -> SwitchWords("You're on the map", "The others see you while Odyssey is open, until the trip is over.", on = true)
     SwitchState.Paused -> SwitchWords("You're on the map", "Paused: no signal. The others don't see you right now.", on = true, waits = true)
     SwitchState.Old -> SwitchWords("Show me on the map", "Off since Odyssey was closed. The others see your last place until ${until ?: "it is 5 minutes old"}.", on = false)
     SwitchState.Blocked -> SwitchWords("Show me on the map", "Off. Your $device is blocking your location. Allow it in Settings, then switch this on again.", on = false, warns = true)
@@ -264,8 +287,11 @@ private fun TripStopRow(row: SharedStopRow, onClick: () -> Unit) {
 }
 
 /** The one next thing in a trip. Null when the day is done, or there is none yet. */
-fun tripBar(trips: TripModel): (@Composable () -> Unit)? {
+fun tripBar(app: AppModel<*>): (@Composable () -> Unit)? {
+    val trips = app.trips
     val trip = trips.trip ?: return null
+    if (trips.over) return { BarButton(OWN_DAY, onClick = app::planAnotherDay) }
+    if (trips.plansNext) return { BarButton("Plan the next day", onClick = app::planAnotherDay) }
     if (trips.isAlone) {
         return {
             val phone = LocalPhone.current

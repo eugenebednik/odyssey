@@ -61,9 +61,24 @@ class HoursLogicTest {
     }
 
     @Test
+    fun openPastMidnightIsNotOpen24Hours() {
+        // Today and tomorrow around the clock, and shut the day after.
+        val twoDays = makeHours(listOf(window("00:00", "24:00"))).onDates("2026-12-25" to emptyList())
+        assertEquals("Open past midnight", says(twoDays, at(12)))
+        assertEquals("Open until 12 AM", says(twoDays, at(12), "2026-12-24"))
+        // Opens at ten this morning, and then stays open all of tomorrow.
+        val sinceTen = makeHours(listOf(window("00:00", "24:00"))).onDates(DATE to listOf(window("10:00", "24:00")))
+        assertEquals("Open past midnight", says(sinceTen, at(12)))
+        // An ordinary week with a Sunday off is no "24 hours" either, whatever the seven dates say.
+        assertEquals("Open past midnight", says(makeHours(listOf(window("00:00", "24:00"))).onWeekdays(7 to emptyList()).copy(week = null), at(12)))
+        // And until two is until two.
+        assertEquals("Open until 2 AM", says(makeHours(listOf(window("18:00", "02:00"))), at(20)))
+    }
+
+    @Test
     fun `shut on a holiday also when it never closes otherwise`() {
         val hours = makeHours(listOf(window("00:00", "24:00"))).copy(alwaysOpen = true).onDates("2026-12-24" to emptyList(), "2026-12-25" to listOf(window("12:00", "18:00")))
-        assertEquals("Open 24 hours", says(hours, at(12)))
+        assertEquals("Open until 12 AM", says(hours, at(12)))
         assertEquals(StatusKind.Closed, HoursLogic.status(hours, "2026-12-24", at(12)).kind)
         assertEquals(StatusKind.Later, HoursLogic.status(hours, "2026-12-25", at(9)).kind)
         assertEquals("18:00", HoursLogic.status(hours, "2026-12-25", at(12)).closes)

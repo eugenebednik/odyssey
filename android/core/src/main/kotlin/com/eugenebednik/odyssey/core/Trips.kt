@@ -96,7 +96,7 @@ data class MemberRoute(
 @Serializable
 data class TripPlan(
     /** Missing in a plan sent by an app from before there was one. Then it is today's. */
-    val date: String? = null,
+    override val date: String? = null,
     val mode: TravelMode? = null,
     /** The zone the times are in, from `POST /v1/context`. It decides which stop is next. */
     val timeZone: String? = null,
@@ -104,9 +104,9 @@ data class TripPlan(
      * When the day sets off. It says no place, and only it tells that the first stop of a day which
      * sets off at 23:55 is on the next morning. A link does not keep it.
      */
-    val startTime: String? = null,
-    val stops: List<TripStop>,
-)
+    override val startTime: String? = null,
+    override val stops: List<TripStop>,
+) : TimedDay
 
 /** The one day plan a trip is sharing, and who put it there. */
 @Serializable
@@ -117,7 +117,18 @@ data class Trip(
     val code: String,
     val name: String,
     val shareUrl: String,
+    /** When it is deleted, and every pass to it with it. */
     val expiresAt: String,
+    /** "2026-12-28". A date at the place, so it reads the same in every country. Null = none was set. */
+    val lastDay: String? = null,
+    /** The zone that date is in. */
+    val timeZone: String? = null,
+    /** The moment it is over, for everybody at once. The server works it out; to be measured against [now]. */
+    val endsAt: String? = null,
+    /** That moment had passed when the server answered. */
+    val over: Boolean = false,
+    /** The server's time as it answered: a phone's own clock may be wrong. */
+    val now: String? = null,
     val youAreHost: Boolean,
     /** Absent on older responses, so decoding must not depend on it. */
     val sharedPlan: SharedPlan? = null,
@@ -134,6 +145,13 @@ data class Trip(
 /** Joining or creating hands back the pass that proves membership on later calls. */
 @Serializable
 data class TripResponse(val trip: Trip, val tripToken: String)
+
+/**
+ * Every other answer that carries the trip. [tripToken] is a new pass, to be kept in place of the old one:
+ * the day the trip is deleted has moved, and a pass ends with it. Null = the old one is still right.
+ */
+@Serializable
+data class TripAnswer(val trip: Trip, val tripToken: String? = null)
 
 /** What the sign-in endpoint hands back: a session token that carries the account. */
 @Serializable

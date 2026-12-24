@@ -10,7 +10,8 @@ import kotlinx.coroutines.awaitCancellation
 /**
  * Answers with what the server really sent: recorded from the API with its mock providers, for
  * Wednesday, 23 December 2026, 12:40 in New York (`src/test/resources/server`). Only what differs in
- * every recording has been replaced: the codes, the passes, and the moment it was made.
+ * every recording has been replaced: the codes, the passes, and the moment it was made. The last day of
+ * a trip came later, and was written into the recordings by hand, as `docs/api-contract.md` has it.
  */
 class RecordedServer : HttpTransport {
     /** What was asked, in order: "POST /v1/plans". */
@@ -57,7 +58,7 @@ class RecordedServer : HttpTransport {
         "GET /v1/me" -> 200 to recorded("me")
         "GET /v1/trips" -> 200 to """{"trips":[]}"""
         "POST /v1/trips" -> 201 to recorded("trip-made")
-        "GET /v1/trips/$TRIP", "PUT /v1/trips/$TRIP/plan", "PUT /v1/trips/$TRIP/me/position", "DELETE /v1/trips/$TRIP/me/position" -> 200 to recorded("trip")
+        "GET /v1/trips/$TRIP", "PATCH /v1/trips/$TRIP", "PUT /v1/trips/$TRIP/plan", "PUT /v1/trips/$TRIP/me/position", "DELETE /v1/trips/$TRIP/me/position" -> 200 to recorded("trip")
         "GET /v1/trips/$TRIP/open" -> 200 to """{"open":true}"""
         "POST /v1/trips/$TRIP/join" -> 201 to recorded("trip").trimEnd().removeSuffix("}") + ""","tripToken":"pass-of-ben"}"""
         "POST /v1/trips/$TRIP/me/route" -> 200 to recorded("trip-route")
@@ -75,5 +76,14 @@ class RecordedServer : HttpTransport {
 
         fun recorded(name: String): String =
             checkNotNull(RecordedServer::class.java.getResource("/server/$name.json")) { "server/$name.json" }.readText()
+
+        /** The recorded trip, until another day. */
+        fun tripUntil(lastDay: String, endsAt: String): String =
+            recorded("trip").replace("\"lastDay\": \"2026-12-23\"", "\"lastDay\": \"$lastDay\"").replace("\"endsAt\": \"2026-12-24T05:00:00Z\"", "\"endsAt\": \"$endsAt\"")
+
+        /** The recorded trip on the next morning: nobody is on the map any more. */
+        fun tripThatIsOver(): String =
+            recorded("trip").replace("\"over\": false", "\"over\": true").replace("\"now\": \"2026-12-23T17:40:00Z\"", "\"now\": \"2026-12-24T14:00:00Z\"")
+                .replace("\"sharing\": true", "\"sharing\": false").replace(Regex("\"position\": \\{[^}]*\\}"), "\"position\": null")
     }
 }

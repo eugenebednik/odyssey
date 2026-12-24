@@ -50,7 +50,7 @@ fun MenuScreen(app: AppModel<*>, onPage: (LegalPage) -> Unit) {
             if (others.isNotEmpty() || opened != null || left != null) {
                 Group("Your group trips") {
                     for (trip in others) {
-                        TripLine(app, trip.code, trip.name, "${Format.plural(trip.members.size, "person", "people")}${untilText(trip)}")
+                        TripLine(app, trip.code, trip.name, if (trips.isOver(trip)) "Over" else "${Format.plural(trip.members.size, "person", "people")}${untilText(trip)}")
                     }
                     if (opened != null) TripLine(app, opened.code, opened.name, null)
                     if (left != null) TripLine(app, left.code, left.name, "You left this trip. You can join again.")
@@ -93,8 +93,11 @@ private fun TripLine(app: AppModel<*>, code: String, name: String, detail: Strin
     })
 }
 
-private fun untilText(trip: Trip): String =
-    runCatching { Instant.parse(trip.expiresAt) }.getOrNull()?.let { ", until ${CalendarDay.monthDay(it.atZone(ZoneId.systemDefault()).toLocalDate().toString())}" }.orEmpty()
+/** The last day is a date at the place. A trip without one goes on until it is deleted. */
+private fun untilText(trip: Trip): String {
+    val day = trip.lastDay ?: runCatching { Instant.parse(trip.expiresAt) }.getOrNull()?.atZone(ZoneId.systemDefault())?.toLocalDate()?.toString()
+    return day?.let { ", until ${CalendarDay.monthDay(it)}" }.orEmpty()
+}
 
 @Composable
 private fun Account(app: AppModel<*>) {
@@ -102,7 +105,7 @@ private fun Account(app: AppModel<*>) {
     val trips = app.trips
     val account = trips.account
     val word = LocalPhone.current.word
-    if (account == null) {
+    if (!trips.isSignedIn) {
         Group("Sign in") {
             Sub("Only needed to start a group trip.", Modifier.padding(bottom = 10.dp))
             SignInButton(app)
@@ -110,8 +113,9 @@ private fun Account(app: AppModel<*>) {
         return
     }
     Group("Your account") {
-        // "google", or "apple" of whoever signed in before Android had one way only.
-        Sub("${account.displayName}, signed in with ${account.provider.replaceFirstChar(Char::uppercase)}")
+        // "google", or "apple" of whoever signed in before Android had one way only. Whose sign-in it is
+        // may not be known yet, without a connection; it can be ended all the same.
+        Sub(if (account == null) "You are signed in." else "${account.displayName}, signed in with ${account.provider.replaceFirstChar(Char::uppercase)}")
         LinkButton("Sign out", onClick = {
             val inTrip = trips.trip != null
             trips.signOut()
@@ -119,7 +123,7 @@ private fun Account(app: AppModel<*>) {
         })
         // Somebody else may have this phone next.
         if (planner.keptUntil != null) Small("This also clears the day kept on this $word.")
-        LinkButton("Delete my account", onClick = { planner.openSheet(Sheet.DeleteAccount) })
+        if (account != null) LinkButton("Delete my account", onClick = { planner.openSheet(Sheet.DeleteAccount) })
     }
 }
 

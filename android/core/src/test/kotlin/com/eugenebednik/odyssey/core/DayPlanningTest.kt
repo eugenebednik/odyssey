@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonObject
 // Twin of web/tests/unit/dayPlan.test.ts.
 class DayPlanningTest {
     private class Stop(override val arrive: String?, override val depart: String?) : TimedStop
+    private class TheDay(override val date: String?, override val stops: List<TimedStop>, override val startTime: String? = null) : TimedDay
 
     private fun at(local: String) = WallClock.parse(local)!!
     private val noon = at("${DATE}T12:40")
@@ -27,7 +28,7 @@ class DayPlanningTest {
     fun `only go forward`() {
         assertEquals(
             listOf(DayPlanning.Span(1350, 1420), DayPlanning.Span(1435, 1490), DayPlanning.Span(1510, 1560)),
-            DayPlanning.timeline(late),
+            DayPlanning.timeline(TheDay(DATE, late)),
         )
         assertEquals(1470, DayPlanning.minutesInto(DATE, at("2026-12-24T00:30")))
         assertEquals(-60, DayPlanning.minutesInto(DATE, at("2026-12-22T23:00")))
@@ -39,20 +40,42 @@ class DayPlanningTest {
             "2026-12-20T09:00" to 0, "${DATE}T23:39" to 0, "${DATE}T23:40" to 1, "2026-12-24T00:49" to 1, "2026-12-24T01:59" to 2,
             "2026-12-24T02:00" to null, "2026-12-24T22:30" to null,
         )
-        for ((now, index) in next) assertEquals(index, DayPlanning.nextStopIndex(DATE, late, at(now)), now)
+        for ((now, index) in next) assertEquals(index, DayPlanning.nextStopIndex(TheDay(DATE, late), at(now)), now)
+    }
+
+    @Test
+    fun aDayThatSetsOffBeforeMidnightIsReadRight() {
+        // Two bars, off at five to midnight. The first stop is on the next morning, and only the start says so.
+        val bars = TheDay(DATE, listOf(Stop("00:05", "01:05"), Stop("01:15", "02:15")), startTime = "23:55")
+        assertEquals(listOf(DayPlanning.Span(1445, 1505), DayPlanning.Span(1515, 1575)), DayPlanning.timeline(bars))
+        val next = mapOf(
+            "${DATE}T00:30" to 0, "${DATE}T23:55" to 0, "2026-12-24T00:10" to 0, "2026-12-24T01:05" to 1, "2026-12-24T02:14" to 1, "2026-12-24T02:15" to null,
+        )
+        for ((now, index) in next) assertEquals(index, DayPlanning.nextStopIndex(bars, at(now)), now)
+        assertFalse(DayPlanning.hasPassed(bars, at("2026-12-24T00:10")))
+        assertFalse(DayPlanning.hasPassed(bars, at("2026-12-24T02:14")))
+        assertTrue(DayPlanning.hasPassed(bars, at("2026-12-24T03:00")))
+        // A link has the date of its first stop and no start: its times climb from midnight.
+        val link = TheDay("2026-12-24", bars.stops)
+        assertEquals(0, DayPlanning.nextStopIndex(link, at("2026-12-24T00:10")))
+        assertFalse(DayPlanning.hasPassed(link, at("2026-12-24T03:00")))
+        // Without a date it is tonight's, also a little after midnight.
+        val tonight = TheDay(null, bars.stops, startTime = "23:55")
+        assertEquals(0, DayPlanning.nextStopIndex(tonight, at("2026-12-23T23:56")))
+        assertEquals(1, DayPlanning.nextStopIndex(tonight, at("2026-12-24T01:20")))
     }
 
     @Test
     fun `a day without a date is tonight's, until the night is nearer than the next evening`() {
-        assertEquals(1, DayPlanning.nextStopIndex(null, late, at("2026-12-24T00:30")))
-        assertNull(DayPlanning.nextStopIndex(null, late, at("2026-12-24T03:00")))
-        assertEquals(0, DayPlanning.nextStopIndex(null, late, at("2026-12-24T18:00")))
+        assertEquals(1, DayPlanning.nextStopIndex(TheDay(null, late), at("2026-12-24T00:30")))
+        assertNull(DayPlanning.nextStopIndex(TheDay(null, late), at("2026-12-24T03:00")))
+        assertEquals(0, DayPlanning.nextStopIndex(TheDay(null, late), at("2026-12-24T18:00")))
     }
 
     @Test
     fun `stops without times are never over, and no stops are no next one`() {
-        assertEquals(0, DayPlanning.nextStopIndex("2026-12-01", listOf(Stop(null, null)), noon))
-        assertNull(DayPlanning.nextStopIndex(DATE, emptyList(), noon))
+        assertEquals(0, DayPlanning.nextStopIndex(TheDay("2026-12-01", listOf(Stop(null, null))), noon))
+        assertNull(DayPlanning.nextStopIndex(TheDay(DATE, emptyList()), noon))
     }
 
     // endregion
@@ -85,6 +108,33 @@ class DayPlanningTest {
         for (other in others) assertFalse(DayPlanning.isSameDay(other, shared))
         // An app from before there was a date.
         assertTrue(DayPlanning.isSameDay(plan, TripPlan(stops = shared.stops)))
+    }
+
+    // endregion
+
+    // region The days of a trip
+
+    @Test
+    fun `it can end on any day from the one that is sent, for a year`() {
+        val shared = DayPlanning.sharedDay(plan, NEW_YORK)
+        assertEquals("2026-12-26".."2027-12-23", DayPlanning.lastDays(shared.copy(date = "2026-12-26"), noon))
+        // Today, when there is no day yet or it is over.
+        assertEquals("$DATE".."2027-12-23", DayPlanning.lastDays(null, noon))
+        assertEquals("$DATE".."2027-12-23", DayPlanning.lastDays(shared.copy(date = "2026-12-20"), noon))
+        // A night out that is still going on is yesterday's.
+        val night = shared.copy(date = "2026-12-22", stops = shared.stops + shared.stops.last().copy(arrive = "23:30", depart = "01:10"))
+        assertEquals("2026-12-22", DayPlanning.lastDays(night, at("${DATE}T01:00")).start)
+        assertEquals(DATE, DayPlanning.lastDays(night, at("${DATE}T01:10")).start)
+    }
+
+    @Test
+    fun `a day long before the trip belongs to no trip`() {
+        val shared = DayPlanning.sharedDay(plan, NEW_YORK)
+        assertTrue(DayPlanning.isLongBefore("2026-12-23", shared.copy(date = "2026-12-31")))
+        assertFalse(DayPlanning.isLongBefore("2026-12-23", shared.copy(date = "2026-12-30")))
+        assertFalse(DayPlanning.isLongBefore("2027-03-01", shared))
+        assertFalse(DayPlanning.isLongBefore("2026-12-23", shared.copy(date = null)))
+        assertFalse(DayPlanning.isLongBefore("2026-12-23", null))
     }
 
     // endregion

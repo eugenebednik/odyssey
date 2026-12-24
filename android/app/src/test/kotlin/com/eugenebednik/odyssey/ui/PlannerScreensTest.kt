@@ -48,6 +48,26 @@ class PlannerScreensTest {
         assertFalse(has("Sign in", substring = true))
     }
 
+    /** "Open" and "Closed" are what the hours of the same place say. */
+    @Test
+    fun aFoldedPlaceIsNotSaidToBeClosed() = with(Screens(compose)) {
+        show()
+        planDay()
+        // Its pin on the map has the same name, so the row is not opened by pressing its name.
+        val stop = planner.stopRows[0].stop
+        assertEquals("Collapsed", stateOf(stop.name))
+        planner.openStop(stop.id)
+        settle()
+        assertEquals("Expanded", stateOf(stop.name))
+        planner.goTo(Screen.Pick)
+        settle()
+        val place = planner.rows[0].venue
+        assertEquals("Collapsed", stateOf(place.name))
+        planner.openRow(place.id)
+        settle()
+        assertEquals("Expanded", stateOf(place.name))
+    }
+
     @Test
     fun oneTapOnAnIdeaSearches() = with(Screens(compose)) {
         show()

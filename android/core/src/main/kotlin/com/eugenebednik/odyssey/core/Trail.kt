@@ -20,7 +20,7 @@ enum class Screen(val wire: String) {
 @Serializable(with = Sheet.Serializer::class)
 enum class Sheet(val wire: String) {
     Where("where"), When("when"), Reach("reach"), Mode("mode"), NewDay("newDay"), Share("share"), Sent("sent"),
-    SignIn("signIn"), TripName("tripName"), Menu("menu"), DeleteAccount("deleteAccount"), LeaveTrip("leaveTrip"),
+    SignIn("signIn"), TripName("tripName"), LastDay("lastDay"), Menu("menu"), DeleteAccount("deleteAccount"), LeaveTrip("leaveTrip"),
     EndTrip("endTrip"), RemovePlan("removePlan");
 
     object Serializer : WireEnumSerializer<Sheet>("Sheet", entries, { it.wire })

@@ -111,6 +111,27 @@ class AppModelTest {
     }
 
     @Test
+    fun theAccountIsLoadedWhenOdysseyComesBack() = runTest {
+        fun offlineAtFirst() = Bench(this, api = FakeServer(trips = FakeTripApi(isSignedIn = true, mine = listOf(makeTrip())))).also {
+            it.api.trips.me.failsOnce(offline())
+            it.show()
+            assertNull(it.trips.account)
+            // There is something to sign out of all the same.
+            assertTrue(it.trips.isSignedIn)
+        }
+        val back = offlineAtFirst()
+        back.app.leftScreen()
+        back.show()
+        val menu = offlineAtFirst()
+        menu.planner.openSheet(Sheet.Menu)
+        menu.settle()
+        for (t in listOf(back, menu)) {
+            assertEquals(ANA to 1, t.trips.account to t.trips.trips.size)
+            assertEquals(2, t.api.trips.me.asked.size)
+        }
+    }
+
+    @Test
     fun `shows the day this phone kept, without asking for one`() = runTest {
         val before = Bench(this)
         before.show()
@@ -185,6 +206,35 @@ class AppModelTest {
         assertEquals("14 min walk for you.", t.trips.card?.way)
         assertEquals(1, t.api.trips.memberRoute.asked.size)
         assertEquals(HERE, t.api.trips.memberRoute.asked[0][2])
+    }
+
+    @Test
+    fun `the end is read out, for whoever does not see the switch go`() = runTest {
+        val clock = { NOW.plusMillis(testScheduler.currentTime) }
+        val trips = FakeTripApi(makeTrip().copy(endsAt = "2026-12-23T18:00:00Z"), now = clock)
+        val t = Bench(this, api = FakeServer(trips = trips), passes = MemoryPasses().apply { all[CODE] = "pass-1" })
+        t.show()
+        t.open("https://odyssey.example/t/$CODE")
+        t.advance(20 * 60_000L)
+        assertEquals("The trip is over. Nobody is on the map any more.", t.planner.announcement)
+    }
+
+    /** "Plan the next day", and "Plan a day of my own" when the trip is over. */
+    @Test
+    fun `another day is planned on the steps, without the old one when that is done`() = runTest {
+        val t = inTrip()
+        t.trips.leaveView()
+        t.planDay()
+        t.open("https://odyssey.example/t/$CODE")
+        t.app.planAnotherDay()
+        assertFalse(t.trips.viewing)
+        assertNotNull(t.planner.day)
+        t.open("https://odyssey.example/t/$CODE")
+        t.advance(3 * 3_600_000L)
+        assertNull(t.planner.nextStop)
+        t.app.planAnotherDay()
+        assertEquals(listOf(false, null, Screen.Say), listOf(t.trips.viewing, t.planner.day, t.planner.screen))
+        assertEquals("Your day is cleared.", t.app.message?.text)
     }
 
     // endregion

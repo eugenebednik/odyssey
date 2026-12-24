@@ -3,7 +3,12 @@
   "code": "K7M2PQ4T",
   "name": "SoHo, Dec 23",
   "shareUrl": "https://odyssey.example/t/K7M2PQ4T",
-  "expiresAt": "2027-01-22T20:02:11Z",
+  "lastDay": "2026-12-23",
+  "timeZone": "America/New_York",
+  "endsAt": "2026-12-24T05:00:00Z",
+  "over": false,
+  "now": "2026-12-23T17:40:00Z",
+  "expiresAt": "2027-01-23T05:00:00Z",
   "youAreHost": true,
   "sharedPlan": {
    "title": "Museums and lunch in SoHo",

@@ -91,7 +91,8 @@ fun DayStop(stop: ShownStop, modifier: Modifier = Modifier, edit: StopEdit? = nu
                     if (edit == null) Modifier.semantics(mergeDescendants = true) { }
                     else Modifier
                         .clickable(role = Role.Button, onClickLabel = if (open) "close" else "change", onClick = edit.onOpen)
-                        .semantics(mergeDescendants = true) { stateDescription = if (open) "Open" else "Closed" },
+                        // Not "open" and "closed": that is what its hours say, in the same breath.
+                        .semantics(mergeDescendants = true) { stateDescription = if (open) "Expanded" else "Collapsed" },
                 )
                 .padding(horizontal = 11.dp, vertical = 9.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),

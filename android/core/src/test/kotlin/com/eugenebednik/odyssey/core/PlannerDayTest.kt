@@ -508,6 +508,36 @@ class PlannerDayTest {
     }
 
     @Test
+    fun aDayThatSetsOffBeforeMidnightIsReadRight() = runTest {
+        // 23:55 in New York; the stops are 00:05 to 01:05 and 01:15 to 02:15.
+        val t = Phone(this, now = Instant.parse("2026-12-24T04:55:00Z")).withDay(
+            ART.copy(id = "bar", name = "Bar", hours = makeHours(listOf(window("18:00", "03:00")))),
+            ART.copy(id = "club", name = "Club", hours = makeHours(listOf(window("20:00", "05:00")))),
+        )
+        val day = t.planner.day!!.response
+        assertEquals(listOf("23:55", "00:05", "01:15"), listOf(day.startTime) + day.stops.map { it.arrive })
+        assertEquals("Directions to stop 1", assertIs<MainAction.Directions>(t.planner.mainAction).text)
+        assertEquals(listOf(false, false), t.planner.stopRows.map { it.done })
+        // The first one is on the next morning, and open then.
+        assertFalse("closed" in t.planner.announcement)
+        t.pass(15) // 00:10
+        assertEquals(1 to false, t.planner.nextStop to t.planner.dayOver)
+        t.pass(60)
+        assertEquals(2 to false, t.planner.nextStop to t.planner.dayOver)
+        t.pass(110) // 03:00
+        assertEquals(null to true, t.planner.nextStop to t.planner.dayOver)
+    }
+
+    @Test
+    fun `a stop that goes on past midnight does not say 24 hours`() = runTest {
+        val always = makeHours(listOf(window("00:00", "24:00")))
+        val t = Phone(this).withDay(
+            ART.copy(id = "kiosk", name = "Kiosk", hours = always.onDates("2026-12-25" to emptyList())), ART.copy(id = "diner", name = "Diner", hours = always),
+        )
+        assertEquals(listOf("1 h here, open past midnight", "1 h here, open 24 hours"), t.planner.stopRows.map { it.stayText })
+    }
+
+    @Test
     fun `long before the day the next thing is to share it`() = runTest {
         val t = Phone(this).withDay()
         t.planner.setWhen(atTime("${DATE}T15:00"))
@@ -557,9 +587,40 @@ class PlannerDayTest {
         assertIs<MainAction.SendToGroup>(t.planner.mainAction)
     }
 
+    /** A trip in summer, started in spring: until then there are days that have nothing to do with it. */
+    @Test
+    fun `a day long before the trip is planned as if there were none`() = runTest {
+        val t = Phone(this).withDay()
+        val theirs = DayPlanning.sharedDay(t.planner.day!!.response, NEW_YORK)
+        t.planner.groupPlan = GroupPlan(theirs.copy(date = "2026-12-31"))
+        assertIs<MainAction.Directions>(t.planner.mainAction)
+        t.planner.groupPlan = GroupPlan(theirs.copy(date = "2026-12-30"))
+        assertIs<MainAction.SendToGroup>(t.planner.mainAction)
+    }
+
     // endregion
 
     // region Sharing it
+
+    @Test
+    fun `a link or a PDF of a day that is gone is not handed over`() = runTest {
+        val t = Phone(this).withDay()
+        val link = t.api.link.later()
+        val pdf = t.api.pdf.later()
+        t.planner.makeLink()
+        t.planner.savePdf()
+        t.settle()
+        t.planner.clearDay()
+        t.pick(MARITIME, DESIGN)
+        t.planner.openDay()
+        t.settle()
+        assertEquals(2, t.order.size)
+        link.complete(CreatedPlanLink("K7M2PQ4TXH", "https://odyssey.example/p/K7M2PQ4TXH", "2027-01-22T17:40:00Z"))
+        pdf.complete("%PDF".encodeToByteArray())
+        t.settle()
+        assertNull(t.planner.handOver)
+        assertEquals(false to false, t.planner.linking to t.planner.exporting)
+    }
 
     @Test
     fun `a link holds the stops and times, never where the day starts, and is made once`() = runTest {
@@ -806,6 +867,26 @@ class PlannerDayTest {
         assertEquals(3, t.order.size)
         assertEquals(TravelMode.Drive, t.planner.day!!.response.mode)
         assertNull(t.planner.message)
+    }
+
+    /** The stop comes along, and is gone again when that does not work. */
+    @Test
+    fun anotherTimeWhileAStopIsPutBackKeepsTheDayAsItWas() = runTest {
+        val t = Phone(this).withDay()
+        t.planner.setOff()
+        t.pass(75) // 1:55 PM: the art museum is over
+        t.planner.setDayMode(TravelMode.Drive)
+        t.settle()
+        val day = t.planner.day
+        t.api.plan.neverOnce()
+        t.planner.message!!.action!!.run()
+        t.settle()
+        t.api.plan.failsOnce(offline())
+        t.planner.setWhen(atTime("2026-12-24T10:00"))
+        t.settle()
+        assertEquals(listOf(ART.id, DESIGN.id, MARKET.id), t.lastPlan.stops.map { it.id })
+        assertEquals(day to listOf(DESIGN.name, MARKET.name), t.planner.day to t.pickNames)
+        assertEquals(false to "That change didn't work. You seem to be offline. Your day is as it was.", t.planner.dayChanged to t.planner.message?.text)
     }
 
     @Test

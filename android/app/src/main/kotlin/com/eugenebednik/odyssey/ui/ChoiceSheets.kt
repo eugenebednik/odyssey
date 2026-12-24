@@ -141,6 +141,7 @@ private fun SheetContent(app: AppModel<*>, sheet: Sheet, sharedDay: TripStart?, 
         Sheet.Share, Sheet.Sent -> ShareSheet(app)
         Sheet.SignIn -> SignInSheet(app)
         Sheet.TripName -> TripNameSheet(app, sharedDay)
+        Sheet.LastDay -> LastDaySheet(app)
         Sheet.Menu -> MenuScreen(app, onPage)
         Sheet.DeleteAccount -> DeleteAccountSheet(app)
         Sheet.LeaveTrip -> TripQuestion(
@@ -248,29 +249,8 @@ private fun OtherTime(date: String, minutes: Int, today: String, format: TimeFor
     }
     val close = { picking = null }
     when (picking) {
-        Picking.Day -> {
-            val state = rememberDatePickerState(
-                initialSelectedDateMillis = millisOf(date),
-                selectableDates = remember(today) {
-                    object : SelectableDates {
-                        // Planning ahead is a year at most: the hours of a place are not known for longer.
-                        val days = millisOf(today)..millisOf(CalendarDay.adding(365, today))
-                        override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis in days
-                        override fun isSelectableYear(year: Int) = year in today.take(4).toInt().let { it..it + 1 }
-                    }
-                },
-            )
-            DatePickerDialog(
-                onDismissRequest = close,
-                confirmButton = {
-                    LinkButton("Choose this day", enabled = state.selectedDateMillis != null, onClick = {
-                        state.selectedDateMillis?.let { onDate(Instant.ofEpochMilli(it).atOffset(ZoneOffset.UTC).toLocalDate().toString()) }
-                        close()
-                    })
-                },
-                dismissButton = { LinkButton("Cancel", close, color = Nocturne.textTertiary) },
-            ) { DatePicker(state, Modifier.verticalScroll(rememberScrollState()), title = null) }
-        }
+        // Planning ahead is a year at most: the hours of a place are not known for longer.
+        Picking.Day -> DayPicker(date, today..CalendarDay.adding(365, today), onDate, onClose = close)
         Picking.Time -> {
             // The clock of the Menu, which need not be the one of the phone.
             val state = rememberTimePickerState(minutes / 60, minutes % 60, is24Hour = format == TimeFormat.H24)
@@ -288,6 +268,44 @@ private fun OtherTime(date: String, minutes: Int, today: String, format: TimeFor
         null -> {}
     }
 }
+
+/** Android's own calendar. Only these [days] can be chosen in it. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DayPicker(date: String, days: ClosedRange<String>, onDate: (String) -> Unit, onClose: () -> Unit) {
+    val state = rememberDatePickerState(
+        initialSelectedDateMillis = millisOf(date),
+        selectableDates = remember(days) {
+            object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long) = dateOf(utcTimeMillis) in days
+                override fun isSelectableYear(year: Int) = year in days.start.take(4).toInt()..days.endInclusive.take(4).toInt()
+            }
+        },
+    )
+    DatePickerDialog(
+        onDismissRequest = onClose,
+        confirmButton = {
+            LinkButton("Choose this day", enabled = state.selectedDateMillis != null, onClick = {
+                state.selectedDateMillis?.let { onDate(dateOf(it)) }
+                onClose()
+            })
+        },
+        dismissButton = { LinkButton("Cancel", onClose, color = Nocturne.textTertiary) },
+    ) { DatePicker(state, Modifier.verticalScroll(rememberScrollState()), title = null) }
+}
+
+/** Until when a group trip goes on. Asked for when it starts, and when its host changes it. */
+@Composable
+internal fun LastDayField(date: String, days: ClosedRange<String>, onDate: (String) -> Unit, modifier: Modifier = Modifier) {
+    var picking by rememberSaveable { mutableStateOf(false) }
+    Column(modifier) {
+        Field("Last day", CalendarDay.text(date), { picking = true }, Modifier.fillMaxWidth())
+        Small("Going for several days? Choose the last one. After it, nobody is shown on the map.", Modifier.padding(top = 6.dp))
+    }
+    if (picking) DayPicker(date, days, onDate, onClose = { picking = false })
+}
+
+private fun dateOf(utcMillis: Long): String = Instant.ofEpochMilli(utcMillis).atOffset(ZoneOffset.UTC).toLocalDate().toString()
 
 private fun millisOf(date: String): Long = LocalDate.parse(date).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
 
@@ -373,6 +391,29 @@ private fun TripQuestion(app: AppModel<*>, title: String, text: String?, no: Str
     }
     SheetBody(title, app.planner::closeSheet, foot = { TwoAnswers(no, app.planner::closeSheet, yes, go, trips.busy) }) {
         if (text != null) Sub(text)
+        trips.error?.let { Wrong("That didn't work. $it", Modifier.padding(top = 10.dp)) }
+    }
+}
+
+/** "Change", beside the last day of a trip. Also once the trip is over: then a later day is what makes it go on. */
+@Composable
+private fun LastDaySheet(app: AppModel<*>) {
+    val trips = app.trips
+    val days = remember { trips.lastDays(trips.plan, trips.trip?.timeZone ?: trips.plan?.timeZone) }
+    var day by rememberSaveable { mutableStateOf(trips.trip?.lastDay?.takeIf { it >= days.start } ?: days.start) }
+    DisposableEffect(Unit) {
+        trips.dismissError()
+        onDispose { trips.dismissError() }
+    }
+    val save = rememberAction {
+        trips.changeLastDay(day)
+        if (trips.error == null) app.planner.closeSheet()
+    }
+    SheetBody(
+        "When does the trip end?", app.planner::closeSheet,
+        foot = { OdyButton("Save", save, Modifier.fillMaxWidth(), glow = true, enabled = !trips.busy) },
+    ) {
+        LastDayField(day, days, onDate = { day = it })
         trips.error?.let { Wrong("That didn't work. $it", Modifier.padding(top = 10.dp)) }
     }
 }

@@ -10,6 +10,7 @@ import com.eugenebednik.odyssey.core.PermissionState
 import com.eugenebednik.odyssey.core.Screen
 import com.eugenebednik.odyssey.core.Sheet
 import com.eugenebednik.odyssey.core.SwitchState
+import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -144,7 +145,12 @@ class TripScreensTest {
         assertFalse(server.asked.any { "position" in it })
         press("Show me on the map")
         assertEquals(SwitchState.On, app.trips.switchState)
-        shows("You're on the map", "The others see you while Odyssey is open.")
+        shows("You're on the map", "The others see you while Odyssey is open, until the trip is over.")
+        // And on every step.
+        app.back()
+        settle()
+        shows("What do you feel like doing?", "You're on the group's map: SoHo, Dec 23")
+        press("Open it")
         press("You're on the map")
         assertEquals("DELETE /v1/trips/$TRIP/me/position", server.asked.last { "position" in it })
         shows("Show me on the map")
@@ -241,6 +247,151 @@ class TripScreensTest {
         shows("Next stop for everyone")
     }
 
+    /** The answer to everything that is asked about the trip from now on. */
+    private fun Screens.tripIs(trip: String) {
+        for (what in listOf("GET /v1/trips/$TRIP", "PUT /v1/trips/$TRIP/plan", "PATCH /v1/trips/$TRIP")) server.answer(what, 200, trip)
+        server.answer("POST /v1/trips/$TRIP/join", 201, trip.trimEnd().removeSuffix("}") + ""","tripToken":"pass-of-ben"}""")
+    }
+
+    private fun String.asGuest() = replace("\"youAreHost\": true", "\"youAreHost\": false")
+
+    @Test
+    fun aTripThatIsOverSaysSo() = with(Screens(compose, now = Instant.parse("2026-12-24T14:00:00Z"))) {
+        show()
+        tripIs(RecordedServer.tripThatIsOver())
+        join()
+        shows("The trip is over.", "Nobody is on the map any more.", "3 people")
+        for (gone in listOf("Show me on the map", "Next stop for everyone", "The day is done")) assertFalse(has(gone), gone)
+        assertEquals(listOf("Plan a day of my own"), glowing())
+        scrollTo("Last day: Wed, Dec 23")
+        shows("Last day: Wed, Dec 23", "Change the last day")
+        assertFalse(has("Invite more people"))
+        scrollTo("End the trip for everyone")
+        shows("End the trip for everyone")
+        press("Plan a day of my own")
+        shows("What do you feel like doing?")
+        assertFalse(has("group trip", substring = true))
+        // It can be looked at until it is deleted.
+        press("Menu")
+        shows("Your group trips", "SoHo, Dec 23", "Over")
+        press("SoHo, Dec 23")
+        shows("The trip is over.")
+        // Deleted, it was not the host who ended it.
+        server.answer("GET /v1/trips/$TRIP", 410, """{"error":{"code":"trip_ended","message":"This trip has ended."}}""")
+        app.back()
+        settle()
+        press("Menu")
+        press("SoHo, Dec 23")
+        shows("This trip has ended")
+    }
+
+    @Test
+    fun aTripThatIsOverAsksAGuestForNothing() = with(Screens(compose)) {
+        show()
+        tripIs(RecordedServer.tripThatIsOver().asGuest())
+        join()
+        shows("The trip is over.")
+        scrollTo("Last day: Wed, Dec 23")
+        shows("Last day: Wed, Dec 23")
+        assertFalse(has("Change the last day"))
+        scrollTo("Leave the trip")
+        shows("Leave the trip")
+        // The one that glows is enough.
+        assertEquals(listOf("Plan a day of my own"), glowing())
+    }
+
+    @Test
+    fun betweenTwoDaysTheHostPlansTheNextOne() {
+        val until = RecordedServer.tripUntil("2026-12-28", "2026-12-29T05:00:00Z")
+        // Half past five in the afternoon: the last stop is over since 4:52.
+        with(Screens(compose, now = NOW.plusSeconds(5 * 3600))) {
+            show()
+            tripIs(until)
+            join()
+            shows("This day is over.", "The next one shows here once it is added.")
+            assertEquals(listOf("Plan the next day"), glowing())
+            scrollTo("Last day: Mon, Dec 28")
+            shows("Last day: Mon, Dec 28", "Invite more people")
+            press("Plan the next day")
+            shows("What do you feel like doing?", "You're in a group trip: SoHo, Dec 23")
+            // For the others there is nothing to do but wait.
+            server.answer("GET /v1/trips/$TRIP", 200, until.asGuest())
+            press("Open it")
+            shows("This day is over.")
+            assertEquals(emptyList(), glowing())
+            // Nor on the last day: there is no next one.
+            tripIs(RecordedServer.recorded("trip"))
+            app.back()
+            settle()
+            press("Open it")
+            shows("The day is done")
+            assertEquals(emptyList(), glowing())
+        }
+    }
+
+    @Test
+    fun theHostChangesTheLastDay() = with(Screens(compose)) {
+        show()
+        join()
+        scrollTo("Last day: Wed, Dec 23")
+        press("Change the last day")
+        shows("When does the trip end?", "Last day, Wed, Dec 23", "Going for several days? Choose the last one. After it, nobody is shown on the map.")
+        assertEquals(listOf("Save"), glowing())
+        press("Last day, Wed, Dec 23")
+        press("Monday, December 28, 2026")
+        press("Choose this day")
+        shows("Last day, Mon, Dec 28")
+        server.offline = true
+        press("Save")
+        assertTrue(has("That didn't work.", substring = true))
+        assertEquals(Sheet.LastDay, planner.sheet)
+        server.offline = false
+        tripIs(RecordedServer.tripUntil("2026-12-28", "2026-12-29T05:00:00Z"))
+        press("Save")
+        assertEquals("""{"lastDay":"2026-12-28","timeZone":"America/New_York"}""", server.bodies["PATCH /v1/trips/$TRIP"])
+        assertNull(planner.sheet)
+        shows("The last day is now Mon, Dec 28.")
+        scrollTo("Last day: Mon, Dec 28")
+        shows("Last day: Mon, Dec 28")
+    }
+
+    @Test
+    fun aTripWithoutALastDay() = with(Screens(compose)) {
+        show()
+        val old = RecordedServer.recorded("trip").replace("\"lastDay\": \"2026-12-23\"", "\"lastDay\": null")
+        tripIs(old)
+        join()
+        scrollTo("Last day: not set")
+        shows("Last day: not set", "Change the last day")
+        // Only the host can do something about it.
+        server.answer("GET /v1/trips/$TRIP", 200, old.asGuest())
+        app.back()
+        settle()
+        press("Open it")
+        // The list from its top to its end.
+        for (part in listOf("3 people", "Invite more people", "Leave the trip")) {
+            scrollTo(part)
+            assertFalse(has("Last day", substring = true), part)
+        }
+    }
+
+    @Test
+    fun somebodyFarAwayReadsHowFar() = with(Screens(compose)) {
+        show()
+        server.answer(
+            "POST /v1/trips/$TRIP/me/route", 200,
+            RecordedServer.recorded("trip-route").replace("\"minutes\": 14", "\"minutes\": 66000").replace("\"distanceMeters\": 1144", "\"distanceMeters\": 5570400").replace("\"estimated\": false", "\"estimated\": true"),
+        )
+        join()
+        shows("You're about 3,460 mi away.", "Go by car")
+        press("Directions to the group")
+        assertFalse("travelmode" in phone.asked.single())
+        press("Go by car")
+        shows("You're about 3,460 mi away.")
+        // It is no nearer on foot.
+        assertFalse(has("Go on foot"))
+    }
+
     // endregion
 
     // region A day somebody sent
@@ -296,7 +447,7 @@ class TripScreensTest {
             show()
             shows("Your day", "You're in a group trip: SoHo, Dec 23")
             press("Menu")
-            shows("Your group trips", "SoHo, Dec 23")
+            shows("Your group trips", "SoHo, Dec 23", "3 people, until Dec 23")
             press("Close")
             // Whoever started one goes together already.
             press("Share")
@@ -310,6 +461,26 @@ class TripScreensTest {
         }
     }
 
+    /** A trip in January has nothing to do with a day in December. */
+    @Test
+    fun aDayLongBeforeTheTripStartsOneOfItsOwn() {
+        val before = Screens(compose, signedIn = true)
+        before.app.permissionChanged(PermissionState.Granted)
+        before.app.cameOnScreen()
+        before.settle()
+        before.planDay()
+        before.scope.launch { before.app.trips.create("SoHo, Dec 23") }
+        before.settle()
+        before.close()
+        with(Screens(compose, signedIn = true, dayStore = before.dayStore, trips = before.trips)) {
+            tripIs(RecordedServer.tripUntil("2027-01-04", "2027-01-05T05:00:00Z").replace("\"date\": \"2026-12-23\"", "\"date\": \"2027-01-02\""))
+            show()
+            press("Share")
+            shows("Go together as a group")
+            assertFalse(has("Open your group trip"))
+        }
+    }
+
     @Test
     fun aTripFromASentDayKeepsTheClockOfThePlace() = with(Screens(compose, signedIn = true)) {
         show()
@@ -317,6 +488,7 @@ class TripScreensTest {
         press("Start a group trip with this day")
         press("Start the trip")
         assertTrue("\"timeZone\":\"America/New_York\"" in server.bodies.getValue("PUT /v1/trips/$TRIP/plan"))
+        assertTrue("\"lastDay\":\"2026-12-23\",\"timeZone\":\"America/New_York\"" in server.bodies.getValue("POST /v1/trips"))
     }
 
     @Test

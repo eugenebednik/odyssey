@@ -111,9 +111,9 @@ data class DayPlan(
     /** Null for a day changed by hand. */
     val headline: String? = null,
     val mode: TravelMode,
-    val date: String,
+    override val date: String,
     /** The time to leave. Later than the one asked for when the first place is not open yet. */
-    val startTime: String,
+    override val startTime: String,
     val endTime: String,
     val endsNextDay: Boolean = false,
     val totalMinutes: Int,
@@ -122,12 +122,12 @@ data class DayPlan(
     val waitMinutes: Int = 0,
     val distanceMeters: Double,
     /** In visiting order. */
-    val stops: List<PlanStop>,
+    override val stops: List<PlanStop>,
     val returnLeg: PlanReturnLeg,
     /** Road geometry of the whole loop (Google encoded polyline, precision 5); null → straight lines. */
     val encodedPolyline: String? = null,
     val meta: PlanMeta? = null,
-)
+) : TimedDay
 
 // endregion
 

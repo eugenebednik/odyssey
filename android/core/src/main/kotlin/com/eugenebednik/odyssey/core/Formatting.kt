@@ -134,6 +134,14 @@ object Format {
         }
     }
 
+    /** For somebody who is far away: "17 km", "5,570 km". */
+    fun roughDistance(meters: Double, unit: DistanceUnit): String {
+        val far = meters / unit.metersPerUnit
+        if (far < 10) return distance(meters, unit)
+        val rounded = if (far < 100) far.rounded() else (far / 10).rounded() * 10
+        return String.format(Locale.US, "%,d %s", rounded, unit.wire)
+    }
+
     /** "45 min", "1 h", "1 h 15 min". */
     fun minutes(minutes: Int): String {
         val total = max(0, minutes)
@@ -261,9 +269,10 @@ object Format {
 
     /**
      * Google Maps directions. Without [from] Google starts where the phone is, which is what
-     * somebody on the way wants, and keeps their position out of the link.
+     * somebody on the way wants, and keeps their position out of the link. Without [mode] it offers every
+     * way of travelling, a flight included.
      */
-    fun directionsUrl(to: MapPlace, mode: TravelMode, from: MapPlace? = null): String {
+    fun directionsUrl(to: MapPlace, mode: TravelMode?, from: MapPlace? = null): String {
         fun text(at: Coordinate) = "${at.lat},${at.lng}"
         val items = mutableListOf("api" to "1")
         if (from != null) {
@@ -272,7 +281,7 @@ object Format {
         }
         items += "destination" to text(to.at)
         to.placeId?.let { items += "destination_place_id" to it }
-        items += "travelmode" to mode.googleMapsValue
+        if (mode != null) items += "travelmode" to mode.googleMapsValue
         return "https://www.google.com/maps/dir/?" + Url.query(items)
     }
 }
