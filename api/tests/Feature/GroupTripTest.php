@@ -7,6 +7,10 @@ use App\Models\TripMember;
 use App\Models\User;
 use App\Services\AccountService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Testing\TestResponse;
 
 uses(RefreshDatabase::class);
@@ -238,6 +242,21 @@ describe('accounts', function () {
             ->and(Trip::count())->toBe(0)
             ->and(TripMember::count())->toBe(0)
             ->and(SavedPlan::count())->toBe(0);
+    });
+
+    it('takes them out of the trips they joined, name and last position too', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+        $ana = signedIn('ana', 'Ana');
+        $anaPass = test()->postJson("/v1/trips/{$trip['code']}/join", ['displayName' => 'Ana'], $ana)->assertCreated()->json('tripToken');
+        test()->putJson("/v1/trips/{$trip['code']}/me/position", ['lat' => 38.71, 'lng' => -9.13], pass($ana, $anaPass))->assertOk();
+        // Somebody without an account stays.
+        test()->postJson("/v1/trips/{$trip['code']}/join", ['displayName' => 'Eugene'], bearer())->assertCreated();
+
+        test()->deleteJson('/v1/me', [], $ana)->assertOk();
+
+        $members = test()->getJson("/v1/trips/{$trip['code']}", pass($host, $hostPass))->assertOk()->json('trip.members');
+        expect(array_column($members, 'displayName'))->toBe(['Roman', 'Eugene'])
+            ->and(TripMember::whereNotNull('latitude')->count())->toBe(0);
     });
 
     it('refuses a token whose account has since been deleted', function () {
@@ -691,5 +710,35 @@ describe('rate limits', function () {
         $this->getJson("/v1/trips/{$trip['code']}", pass($guest, $guestPass))
             ->assertStatus(429)
             ->assertJsonPath('error.code', 'rate_limited');
+    });
+});
+
+describe('the log', function () {
+    it('never says where somebody is when a position cannot be saved', function () {
+        [$host, $trip, $hostPass] = hostedTrip();
+        // As Postgres does it, the refusal repeats the row.
+        DB::unprepared("CREATE TRIGGER refuse BEFORE UPDATE ON trip_members BEGIN SELECT RAISE(ABORT, 'failing row contains 38.712345'); END");
+        $lines = [];
+        Log::listen(function (MessageLogged $line) use (&$lines) {
+            $lines[] = $line->level.' '.$line->message.' '.json_encode(array_map(fn ($value) => $value instanceof Throwable ? (string) $value : $value, $line->context), JSON_UNESCAPED_SLASHES);
+        });
+
+        test()->putJson("/v1/trips/{$trip['code']}/me/position", ['lat' => 38.712345, 'lng' => -9.123456], pass($host, $hostPass))->assertStatus(500);
+
+        expect($lines)->toHaveCount(1)
+            ->and($lines[0])->toStartWith('error A database query failed.')->toContain('trips/{code}/me/position')->toContain('QueryException')
+            ->not->toContain('712345')->not->toContain('123456')->not->toContain($trip['code']);
+    });
+
+    it('still says what went wrong otherwise', function () {
+        Route::post('/v1/boom', fn () => throw new RuntimeException('a mistake'))->middleware('api');
+        $lines = [];
+        Log::listen(function (MessageLogged $line) use (&$lines) {
+            $lines[] = $line->message;
+        });
+
+        test()->postJson('/v1/boom')->assertStatus(500);
+
+        expect($lines)->toBe(['a mistake']);
     });
 });
