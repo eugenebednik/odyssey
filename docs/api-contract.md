@@ -438,15 +438,27 @@ Response `201`:
 The returned token is an ordinary session token that additionally carries the account, and it
 lasts 30 days rather than an hour.
 
-### `GET /v1/me` → `{ "account": { … } }`
+### `GET /v1/me` → `{ "account": { … }, "confirmsWithApple": true }`
+`confirmsWithApple` is `true` for an account from Apple when the API can end its Sign in with Apple. Then
+deleting the account starts with Apple asking once more who this is (below). Absent or `false`: it does not.
 
 ### `DELETE /v1/me`
 Erasure. The account, the trips it hosts, every member row in them and every saved plan are deleted,
 and so is the person's own row, with their name and last position, in every trip they joined while
 signed in. A day they added to such a trip stays for the others, and `setBy` then reads
-`someone who left`. `200 { "deleted": true }`.
+`someone who left`. `200 { "deleted": true }`, and for an account from Apple `"signInEnded": true` or `false`.
 
-Request *(optional)*: `{ "tripTokens": ["eyJ…", "eyJ…"] }`, the trip passes this device holds, at most 50
+Request *(optional)*: `{ "tripTokens": ["eyJ…", "eyJ…"], "apple": { "authorizationCode": "c1…", "identityToken": "eyJ…" } }`.
+
+**Ending Sign in with Apple.** Apple asks that an app which deletes an account also ends its place in the
+person's list of apps. That takes a fresh code of Apple's, good once and for five minutes, because the API
+keeps no token of theirs. With `confirmsWithApple` the client asks Apple first, as for signing in, and sends
+what comes of it as `apple`. Whoever closes Apple's window has thought better of it: nothing is sent, and
+nothing is deleted. When Apple cannot be reached, the client sends the request without `apple`. What is
+wrong with `apple` never stops the deletion. `signInEnded: false` means that Odyssey may still be in that
+list, and the client then says where to take it off: https://support.apple.com/en-us/102571.
+
+`tripTokens` are the trip passes this device holds, at most 50
 (more is a `422`, and nothing is deleted).
 
 A membership from before signing in belongs to nobody's account; only the pass says whose it is. So the

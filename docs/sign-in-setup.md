@@ -70,6 +70,25 @@ it along as `name` and we use it only when the token itself carries none. If you
 account and sign in again, Apple will not resend it — revoke the app under Settings → Apple ID →
 Sign in with Apple to get a first authorisation back while testing.
 
+**Deleting an account ends it at Apple, too.** Apple asks for that (App Store guideline 5.1.1(v)). It takes a
+key, which only the owner of the developer account can make, and which is a secret:
+
+1. developer.apple.com → Certificates, Identifiers & Profiles → Keys → **+**, name it, tick **Sign in with
+   Apple**, choose the App ID `com.eugenebednik.odyssey` as the primary one, and register it.
+2. Download the `.p8` file. Apple lets you do that **once**. Note the Key ID. The Team ID is in the top right.
+3. Set the three on Fly, from the folder with the file:
+
+   ```sh
+   flyctl secrets set -a odyssey-planner-api APPLE_TEAM_ID=<team> APPLE_KEY_ID=<key id> \
+     APPLE_PRIVATE_KEY="$(base64 < AuthKey_<key id>.p8 | tr -d '\n')"
+   ```
+
+4. Keep the file in a password manager, and nowhere else.
+
+Without the key everything works as before: the account is deleted, and the person reads how to take Odyssey
+off their list at Apple themselves. The website's Services ID has to end in `.web`: that is how the API knows
+that Apple wants the return URL (`ODYSSEY_WEB_URL` with a `/`) in the exchange.
+
 **Apple may hide the email.** People can choose a private relay address, or withhold it. That is
 fine: accounts are keyed on Apple's id for the person, not on email.
 

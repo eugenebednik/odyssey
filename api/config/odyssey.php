@@ -36,6 +36,11 @@ return [
             'client_ids' => array_values(array_filter(array_map('trim', explode(',', (string) env('APPLE_CLIENT_IDS', ''))))),
             'issuers' => ['https://appleid.apple.com'],
             'jwks_url' => 'https://appleid.apple.com/auth/keys',
+            // Only for ending somebody's Sign in with Apple when they delete their account. Empty = they
+            // are told how to do it themselves. See docs/sign-in-setup.md.
+            'team_id' => (string) env('APPLE_TEAM_ID', ''),
+            'key_id' => (string) env('APPLE_KEY_ID', ''),
+            'private_key' => (string) env('APPLE_PRIVATE_KEY', ''),
         ],
         'google' => [
             'client_ids' => array_values(array_filter(array_map('trim', explode(',', (string) env('GOOGLE_OAUTH_CLIENT_IDS', ''))))),

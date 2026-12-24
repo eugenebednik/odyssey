@@ -179,7 +179,11 @@ it('exposes no routes beyond the contract', function () {
         'DELETE v1/trips/{code}',
         'DELETE v1/trips/{code}/me',
         'DELETE v1/trips/{code}/me/position',
+        'DELETE v1/trips/{code}/members/{member}',
+        'DELETE v1/trips/{code}/members/{member}/block',
+        'DELETE v1/trips/{code}/members/{member}/reports',
         'DELETE v1/trips/{code}/plan',
+        'DELETE v1/trips/{code}/plan/reports',
         'GET|HEAD healthz',
         'GET|HEAD v1/legal',
         'GET|HEAD v1/me',
@@ -202,8 +206,11 @@ it('exposes no routes beyond the contract', function () {
         'POST v1/trips',
         'POST v1/trips/{code}/join',
         'POST v1/trips/{code}/me/route',
+        'POST v1/trips/{code}/members/{member}/reports',
+        'POST v1/trips/{code}/plan/reports',
         'POST v1/venues/search',
         'PUT v1/trips/{code}/me/position',
+        'PUT v1/trips/{code}/members/{member}/block',
         'PUT v1/trips/{code}/plan',
     ]);
 });

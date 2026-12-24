@@ -66,11 +66,11 @@ Sign in with Apple. The iPhone app has it (added 2026-12-20): the system button,
 and the same size. `APPLE_CLIENT_IDS` is set on Fly (`docs/sign-in-setup.md` § 3). The Android app has
 no Sign in with Apple; that is not Apple's concern.
 
-One open question for later: since 2022 Apple asks apps that delete a Sign in with Apple account
-to also revoke the person's Apple tokens through its REST API. That needs a Sign in with Apple
-private key and an authorization-code exchange, which is a client secret Odyssey has avoided so
-far. Deleting the account erases everything on our side either way; the person can also remove
-Odyssey under Settings → Apple ID → Sign in with Apple.
+Apple also asks apps that delete such an account to revoke the person's tokens. Odyssey does: whoever
+deletes their account confirms once more at Apple, and the code that comes of it is exchanged and
+revoked at once; nothing of it is kept. **This needs a private key on Fly before the app is
+submitted** (`docs/sign-in-setup.md` § 1). Without it the account is deleted all the same, and the
+person reads how to take Odyssey off their list at Apple.
 
 ### B. The app must let people delete their account — done
 

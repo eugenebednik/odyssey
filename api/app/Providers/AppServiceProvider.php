@@ -21,6 +21,7 @@ use App\Integrations\Google\GoogleWeather;
 use App\Integrations\Http\KeepAliveHttpFactory;
 use App\Integrations\Http\OutboundConnections;
 use App\Integrations\Http\OwnAddress;
+use App\Integrations\Identity\AppleRevoker;
 use App\Integrations\Identity\OidcVerifier;
 use App\Integrations\Mock\EstimatedTravel;
 use App\Integrations\Mock\HeuristicLlm;
@@ -86,9 +87,19 @@ class AppServiceProvider extends ServiceProvider
         // nothing gains from it outliving the request.
         $this->app->bind(SharedPlanService::class, fn () => new SharedPlanService(config('odyssey.trips')));
 
-        $this->app->singleton(AccountService::class, fn (Application $app) => new AccountService(
-            $this->identityVerifiers($app),
-        ));
+        $this->app->singleton(AccountService::class, function (Application $app): AccountService {
+            $verifiers = $this->identityVerifiers($app);
+            $apple = config('odyssey.identity.apple');
+
+            return new AccountService($verifiers, new AppleRevoker(
+                $app->make(Http::class),
+                $verifiers['apple'] ?? null,
+                (string) $apple['team_id'],
+                (string) $apple['key_id'],
+                (string) $apple['private_key'],
+                config('odyssey.trips.web_url').'/',
+            ));
+        });
 
         $this->app->singleton(ResponseCache::class, fn (Application $app) => new ResponseCache(
             $app->make(CacheFactory::class), config('odyssey.cache'),

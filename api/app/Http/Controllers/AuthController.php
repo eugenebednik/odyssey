@@ -40,9 +40,12 @@ class AuthController extends Controller
         ], 201);
     }
 
-    public function show(Request $request): JsonResponse
+    /** `confirmsWithApple` = deleting the account starts with Apple asking once more who this is. */
+    public function show(Request $request, AccountService $accounts): JsonResponse
     {
-        return response()->json(['account' => $this->account($request)->toProfile()]);
+        $user = $this->account($request);
+
+        return response()->json(['account' => $user->toProfile(), 'confirmsWithApple' => $accounts->canEndSignIn($user)]);
     }
 
     /**
@@ -52,9 +55,13 @@ class AuthController extends Controller
      */
     public function destroy(DeleteAccountRequest $request, AccountService $accounts, TokenService $tokens, TripService $trips): JsonResponse
     {
-        $accounts->delete($this->account($request), $this->membersBehind((array) $request->input('tripTokens'), $tokens, $trips));
+        $user = $this->account($request);
+        $accounts->delete($user, $this->membersBehind((array) $request->input('tripTokens'), $tokens, $trips));
 
-        return response()->json(['deleted' => true]);
+        // Only now: whatever Apple says, the account is gone.
+        $ended = $accounts->endSignIn($user, (string) $request->input('apple.authorizationCode'), (string) $request->input('apple.identityToken'));
+
+        return response()->json(['deleted' => true] + ($ended === null ? [] : ['signInEnded' => $ended]));
     }
 
     /**

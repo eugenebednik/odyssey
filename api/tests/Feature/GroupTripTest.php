@@ -361,7 +361,7 @@ describe('accounts', function () {
         test()->putJson("/v1/trips/{$trip['code']}/plan", planBodyFor(), pass($guest, $anaPass))->assertOk()->assertJsonPath('trip.sharedPlan.setBy', 'Ana');
 
         // Twice the same one changes nothing.
-        test()->deleteJson('/v1/me', ['tripTokens' => [$anaPass, $anaPass]], signedIn('ana', 'Ana'))->assertOk()->assertExactJson(['deleted' => true]);
+        test()->deleteJson('/v1/me', ['tripTokens' => [$anaPass, $anaPass]], signedIn('ana', 'Ana'))->assertOk()->assertExactJson(['deleted' => true, 'signInEnded' => false]);
 
         $seen = test()->getJson("/v1/trips/{$trip['code']}", pass($host, $hostPass))->assertOk();
         expect(array_column($seen->json('trip.members'), 'displayName'))->toBe(['Roman'])
