@@ -191,14 +191,14 @@ final class LegalContent
                 [
                     'name' => 'Trip pass',
                     'kind' => 'On your device · first-party',
-                    'purpose' => 'One per group trip you have joined or started, kept with the code of its link, and for the trip you last opened with its name and when it is over. It tells the trip that you are the person who already joined, so that opening Odyssey again does not add you a second time, and it lets Odyssey show you the way back to the trip. It carries no position and grants nothing beyond that one trip.',
+                    'purpose' => 'One per group trip you have joined or started, kept with the code of its link, the trip\'s name and when it is over. It tells the trip that you are the person who already joined, so that opening Odyssey again does not add you a second time, and it lets Odyssey show you the way back to the trip. It carries no position and grants nothing beyond that one trip.',
                     'retention' => 'Until the trip is deleted, 30 days after its last day: Odyssey removes it the next time you open it after that. Sooner if you leave the trip, sign out, delete your account or clear your data.',
                 ],
                 [
                     'name' => 'The trip you left',
                     'kind' => 'On your device · first-party',
-                    'purpose' => 'The link code and the name of the last group trip you left, so that you can join it again with one tap.',
-                    'retention' => 'Until you join again or clear your browser or app data.',
+                    'purpose' => 'The link code and the name of the last group trip you left and when it is over, so that you can join it again with one tap.',
+                    'retention' => 'Until the trip is over: Odyssey removes it the next time you open it after that. Sooner if you join again, sign out or clear your browser or app data.',
                 ],
                 [
                     'name' => 'vue-router:scroll',

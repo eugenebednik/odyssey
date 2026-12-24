@@ -199,6 +199,16 @@ describe('group trips in the menu', () => {
     expect(page.find('menu-trips').exists()).toBe(false)
   })
 
+  it('name the ones this browser is in and that go on, also without an account', async () => {
+    const known = [{ code: 'ABCDEFGH', name: 'Porto', endsAt: '2026-12-29T00:00:00Z' }, { code: 'OVEROVER', name: 'Lisbon', endsAt: '2026-12-20T00:00:00Z' }]
+    const page = await openTrip(asGuest(), { stored: { [`odyssey.trip.${CODE}`]: 'pass', 'odyssey.trip.ABCDEFGH': 'pass-2', 'odyssey.open-trip': JSON.stringify(known) }, answers: { '/v1/trips/ABCDEFGH': { trip: asGuest({ code: 'ABCDEFGH', name: 'Porto' }) } } })
+    await page.press('menu')
+    expect(headings(page)[1]).toBe('Your group trips')
+    expect(page.view.findAll('[data-test=menu-also-in]').map(words)).toEqual(["PortoYou're in this trip."])
+    await page.press('menu-also-in')
+    expect(window.location.pathname).toBe('/t/ABCDEFGH')
+  })
+
   it('name the one that was left, to join it again', async () => {
     const page = await open({ stored: { 'odyssey.left-trip': JSON.stringify({ code: CODE, name: 'SoHo, Dec 23' }) }, answers: { [`${PATH}/open`]: failure(404, 'trip_not_found') } })
     expect(words(page.find('menu-left'))).toBe('SoHo, Dec 23You left this trip. You can join again.')

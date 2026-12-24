@@ -86,7 +86,7 @@ const scene = computed(() => {
   const { trip } = trips
   if (!trip) return null
   return tripScene({
-    code: trip.code, members: trip.members, plan: trips.plan, setAt: trip.sharedPlan?.setAt ?? null, stops: trips.stopRows, cardIndex: trips.cardIndex,
+    code: trip.code, members: trips.members, plan: trips.plan, setAt: trip.sharedPlan?.setAt ?? null, stops: trips.stopRows, cardIndex: trips.cardIndex,
     here: planner.here, path: trips.routePath, straight: !trips.route?.encodedPolyline,
   }, { focus: focus.value, times: times.value, hot: hot.value })
 })
@@ -122,7 +122,7 @@ const again = () => void (trips.canRetry ? trips.retry() : trips.open(code))
       ref="panel" :hot="hot" :own-day="ownDay" :alone="alone" :link="invite.link.value" @hot="hot = $event" @person="look({ kind: 'person', id: $event })"
       @everyone="look({ kind: 'everyone' })" @stop="openStop" @invite="send" @leave="way.toPlanner"
     />
-    <template v-if="trips.over || alone || plansNext || trips.card" #bar>
+    <template v-if="trips.over || alone || plansNext || (trips.card && !trips.dayDone)" #bar>
       <BottomBar v-if="trips.over" text="Plan a day of my own" glow @press="way.toNewDay()" />
       <BottomBar v-else-if="alone" text="Send the invite" icon="share" glow @press="send" />
       <BottomBar v-else-if="plansNext" :text="trips.plan ? 'Plan the next day' : 'Plan a day'" glow @press="way.toNewDay(trips.plan ? trips.nextWhen : null)" />

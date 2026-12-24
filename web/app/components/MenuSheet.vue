@@ -68,12 +68,17 @@ const settings = computed<Setting[]>(() => [
 <template>
   <ChoiceSheet v-if="planner.sheet !== 'deleteAccount'" title="Menu">
     <div ref="root" class="ody-menu-groups">
-      <section v-if="others.length > 0 || left" class="ody-group" data-test="menu-trips">
+      <section v-if="others.length > 0 || trips.alsoIn.length > 0 || left" class="ody-group" data-test="menu-trips">
         <h3 class="ody-h3">Your group trips</h3>
         <ul class="ody-list">
           <li v-for="trip in others" :key="trip.code">
             <a :href="pageOf(trip.code)" class="ody-list-row" data-test="menu-trip" @click="follow($event, pageOf(trip.code))">
               <AppIcon name="group" /><span>{{ trip.name }}<small>{{ trips.isOver(trip) ? 'Over' : `${plural(trip.members.length, 'person', 'people')}, until ${until(trip)}` }}</small></span><AppIcon name="forward" small />
+            </a>
+          </li>
+          <li v-for="trip in trips.alsoIn" :key="trip.code">
+            <a :href="pageOf(trip.code)" class="ody-list-row" data-test="menu-also-in" @click="follow($event, pageOf(trip.code))">
+              <AppIcon name="group" /><span>{{ trip.name }}<small>You're in this trip.</small></span><AppIcon name="forward" small />
             </a>
           </li>
           <li v-if="left">

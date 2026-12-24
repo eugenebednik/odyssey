@@ -181,6 +181,17 @@ describe('a day the group does not have yet', () => {
     expect(glowing(page)).toEqual(['Share this day'])
   })
 
+  it('tryingAgainSendsTheSameDayToTheSameTrip', async () => {
+    // Once that day is left, "Try again" would send another one: it goes.
+    const page = await hosting()
+    page.answers[TRIP_DAY] = new Error('offline')
+    await page.press('main')
+    expect(page.find('message-retry').exists()).toBe(true)
+    page.planner.day = { ...page.planner.day! }
+    await page.settle()
+    expect(page.find('message').exists()).toBe(false)
+  })
+
   it('of a trip that is over is not said to have been sent', async () => {
     const page = await hosting()
     page.answers[TRIP_DAY] = failure(404, 'trip_not_found')

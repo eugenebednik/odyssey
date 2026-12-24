@@ -340,19 +340,24 @@ describe('tidyUp', () => {
     tripPasses.write('K7M2PQ4T', passUntil('2026-12-24T17:00:00Z'))
     // One that nobody can read is the server's to judge.
     tripPasses.write('BBBB3333', 'something else')
-    openTrips.write({ code: 'AAAA2222', name: 'Porto' })
+    openTrips.write([{ code: 'AAAA2222', name: 'Porto' }])
     leftTrips.write({ code: 'CCCC4444', name: 'Lisbon' })
     tidyUp(NOW)
     expect(tripPasses.codes().sort()).toEqual(['BBBB3333', 'K7M2PQ4T'])
-    expect(openTrips.read()).toBeNull()
+    expect([openTrips.read(), localStorage.getItem('odyssey.open-trip')]).toEqual([[], null])
     expect(leftTrips.read()?.name).toBe('Lisbon')
 
-    openTrips.write({ code: 'K7M2PQ4T', name: 'SoHo', endsAt: '2026-12-24T05:00:00Z' })
+    const soho = { code: 'K7M2PQ4T', name: 'SoHo', endsAt: '2026-12-24T05:00:00Z' }
+    openTrips.write([soho, { code: 'AAAA2222', name: 'Porto' }])
     tidyUp(NOW)
-    expect(openTrips.read()).toEqual({ code: 'K7M2PQ4T', name: 'SoHo', endsAt: '2026-12-24T05:00:00Z' })
+    expect(openTrips.read()).toEqual([soho])
     // As an earlier Odyssey wrote it: its name is known, and its end is asked for.
     localStorage.setItem('odyssey.open-trip', JSON.stringify({ code: 'K7M2PQ4T', name: 'SoHo', passed: true, endsAt: 5 }))
-    expect(openTrips.read()).toEqual({ code: 'K7M2PQ4T', name: 'SoHo' })
+    expect(openTrips.read()).toEqual([{ code: 'K7M2PQ4T', name: 'SoHo' }])
+    for (const wrong of ['5', '"x"', '[null, {"code": 1}]', '{']) {
+      localStorage.setItem('odyssey.open-trip', wrong)
+      expect([wrong, openTrips.read()]).toEqual([wrong, []])
+    }
   })
 
   it('a day that is over goes too, and one that is not stays', () => {

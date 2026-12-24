@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { browserApi, browserDayStore, leftTrips, onForgottenElsewhere, openTrips, tripPasses, watchDevicePosition } from '~/lib/browserDeps'
 import { sharedDayFrom } from '~/lib/dayPlan'
 import { createGroupTrip } from '~/lib/groupTrip'
+import type { Message } from '~/lib/planner'
 import { usePlannerStore } from '~/stores/planner'
 import type { TripPlan } from '~/types/api'
 import { deviceZone } from '~/utils/time'
@@ -40,7 +41,7 @@ export const useTripStore = defineStore('trip', () => {
     permission: () => planner.permission,
     passes: tripPasses,
     leftTrips,
-    openTrip: openTrips,
+    openTrips,
     here: () => planner.here,
     travelMode: () => planner.mode,
     timeFormat: () => planner.timeFormat,
@@ -75,7 +76,9 @@ export const useTripStore = defineStore('trip', () => {
     sendingDay.value = true
     try {
       const zone = await planner.dayZone()
-      return trip.trip.value?.code === code && await trip.sharePlan(dayTexts.title, sharedDayFrom(day.response, zone))
+      // Another trip was opened, or the day changed, while the clock there was asked for.
+      if (trip.trip.value?.code !== code || planner.day !== day) return false
+      return await trip.sharePlan(dayTexts.title, sharedDayFrom(day.response, zone))
     } finally {
       sendingDay.value = false
     }
@@ -111,17 +114,28 @@ export const useTripStore = defineStore('trip', () => {
     // What the group sees, for "Send the new day to the group". Only the host is asked to, and only
     // while the trip goes on.
     watch([trip.trip, trip.running], ([open, running]) => {
-      planner.groupPlan = open?.youAreHost && running ? { plan: open.sharedPlan?.plan ?? null, lastDay: open.lastDay } : null
+      planner.groupPlan = open?.youAreHost && running?.code === open.code ? { plan: open.sharedPlan?.plan ?? null, lastDay: open.lastDay } : null
     }, { immediate: true })
 
     // What went wrong is said on the trip's page, or in the sheet it was asked in. Anywhere else (a day
     // sent to the group, "Join again") it goes on the message strip. Only what somebody asked for, which
     // is still being worked on (`busy`) at that moment: a position that is not sent right now would talk
     // over other messages every few seconds.
+    // It goes when the trip or the day it was about does: "Try again" is for that one, and no other.
+    let failed: Message | null = null
     watch(trip.error, (error) => {
-      if (error === null || !trip.busy.value || trip.viewing.value || planner.sheet !== null) return
-      planner.tell({ text: error, seconds: null, retry: trip.canRetry.value ? () => { planner.dismissMessage(); void trip.retry() } : undefined })
+      if (error === null) {
+        if (failed !== null && planner.message === failed) planner.dismissMessage()
+        failed = null
+        return
+      }
+      if (!trip.busy.value || trip.viewing.value || planner.sheet !== null) return
+      failed = { text: error, seconds: null, retry: trip.canRetry.value ? () => { planner.dismissMessage(); void trip.retry() } : undefined }
+      planner.tell(failed)
     }, { flush: 'sync' })
+    watch([() => planner.day, () => trip.trip.value?.code], () => {
+      if (failed !== null) trip.dismissError()
+    })
 
     // Backgrounding an iPhone fires pagehide rather than visibilitychange in some cases, and coming back
     // fires both: once is enough. A page can also be opened in a tab nobody looks at yet.

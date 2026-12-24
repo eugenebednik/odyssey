@@ -308,25 +308,25 @@ function endDeviceWatch(watch: DeviceWatch): void {
   navigator.geolocation.clearWatch(watch.id)
 }
 
-/** One trip by code and name, under a key of its own: nothing that grants access. */
-function oneTrip(key: string) {
+/** Trips by code and name, under a key of their own: nothing that grants access. A single one is stored without a list, as it always was. */
+function namedTrips(key: string) {
   return {
-    read(): KnownTrip | null {
+    read(): KnownTrip[] {
       try {
-        const raw = localStorage.getItem(key)
-        if (raw === null) return null
-        const parsed: unknown = JSON.parse(raw)
-        if (typeof parsed !== 'object' || parsed === null) return null
-        const { code, name, endsAt } = parsed as Record<string, unknown>
-        return typeof code === 'string' && typeof name === 'string' ? { code, name, ...(typeof endsAt === 'string' ? { endsAt } : {}) } : null
+        const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? 'null')
+        return (Array.isArray(parsed) ? parsed : [parsed]).flatMap((one: unknown) => {
+          if (typeof one !== 'object' || one === null) return []
+          const { code, name, endsAt } = one as Record<string, unknown>
+          return typeof code === 'string' && typeof name === 'string' ? [{ code, name, ...(typeof endsAt === 'string' ? { endsAt } : {}) }] : []
+        })
       } catch {
-        return null
+        return []
       }
     },
-    write(trip: KnownTrip | null): void {
+    write(trips: KnownTrip[]): void {
       try {
-        if (trip === null) localStorage.removeItem(key)
-        else localStorage.setItem(key, JSON.stringify(trip))
+        if (trips.length === 0) localStorage.removeItem(key)
+        else localStorage.setItem(key, JSON.stringify(trips.length === 1 ? trips[0] : trips))
       } catch {
         // Storage blocked: the invite link is still the way back, as it always was.
       }
@@ -334,10 +334,14 @@ function oneTrip(key: string) {
   }
 }
 
+const left = namedTrips('odyssey.left-trip')
 /** The last trip this browser left, so "you can join again" is a button rather than a hope that somebody still has the link. */
-export const leftTrips = oneTrip('odyssey.left-trip')
-/** The trip that was open last, for the way back to it after a reload. */
-export const openTrips = oneTrip('odyssey.open-trip')
+export const leftTrips = {
+  read: (): KnownTrip | null => left.read()[0] ?? null,
+  write: (trip: KnownTrip | null) => left.write(trip === null ? [] : [trip]),
+}
+/** The trips this browser is in, the one opened last first, for the way back to them. */
+export const openTrips = namedTrips('odyssey.open-trip')
 
 /**
  * One trip pass per trip, kept so that reloading the page does not add you to the map a second
@@ -393,7 +397,8 @@ export function tidyUp(now: Date): void {
     if (end !== null && end <= now.getTime()) tripPasses.write(code, null)
   }
   const open = openTrips.read()
-  if (open && tripPasses.read(open.code) === null) openTrips.write(null)
+  const still = open.filter((trip) => tripPasses.read(trip.code) !== null)
+  if (still.length < open.length) openTrips.write(still)
   const day = browserDayStore.load()
   if (day && isOver(day, now)) browserDayStore.clear()
 }

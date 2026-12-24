@@ -104,7 +104,7 @@ async function savePdf() {
 /** The day belongs to the time of the trip that is open. */
 const near = computed(() => !!trips.trip && !(planner.day && isFarFrom(planner.day.response.date, { plan: trips.plan, lastDay: trips.trip.lastDay })))
 /** Whoever has started a trip goes together already: a second one would leave the others in the first. */
-const hosted = computed(() => (near.value && trips.trip!.youAreHost && trips.running ? `/t/${encodeURIComponent(trips.running.code)}` : null))
+const hosted = computed(() => (near.value && trips.trip!.youAreHost && trips.running?.code === trips.trip!.code ? `/t/${encodeURIComponent(trips.running.code)}` : null))
 /** Their trip is over, and with this day it goes on. */
 const goesOn = computed(() => near.value && trips.canGoOn && !!planner.day && planner.day.response.date > trips.trip!.lastDay!)
 async function sendOn() {

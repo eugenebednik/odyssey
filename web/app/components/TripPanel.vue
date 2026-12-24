@@ -85,7 +85,7 @@ const dayTitle = computed(() => (trips.plan?.date ? `The day, ${formatDate(trips
 async function showStop(index: number) {
   emit('stop', index)
   await nextTick()
-  focusOn(cardEl.value?.querySelector<HTMLElement>('h2'))
+  focusOn(cardEl.value?.querySelector<HTMLElement>('h3') ?? cardEl.value?.querySelector<HTMLElement>('h2'))
   reveal(cardEl.value)
 }
 defineExpose({ showStop })
@@ -103,7 +103,7 @@ defineExpose({ showStop })
           Going on? <button type="button" class="ody-inline" data-test="go-on" @click="planner.openSheet('lastDay')">Change the last day.</button>
         </p>
       </template>
-      <template v-else-if="alone && (!card || card.isNext)">
+      <template v-else-if="alone && (!card || card.isNext || trips.dayDone)">
         <h2 class="ody-next-name" tabindex="-1">Your trip is ready</h2>
         <p class="ody-sub">Send the link to the people coming with you. They only type a name.</p>
         <label v-if="link" class="ody-next-link">
@@ -111,7 +111,7 @@ defineExpose({ showStop })
           <input ref="linkEl" class="ody-input" readonly :value="link" data-test="invite-link" @focus="($event.target as HTMLInputElement).select()">
         </label>
       </template>
-      <template v-else-if="card">
+      <template v-else-if="card && !trips.dayDone">
         <p class="ody-mut">{{ card.label }}</p>
         <h2 class="ody-next-name" tabindex="-1">{{ card.name }}</h2>
         <p v-if="card.range" class="ody-sub">{{ card.verb }} <b>{{ card.range }}</b>.</p>
@@ -128,6 +128,13 @@ defineExpose({ showStop })
         <h2 class="ody-next-name" tabindex="-1">No plan yet</h2>
         <p class="ody-sub">{{ trip.youAreHost ? 'Plan a day and send it to the group.' : 'It shows here by itself when someone adds one.' }}</p>
       </template>
+      <!-- Looking back at a stop of a day that is done. -->
+      <div v-if="card && trips.dayDone && !trips.over" class="ody-looked" data-test="looked">
+        <p class="ody-mut">{{ card.label }}</p>
+        <h3 class="ody-looked-name" tabindex="-1">{{ card.name }}</h3>
+        <p v-if="card.range" class="ody-sub">{{ card.verb }} <b>{{ card.range }}</b>.</p>
+        <a :href="trips.card!.directions" class="ody-link" target="_blank" rel="noopener noreferrer" data-test="looked-directions"><AppIcon name="go" small />Directions</a>
+      </div>
     </section>
     <p v-if="hasTimes && trips.clockThere" class="ody-mut ody-there" data-test="there">These are the times there. It's {{ trips.clockThere }} there now.</p>
 
@@ -145,7 +152,7 @@ defineExpose({ showStop })
       </div>
       <ul class="ody-list ody-people">
         <li
-          v-for="member in trip.members" :key="member.id" :data-row="personPin(member.id)" :class="{ 'is-hot': hot === personPin(member.id) }" data-test="person"
+          v-for="member in trips.members" :key="member.id" :data-row="personPin(member.id)" :class="{ 'is-hot': hot === personPin(member.id) }" data-test="person"
           @pointerenter="$event.pointerType === 'mouse' && $emit('hot', personPin(member.id))" @pointerleave="$emit('hot', null)"
         >
           <!-- Somebody who is not on the map cannot be shown there, so they are no button. -->
@@ -196,6 +203,8 @@ defineExpose({ showStop })
 <style>
 .ody-next { margin-bottom: 0.5625rem; padding: 0.75rem 0.875rem; border-radius: 14px; box-shadow: inset 0 0 0 1px rgba(145, 132, 217, 0.6); }
 .ody-next-name { margin: 0.125rem 0; font-size: 1.25rem; font-weight: 500; letter-spacing: -0.02em; line-height: 1.25; overflow-wrap: anywhere; }
+.ody-looked { margin-top: 0.625rem; padding-top: 0.625rem; border-top: 1px solid var(--ody-hair); }
+.ody-looked-name { font-size: 1.0625rem; font-weight: 500; overflow-wrap: anywhere; }
 .ody-next b { font-weight: 500; color: var(--ody-text); }
 .ody-next-link { display: block; margin-top: 0.625rem; }
 .ody-trip-problem { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.75rem; margin-top: 0.5625rem; }

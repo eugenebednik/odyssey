@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import PlannerScreen from '~/components/PlannerScreen.vue'
 import TripScreen from '~/components/TripScreen.vue'
-import { DATE, LISBON_ZONE, makeMember, SOHO } from '../fixtures'
+import { DATE, LISBON_ZONE, makeMember, SOHO, NOW } from '../fixtures'
 import { failure, focused, glowing, NEVER, openPage, words, type Page, type PageOptions } from './page'
 import { asGuest, asHost, at, awayAndBack, CODE, HOST, openTrip, PATH, planOf, read, routeTo, SAM, STOPS } from './tripPage'
 
@@ -273,6 +273,33 @@ describe('a trip of several days', () => {
       expect(host.planner.when).toEqual({ kind: 'at', local: '2026-12-24T10:00' })
       expect(host.planner.whenCell.text).toBe('Tomorrow, 10\u00a0AM')
     }
+  })
+
+  it('lookingAtAStopDoesNotUndoTheEndOfTheDay', async () => {
+    const page = await openTrip(asHost({ ...DAYS, sharedPlan: planOf(STOPS.slice(0, 1)) }))
+    await page.view.get('[data-test=trip-stop] button').trigger('click')
+    await page.settle()
+    expect(read(page.find('card'))).toMatch(/^This day is over\. The next one shows here once it is added\. .*Maritime Museum/)
+    await focused('Maritime Museum')
+    // One button glows, and it is still the next day. The way to the stop is there, quietly.
+    expect(glowing(page)).toEqual(['Plan the next day'])
+    expect(page.find('looked-directions').attributes('href')).toContain('google.com/maps')
+
+    // Nothing glows for a guest.
+    const guest = await openTrip(asGuest({ ...DAYS, sharedPlan: planOf(STOPS.slice(0, 1)) }))
+    await guest.view.get('[data-test=trip-stop] button').trigger('click')
+    await guest.settle()
+    expect([glowing(guest), guest.find('main').exists(), guest.find('looked-directions').exists()]).toEqual([[], false, true])
+  })
+
+  it('nobodyStaysOnTheMapWithoutASignal', async () => {
+    const page = await openTrip(asGuest({ ...DAYS, members: [{ ...HOST, position: at(40.72, -74) }, SAM] }))
+    const ana = () => words(page.view.findAll('[data-test=person]')[0]!)
+    expect(ana()).toContain('On the map')
+    page.answers[PATH] = new Error('offline')
+    vi.setSystemTime(NOW.getTime() + 6 * 60_000)
+    await awayAndBack(page)
+    expect(ana()).toContain('Not on the map')
   })
 
   it('aTripThatIsOverCanGoOn', async () => {
