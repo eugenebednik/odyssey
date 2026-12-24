@@ -37,6 +37,11 @@ jobs:
           key: composer-${{ hashFiles('api/composer.lock') }}
           restore-keys: composer-
 
+      # PHP goes by the time zones of Ubuntu here, and those come without the older names, which Google
+      # and phones still send ("Europe/Kiev"). The PHP of the API's image has them.
+      - name: The older names of time zones
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends tzdata-legacy
+
       - run: composer install --prefer-dist --no-interaction --no-progress
       - run: cp .env.example .env
       - name: Code style

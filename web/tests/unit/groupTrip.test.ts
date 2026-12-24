@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '~/lib/apiClient'
 import { ref } from 'vue'
 import { createGroupTrip, FIRST_FIX_DEADLINE_MS, LOST_AFTER_MS, REFRESH_INTERVAL_MS, type KnownTrip, type TripDeps } from '~/lib/groupTrip'
@@ -60,6 +60,8 @@ interface Options {
 }
 
 function setup(options: Options = {}) {
+  // A day without a zone goes by the clock of the device, whatever the machine that runs this has.
+  vi.stubEnv('TZ', options.zone ?? NEW_YORK_ZONE)
   let now = new Date('2026-12-23T18:30:00Z').getTime() // 13:30 in New York
   let permission: PermissionState | null = options.permission ?? null
   /** How far this device's clock is off. */
@@ -273,6 +275,8 @@ async function onTheMap(options: Options = {}) {
   expect(t.trip.switchState.value).toBe('on')
   return t
 }
+
+afterEach(() => void vi.unstubAllEnvs())
 
 describe('opening an invite', () => {
   it('asks for a name only when the link leads somewhere', async () => {
