@@ -126,5 +126,6 @@ Apple or Google and the rest do not.
 ## Deleting an account
 
 `DELETE /v1/me` erases the account, every trip it hosts, everyone's position inside those trips,
-and its saved plans. It is exposed in both apps and it is not reversible. Odyssey does not
-"deactivate" accounts — there is nothing left afterwards to reactivate.
+its own name and position in the trips of others, and its saved plans. It is exposed in both apps
+and it is not reversible. Odyssey does not "deactivate" accounts — there is nothing left afterwards
+to reactivate.

@@ -297,7 +297,8 @@ lasts 30 days rather than an hour.
 
 ### `DELETE /v1/me`
 Erasure. The account, the trips it hosts, every member row in them and every saved plan are
-deleted. `200 { "deleted": true }`.
+deleted, and so is the account's own row, name and last position included, in every trip it joined
+while signed in. `200 { "deleted": true }`.
 
 ## Group trips
 
