@@ -77,10 +77,4 @@ onMounted(() => {
   </div>
 </template>
 
-<style>
-.ody-info-steps { display: grid; gap: 0.5rem; margin-top: 0.875rem; padding-left: 1.375rem; list-style: decimal; line-height: 1.6; color: var(--ody-text-2); }
-.ody-info-steps li::marker { color: var(--ody-muted); }
-.ody-info-go { width: auto; margin-top: 1.25rem; padding-inline: 1.5rem; }
-.ody-info-points { display: grid; gap: 0.5rem; margin-top: 0.75rem; padding-left: 1.125rem; list-style: disc; line-height: 1.6; color: var(--ody-text-2); }
-.ody-info-points li::marker { color: var(--ody-muted); }
-</style>
+<style src="~/assets/css/info.css" />

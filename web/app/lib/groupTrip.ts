@@ -1007,8 +1007,8 @@ export function createGroupTrip(deps: TripDeps) {
     return putLastDay(lastDay, trip.value?.timeZone ?? plan.value?.timeZone ?? deps.zone(), seat.value)
   }
 
-  function putLastDay(lastDay: string, zone: string, to: Seat | null): Promise<boolean> {
-    return change((held) => deps.api.changeLastDay(held.code, held.pass, lastDay, zone), () => putLastDay(lastDay, zone, to).then(() => {}), null, to)
+  function putLastDay(lastDay: string, zone: string, to: Seat | null, said: Said | null = null): Promise<boolean> {
+    return change((held) => deps.api.changeLastDay(held.code, held.pass, lastDay, zone), () => putLastDay(lastDay, zone, to, said).then(() => {}), said, to)
   }
 
   /**
@@ -1023,7 +1023,8 @@ export function createGroupTrip(deps: TripDeps) {
     // The group sees one day at a time, and nobody else has the one that goes: so it can be put back, and
     // the last day with it, or the trip would go on for a day that is not there any more.
     async function putBack(): Promise<void> {
-      if (await putDay(before!.title, before!.plan, SEEN_NOW, held) && lastDay && lastDay < day.date!) await putLastDay(lastDay, timeZone ?? deps.zone(), held)
+      const back = { text: `The group sees ${formatDate(before!.plan.date!)} again.` }
+      if (await putDay(before!.title, before!.plan, back, held) && lastDay && lastDay < day.date!) await putLastDay(lastDay, timeZone ?? deps.zone(), held, back)
     }
     return putDay(title, day, { text: `The group sees ${formatDate(day.date!)} now, instead of ${formatDate(before.plan.date!)}.`, undo: () => void putBack() }, held)
   }

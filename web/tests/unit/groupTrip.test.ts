@@ -2110,14 +2110,14 @@ describe('the day of the group', () => {
     await settle()
     // The day that was there, and the end of the trip as it was: it must not go on because of a day that is gone.
     expect([t.server.trip.sharedPlan?.title, t.server.trip.sharedPlan?.plan, t.server.trip.lastDay]).toEqual([PLAN.title, DAY, DATE])
-    expect(t.texts().slice(1)).toEqual(['The group sees this day now.', 'The last day is now Wed, Dec 23.'])
+    expect(t.texts().at(-1)).toBe('The group sees Wed, Dec 23 again. The last day is now Wed, Dec 23.')
 
     // The trip goes on longer than that anyway: then its last day is left alone.
     const long = await hosting({ trip: { ...DAYS, sharedPlan: PLAN } })
     await long.trip.sharePlan('SoHo, Dec 25', NEXT)
     long.told[0]!.undo!()
     await settle()
-    expect([long.server.trip.sharedPlan?.plan, long.api.changeLastDay.mock.calls]).toEqual([DAY, []])
+    expect([long.server.trip.sharedPlan?.plan, long.api.changeLastDay.mock.calls, long.texts().at(-1)]).toEqual([DAY, [], 'The group sees Wed, Dec 23 again.'])
 
     // The same day changed, or one after a day that is over: nothing is lost, so there is nothing to undo.
     const same = await hosting({ trip: { ...DAYS, sharedPlan: PLAN } })

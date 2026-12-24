@@ -97,3 +97,12 @@ test('files come compressed and are kept for a year', async () => {
   assert.match(response.headers.get('cache-control'), /max-age=31536000, immutable/)
   await response.arrayBuffer()
 })
+
+test('every page of text brings its own style along, whichever is opened first', async () => {
+  for (const path of ['/privacy', '/delete-account']) {
+    const html = await page(path)
+    const links = (html.match(/<link rel="stylesheet"[^>]*>/g) ?? []).map((link) => link.match(/href="([^"]+)"/)[1])
+    const css = [...html.matchAll(/<style[^>]*>([^]*?)<\/style>/g)].map(([, text]) => text).concat(await Promise.all(links.map((href) => page(href)))).join('')
+    assert.match(css, /\.ody-info\s*\{[^}]*max-width/, path)
+  }
+})
