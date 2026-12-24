@@ -63,7 +63,7 @@ struct ReportSheet: View {
 
     var body: some View {
         SheetFrame(planner: app.planner, title: aboutDay ? "What is wrong with this day?" : "What is wrong with \(app.person?.displayName ?? "this person")?") {
-            Text("\(trips.host?.displayName ?? "Whoever started the trip") reads it, and not who sent it.").odyLine()
+            Text("\(trips.host?.displayName ?? "Whoever started the trip") sees this, but not who sent it.").odyLine()
             if let error = trips.error { WrongText("That didn't work. \(error)").padding(.top, 8) }
             VStack(spacing: 8) {
                 ForEach(ReportReason.reasonsFor(day: aboutDay), id: \.self) { reason in OptionButton(label: reason.label) { send(reason) } }

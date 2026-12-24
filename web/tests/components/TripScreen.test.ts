@@ -578,7 +578,7 @@ describe('when somebody should not be there', () => {
     await page.press('more', 1)
     expect(words(page.find('sheet'))).toBe("KimReport KimAna started the trip and reads it. Kim isn't told.Block KimYou don't see each other on the map any more. Kim isn't told.")
     await page.press('report')
-    expect(words(page.find('sheet'))).toBe('What is wrong with Kim?Ana reads it, and not who sent it.Unkind or threateningOffensive name or wordsNobody knows this personSomething elseIs it serious? Write to us as well.')
+    expect(words(page.find('sheet'))).toBe('What is wrong with Kim?Ana sees this, but not who sent it.Unkind or threateningOffensive name or wordsNobody knows this personSomething elseIs it serious? Write to us as well.')
     await page.press('reason-offensive')
     expect(posts(page, `POST ${kimPath}/reports`)).toEqual([{ what: `POST ${kimPath}/reports`, body: { reason: 'offensive' } }])
     expect(page.find('sheet').exists()).toBe(false)

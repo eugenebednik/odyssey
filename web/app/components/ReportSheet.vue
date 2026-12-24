@@ -15,7 +15,7 @@ const legal = useLegal()
 
 const day = planner.sheet === 'reportDay'
 const member = day ? null : trips.person
-const reads = computed(() => `${trips.host?.displayName ?? 'Whoever started the trip'} reads it, and not who sent it.`)
+const reads = computed(() => `${trips.host?.displayName ?? 'Whoever started the trip'} sees this, but not who sent it.`)
 const wrong = computed(() => (trips.error ? `That didn't work. ${trips.error}` : null))
 
 onMounted(() => trips.dismissError())
