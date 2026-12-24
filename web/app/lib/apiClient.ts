@@ -11,18 +11,23 @@ import type {
   PlanPdfRequest,
   PlanRequest,
   PlanResponse,
+  ReportReason,
   ReverseLocationResponse,
   SessionResponse,
   SignInResponse,
+  TravelTimesRequest,
+  TravelTimesResponse,
   Trip,
   TripAnswer,
   TripPlan,
   TripResponse,
-  TravelTimesRequest,
-  TravelTimesResponse,
   VenueSearchRequest,
   VenueSearchResponse,
 } from '~/types/api'
+
+const memberOf = (code: string, id: string) => `/v1/trips/${encodeURIComponent(code)}/members/${encodeURIComponent(id)}`
+/** Null = those about the day on the trip. */
+const reportsOf = (code: string, id: string | null) => (id === null ? `/v1/trips/${encodeURIComponent(code)}/plan/reports` : `${memberOf(code, id)}/reports`)
 
 export class ApiError extends Error {
   readonly code: string
@@ -382,6 +387,30 @@ export class ApiClient {
 
   unsharePlan(code: string, pass: string): Promise<TripAnswer> {
     return this.withPass(`/v1/trips/${encodeURIComponent(code)}/plan`, undefined, pass, 'DELETE')
+  }
+
+  /** To the person who started the trip. `memberId` null = the day on it. */
+  report(code: string, pass: string, memberId: string | null, reason: ReportReason): Promise<TripAnswer> {
+    return this.withPass(reportsOf(code, memberId), { reason }, pass)
+  }
+
+  /** The host has looked at it, and everything is fine. */
+  dismissReports(code: string, pass: string, memberId: string | null): Promise<TripAnswer> {
+    return this.withPass(reportsOf(code, memberId), undefined, pass, 'DELETE')
+  }
+
+  setBlocked(code: string, pass: string, memberId: string, blocked: boolean): Promise<TripAnswer> {
+    return this.withPass(`${memberOf(code, memberId)}/block`, undefined, pass, blocked ? 'PUT' : 'DELETE')
+  }
+
+  /** The host only. It closes the invite as well. */
+  removeMember(code: string, pass: string, memberId: string): Promise<TripAnswer> {
+    return this.withPass(memberOf(code, memberId), undefined, pass, 'DELETE')
+  }
+
+  /** The host only. */
+  openInvite(code: string, pass: string): Promise<TripAnswer> {
+    return this.withPass(`/v1/trips/${encodeURIComponent(code)}`, { inviteOpen: true }, pass, 'PATCH')
   }
 
   // ---- plans sent as a link ------------------------------------------------------

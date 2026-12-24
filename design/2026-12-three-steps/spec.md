@@ -765,3 +765,30 @@ Sign in with Apple is not in the Android app (decided the same day). It shows `S
 **Kept by the server** for this: the trip's last day, its time zone and the moment it ends. Nothing about any person is added. A position too old to be shown (5 minutes) is erased shortly after, at any time of the trip, so closing Odyssey is enough; the switch stays as it was. The **texts** (about, privacy, cookies) say when everyone goes off the map, when positions are erased and when a trip is deleted.
 
 **Tests**: `sharingStopsTheMomentTheTripIsOver`, `notOnePositionAfterTheEndWhenComingBack`, `aTripGoesOnBetweenTwoDays`, `aLaterDayMovesTheLastDay`, `nobodyIsPutBackOnTheMap`, `thePhonesOwnClockZoneDoesNotMatter` (phone in Tokyo, trip in Lisbon), `aWrongPhoneClockChangesNothing`, `aNightOutOnTheLastDayCounts`, `theLastDayAsksForNoNextDay`, `aTripWithoutALastDay`, `aNewPassIsKeptWhenTheTripLivesLonger`, `theStripSaysWhoSeesMe`, `aDayWithoutAClockKeepsTheTripsClock`, `startingATripWaitsForTheClockThere`, `anEmptyAnswerAboutTheClockIsAskedAgain`, `anotherTripTakesMeOffTheFirstMap`, `aFailedSwitchOffIsTriedAgainFromAnotherTrip`, `signingOutStopsEveryTrip`, `aSlowAnswerFromBeforeTheEndChangesNothing`, `theEndIsSaidOnce`, `aTripMadeLongerWhileAsleepGoesOn`, `aTripWithoutADayAsksTheHostForOne`, `theNextDayIsPlannedForTheNextDay`, `aDayLongAfterTheTripIsPlannedAlone`, `aTripThatIsOverCanGoOn`, `theTimesThereAreExplained`, `theLocationIsNotWatchedForNothing`, `theMenuShowsTheTripAsItIs`, `aRememberedTripIsAskedForAtEveryReturn`, `leavingATripThatIsOverPromisesNothing`, `oneFailedRequestAfterWakingDecidesNothing`, `nobodyStaysOnTheMapWithoutASignal`, `lookingAtAStopDoesNotUndoTheEndOfTheDay`, `replacingADayThatGoesOnCanBeUndone`, `tryingAgainSendsTheSameDayToTheSameTrip`, `goingToAnotherTripIsSaid`, `anInviteShowsAlsoInAnotherTrip`, `aTripThatIsOverDoesNotHideOneThatGoesOn`, `offAndOnAgainStaysOn`, `aTripThatWasLeftIsForgottenAtItsEnd`.
+
+## 17. When somebody should not be there (owner's decision, 24 December 2026)
+
+"Blocking and reporting to trip organizer needs to be a thing." Anyone with the link gets in under any name. The person who started the trip is called the organizer only where a word is needed; otherwise by name.
+
+**The row of a person** (every one but one's own) ends with a quiet round button with three dots, `More about Sam`. It opens a sheet titled `Sam` with one list, each line with what it does under it:
+
+- `Report Sam`: `Ana started the trip and reads it. Sam isn't told.` Not for the organizer, who would be writing to themselves.
+- On the row of the organizer instead: `Something wrong with Ana?`: `Ana would read a report. Write to us instead.` It opens the contact form.
+- `Block Sam`: `You don't see each other on the map any more. Sam isn't told.` Once blocked: `Unblock Sam`: `You see each other on the map again.` The row then says `Blocked` in place of `Not on the map`.
+- For the organizer: `Remove Sam from the trip`: `Sam is out at once, and the link lets nobody new in.` It asks once: `Remove Sam from the trip?` `Sam's name and place on the map are deleted. The link stops working for new people until you open it again.` `Keep Sam` / `Remove Sam`.
+
+**Reporting** is two taps. `What is wrong with Sam?` with four lines, and the tap on one sends it: `Unkind or threatening`, `Offensive name or words`, `Nobody knows this person`, `Something else`. No words to type. Then the strip: `Ana sees this now.` with `Block Sam`. When it did not get there, the sheet stays and says so.
+
+**The day** has `Report this day` beside `Leave the trip`, for whoever did not add it and is not the organizer. The same four lines without the third, title `What is wrong with this day?`.
+
+**The organizer** reads what was reported, never by whom:
+
+- Anywhere: `Somebody reported Sam.` with `Look`, which opens the trip and the sheet of that person. Of a day: `Somebody reported the day.` with `Look`.
+- The row says `Reported: offensive name or words` in the warning colour. The sheet begins with the same sentence, then `Remove Sam from the trip` and `Keep Sam in the trip` (forgets the reports), and after those the usual list.
+- A day that was reported says so over its stops, with `Take this day off the trip` and `Keep it`.
+
+**After a removal** the strip says `Sam is out of the trip.` In place of `Invite more people` the organizer reads `The link lets nobody new in.` with `Let people join again`. For everybody else `Invite more people` is gone until then. Whoever was removed reads `You're not in this trip any more.`
+
+**Before the first name is typed** somebody agrees to the rules, by the button they press anyway: `Agree and join` and `Agree and start the trip`. Under it, always: `By joining you agree to the Terms: be kind, and use a name the others know.` (`By starting it …`) with `Terms` as a link. It cannot be passed over, and it does not speak of the privacy policy, which nobody has to agree to.
+
+**Tests**: `aPersonIsReportedWithTwoTaps`, `theOrganizerIsToldWhatAndNotByWhom`, `theOrganizerIsNotReportedToThemselves`, `blockedPeopleDoNotSeeEachOther`, `removingClosesTheInvite`, `theInviteOpensAgain`, `whoWasRemovedIsToldSo`, `aReportedDayIsTakenOffOrKept`, `theTermsAreAgreedToBeforeAName`.

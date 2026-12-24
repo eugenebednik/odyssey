@@ -7,6 +7,7 @@ const PATHS = {
   open: '<path d="m5.5 8 4.5 4.5L14.5 8"/>',
   close: '<path d="m5 5 10 10M15 5 5 15"/>',
   check: '<path d="m4.5 10.5 3.5 3.5 7.5-8"/>',
+  more: '<circle cx="4.5" cy="10" r="0.6"/><circle cx="10" cy="10" r="0.6"/><circle cx="15.5" cy="10" r="0.6"/>',
   plus: '<path d="M10 4.5v11M4.5 10h11"/>',
   minus: '<path d="M4.5 10h11"/>',
   pin: '<path d="M10 18s6-5.4 6-10a6 6 0 0 0-12 0c0 4.6 6 10 6 10Z"/><circle cx="10" cy="8" r="2.2"/>',

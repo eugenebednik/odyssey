@@ -19,8 +19,9 @@ describe('the invitation', () => {
   it('says what it is, asks for a name, and says that nobody is shown by joining', async () => {
     const page = await invited()
     expect(read(page.find('invite'))).toBe("A friend invited you to a group trip You'll see the plan for the day and where to meet the others. No account needed. "
-      + 'Your name, so the others know who joined Join the trip Nobody sees where you are unless you turn that on inside.')
-    expect(glowing(page)).toEqual(['Join the trip'])
+      + 'Your name, so the others know who joined Agree and join By joining you agree to the Terms: be kind, and use a name the others know. '
+      + 'Nobody sees where you are unless you turn that on inside.')
+    expect(glowing(page)).toEqual(['Agree and join'])
     expect(page.find('steps').exists()).toBe(false)
     expect(posts(page, `POST ${PATH}/join`)).toEqual([])
   })
@@ -59,7 +60,7 @@ describe('the invitation', () => {
     expect(read(page.find('invite-wrong'))).toBe(text)
     expect((page.find('invite-name').element as HTMLInputElement).value).toBe('Sam')
     expect(page.find('invite-name').attributes('aria-invalid')).toBeUndefined()
-    expect(read(page.find('join'))).toBe('Join the trip')
+    expect(read(page.find('join'))).toBe('Agree and join')
   })
 
   it('is the same however the link was sent on: in small letters, with a full stop behind it', async () => {
@@ -112,7 +113,7 @@ describe('the trip', () => {
     expect(page.view.findAll('[data-test=trip-stop]').map(words)).toEqual(['1Maritime Museum10 – 11 AM, done', '2City Museum of Art12:20 – 1:20 PM, next', '3Corner Market1:40 – 2:40 PM'])
     expect(page.text()).toContain('2 people')
     expect(page.text()).toContain('The day, Wed, Dec 23')
-    expect(page.view.findAll('.ody-trip-out button').map(words)).toEqual(['Plan a day of my own', 'Leave the trip'])
+    expect(page.view.findAll('.ody-trip-out button').map(words)).toEqual(['Plan a day of my own', 'Report this day', 'Leave the trip'])
     // The code of the invite is nowhere to be read.
     expect(page.text()).not.toContain(CODE)
   })
@@ -189,7 +190,7 @@ describe('the trip', () => {
 
   it('shows somebody on the map, and everybody once there are two', async () => {
     const one = await openTrip(asGuest({ members: [{ ...HOST, position: at(40.72, -74) }, SAM] }))
-    expect(one.view.findAll('[data-test=person] button').map(words)).toEqual(['AAna, started the tripOn the mapShow'])
+    expect(one.view.findAll('[data-test=person] button.ody-list-row').map(words)).toEqual(['AAna, started the tripOn the mapShow'])
     expect(one.find('show-everyone').exists()).toBe(false)
     const two = await openTrip(asGuest({ members: [{ ...HOST, position: at(40.72, -74) }, { ...SAM, position: at(40.73, -74) }] }))
     expect(read(two.find('show-everyone'))).toBe('Show everyone')
@@ -563,5 +564,114 @@ describe('"My day"', () => {
     await page.settle()
     expect(page.find('my-day').exists()).toBe(true)
     expect(page.find('own-day').exists()).toBe(false)
+  })
+})
+
+describe('when somebody should not be there', () => {
+  const KIM = makeMember({ id: 'member-kim', displayName: 'Kim', isHost: false, isYou: false, position: at(40.72, -73.99) })
+  const guests = (kim: Partial<typeof KIM> = {}) => asGuest({ members: [HOST, SAM, { ...KIM, ...kim }] })
+  const hosts = (kim: Partial<typeof KIM> = {}, trip = {}) => asHost({ members: [makeMember(), { ...KIM, ...kim }], ...trip })
+  const kimPath = `${PATH}/members/member-kim`
+
+  it('aPersonIsReportedWithTwoTaps', async () => {
+    const page = await openTrip(guests(), { answers: { [`${kimPath}/reports`]: { trip: guests() }, [`${kimPath}/block`]: { trip: guests({ blocked: true, position: null }) } } })
+    await page.press('more', 1)
+    expect(words(page.find('sheet'))).toBe("KimReport KimAna started the trip and reads it. Kim isn't told.Block KimYou don't see each other on the map any more. Kim isn't told.")
+    await page.press('report')
+    expect(words(page.find('sheet'))).toBe('What is wrong with Kim?Ana reads it, and not who sent it.Unkind or threateningOffensive name or wordsNobody knows this personSomething else')
+    await page.press('reason-offensive')
+    expect(posts(page, `POST ${kimPath}/reports`)).toEqual([{ what: `POST ${kimPath}/reports`, body: { reason: 'offensive' } }])
+    expect(page.find('sheet').exists()).toBe(false)
+    expect(words(page.find('message'))).toBe('Ana sees this now.Block Kim')
+    await page.press('message-action')
+    await page.settle()
+    expect(posts(page, `PUT ${kimPath}/block`)).toHaveLength(1)
+    expect(read(page.view.findAll('[data-test=person]')[2]!)).toContain('Blocked')
+  })
+
+  it('stays open, and says so, when it did not get there', async () => {
+    const page = await openTrip(guests(), { answers: { [`${kimPath}/reports`]: new Error('offline') } })
+    await page.press('more', 1)
+    await page.press('report')
+    await page.press('reason-other')
+    expect(read(page.find('report-wrong'))).toBe("That didn't work. You seem to be offline.")
+    page.answers[`${kimPath}/reports`] = { trip: guests() }
+    await page.press('reason-other')
+    expect(page.find('sheet').exists()).toBe(false)
+  })
+
+  it('theOrganizerIsNotReportedToThemselves', async () => {
+    const page = await openTrip(guests())
+    await page.press('more', 0)
+    expect(page.find('report').exists()).toBe(false)
+    expect(words(page.find('write-to-us'))).toBe('Something wrong with Ana?Ana started the trip and would read a report. Write to us instead.')
+    expect(page.find('write-to-us').attributes('href')).toMatch(/^https:\/\/.+#contact$/)
+    expect(page.find('block').exists()).toBe(true)
+  })
+
+  it('blockedPeopleDoNotSeeEachOther, until it is taken back', async () => {
+    const page = await openTrip(guests({ blocked: true, position: null }), { answers: { [`${kimPath}/block`]: { trip: guests() } } })
+    await page.press('more', 1)
+    await page.press('unblock')
+    expect(posts(page, `DELETE ${kimPath}/block`)).toHaveLength(1)
+    expect(words(page.find('message'))).toBe('You and Kim see each other on the map again.')
+  })
+
+  it('theOrganizerIsToldWhatAndNotByWhom', async () => {
+    const page = await openTrip(hosts({ reports: ['offensive', 'spam'] }), { answers: { [`${kimPath}/reports`]: { trip: hosts() } } })
+    expect(words(page.find('message'))).toBe('Somebody reported Kim.Look')
+    expect(read(page.find('reported'))).toBe('Reported: offensive name or words, something else')
+    await page.press('message-action')
+    await page.settle()
+    expect(read(page.find('person-reported'))).toBe('Reported: offensive name or words, something else.')
+    expect(page.view.findAll('[data-test=sheet] .ody-option').map((o) => o.attributes('data-test'))).toEqual(['remove', 'keep', 'block'])
+    await page.press('keep')
+    expect(posts(page, `DELETE ${kimPath}/reports`)).toHaveLength(1)
+    expect(page.find('reported').exists()).toBe(false)
+    expect(page.find('sheet').exists()).toBe(false)
+  })
+
+  it('removingClosesTheInvite, theInviteOpensAgain', async () => {
+    const without = asHost({ members: [makeMember(), { ...SAM, isYou: false }], inviteOpen: false })
+    const page = await openTrip(asHost({ members: [makeMember(), { ...SAM, isYou: false }, KIM] }), { answers: { [kimPath]: { trip: without } } })
+    await page.press('more', 1)
+    await page.press('remove')
+    expect(words(page.find('sheet'))).toBe("Remove Kim from the trip?Kim's name and place on the map are deleted. The link lets nobody new in until you open it again.Keep KimRemove Kim")
+    page.answers[PATH] = { trip: without }
+    await page.press('question-yes')
+    await page.settle()
+    expect(posts(page, `DELETE ${kimPath}`)).toHaveLength(1)
+    expect(page.find('sheet').exists()).toBe(false)
+    expect(words(page.find('message'))).toBe('Kim is out of the trip.')
+    expect(page.find('invite-more').exists()).toBe(false)
+    expect(read(page.find('invite-closed'))).toBe('The link lets nobody new in. Let people join again')
+    page.answers[PATH] = { trip: { ...without, inviteOpen: true } }
+    await page.press('open-invite')
+    expect(posts(page, `PATCH ${PATH}`)).toEqual([{ what: `PATCH ${PATH}`, body: { inviteOpen: true } }])
+    expect(page.find('invite-more').exists()).toBe(true)
+  })
+
+  it('whoWasRemovedIsToldSo', async () => {
+    const page = await openTrip(guests())
+    page.answers[PATH] = failure(404, 'not_a_member')
+    await awayAndBack(page)
+    expect(read(page.view.get('h1'))).toBe("You're not in this trip any more")
+    expect(page.text()).toContain('Your name and your place on the map are deleted.')
+  })
+
+  it('aReportedDayIsTakenOffOrKept', async () => {
+    const guest = await openTrip(asGuest(), { answers: { [`${PATH}/plan/reports`]: { trip: asGuest() } } })
+    await guest.press('report-day')
+    expect(guest.find('reason-stranger').exists()).toBe(false)
+    await guest.press('reason-unkind')
+    expect(posts(guest, `POST ${PATH}/plan/reports`)).toEqual([{ what: `POST ${PATH}/plan/reports`, body: { reason: 'unkind' } }])
+    expect(words(guest.find('message'))).toBe('Ana sees this now.')
+
+    const host = await openTrip(asHost({ sharedPlan: planOf(STOPS, { reports: ['unkind'] }) }), { answers: { [`${PATH}/plan/reports`]: { trip: asHost() } } })
+    expect(words(host.find('message'))).toBe('Somebody reported the day.Look')
+    expect(read(host.find('day-reported'))).toBe('This day was reported: unkind or threatening. Take this day off the trip Keep it')
+    await host.press('reported-keep')
+    expect(posts(host, `DELETE ${PATH}/plan/reports`)).toHaveLength(1)
+    expect(host.find('day-reported').exists()).toBe(false)
   })
 })

@@ -5,7 +5,7 @@ import PlannerScreen from '~/components/PlannerScreen.vue'
 import TripScreen from '~/components/TripScreen.vue'
 import type { Trip } from '~/types/api'
 import { ANA, ART, DATE, DESIGN, KITCHEN, LISBON, makeHours, makeMember, makePlanLink, makeResponse, MARITIME, MARKET, onDates, SPRINGFIELDS } from '../fixtures'
-import { asGuest, asHost, CODE, PATH, planOf, routeTo, STOPS } from './tripPage'
+import { asGuest, asHost, CODE, PATH, planOf, routeTo, SAM, STOPS } from './tripPage'
 import { failure, NEVER, say, withList, type Page, type PageOptions } from './page'
 
 // Every screen there is, and how a person gets to it. `oneGlow.test.ts` opens them all. A new screen
@@ -41,6 +41,8 @@ const tripPage = (trip: Trip | Error): Pick<Screen, 'component' | 'props' | 'opt
 })
 
 /** The day on the trip is over, and it goes on until the 28th. */
+/** Somebody reported Sam, and somebody the day. */
+const REPORTED = { sharedPlan: planOf(undefined, { reports: ['unkind'] }), members: [makeMember(), { ...SAM, isYou: false, reports: ['offensive'] }] }
 const DAY_DONE: Partial<Trip> = { sharedPlan: planOf(STOPS.slice(0, 1)), lastDay: '2026-12-28', endsAt: '2026-12-29T05:00:00Z' }
 
 export const SCREENS: Screen[] = [
@@ -116,7 +118,7 @@ export const SCREENS: Screen[] = [
   { name: 'menu, signed in', open: async (p) => { await p.press('menu'); await p.press('sign-in-apple') }, glow: null, options: signsIn },
   { name: 'delete the account', open: async (p) => { await p.press('menu'); await p.press('sign-in-apple'); await p.press('delete-account') }, glow: null, options: signsIn },
   { name: 'sign in to start a trip', open: async (p) => { await withDay(p); await p.press('share'); await p.press('go-together') }, glow: null },
-  { name: 'the name of a trip', open: async (p) => { await withDay(p); await p.press('share'); await p.press('go-together'); await p.press('sign-in-google') }, glow: 'Start the trip', options: signsIn },
+  { name: 'the name of a trip', open: async (p) => { await withDay(p); await p.press('share'); await p.press('go-together'); await p.press('sign-in-google') }, glow: 'Agree and start the trip', options: signsIn },
   { name: 'trip', open: nothing, glow: 'Directions to the group', ...tripPage(asGuest()) },
   { name: 'trip, another stop', open: async (p) => { await p.view.findAll('[data-test=trip-stop] button')[2]!.trigger('click') }, glow: 'Directions to stop 3', ...tripPage(asGuest()) },
   { name: 'trip, the host is alone', open: nothing, glow: 'Send the invite', ...tripPage(asHost({ members: [makeMember()] })) },
@@ -126,13 +128,18 @@ export const SCREENS: Screen[] = [
   { name: 'leave the trip', open: (p) => p.press('leave'), glow: null, ...tripPage(asGuest()) },
   { name: 'end the trip', open: (p) => p.press('end'), glow: null, ...tripPage(asHost()) },
   { name: 'take the day off', open: (p) => p.press('take-off'), glow: null, ...tripPage(asHost()) },
+  { name: 'one of the people', open: (p) => p.press('more'), glow: null, ...tripPage(asHost()) },
+  { name: 'report the host', open: (p) => p.press('more'), glow: null, ...tripPage(asGuest()) },
+  { name: 'report the day', open: (p) => p.press('report-day'), glow: null, ...tripPage(asGuest()) },
+  { name: 'remove somebody', open: async (p) => { await p.press('more'); await p.press('remove') }, glow: null, ...tripPage(asHost()) },
+  { name: 'trip, a person and the day reported', open: nothing, glow: 'Directions to the group', ...tripPage(asHost(REPORTED)) },
   { name: 'the last day of the trip', open: (p) => p.press('change-last-day'), glow: 'Save', ...tripPage(asHost()) },
   { name: 'trip, between two days', open: nothing, glow: null, ...tripPage(asGuest(DAY_DONE)) },
   { name: 'trip, between two days, the host', open: nothing, glow: 'Plan the next day', ...tripPage(asHost(DAY_DONE)) },
   { name: 'trip, over', open: nothing, glow: 'Plan a day of my own', ...tripPage(asGuest({ over: true })) },
   { name: 'trip, over, the host', open: nothing, glow: 'Plan a day of my own', ...tripPage(asHost({ over: true })) },
   { name: 'trip, offline', open: nothing, glow: 'Try again', ...tripPage(new Error('offline')) },
-  { name: 'invite', open: nothing, glow: 'Join the trip', component: TripScreen, props: { code: 'K7M2PQ4T' }, options: { answers: { '/v1/trips/K7M2PQ4T/open': { open: true } } } },
+  { name: 'invite', open: nothing, glow: 'Agree and join', component: TripScreen, props: { code: 'K7M2PQ4T' }, options: { answers: { '/v1/trips/K7M2PQ4T/open': { open: true } } } },
   { name: 'dead invite', open: nothing, glow: 'Plan a day of my own', component: TripScreen, props: { code: 'K7M2PQ4T' }, options: { answers: { '/v1/trips/K7M2PQ4T/open': failure(404, 'trip_not_found') } } },
 ]
 

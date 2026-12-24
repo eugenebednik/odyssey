@@ -3,6 +3,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import AppIcon from '~/components/AppIcon.vue'
 import SharingSwitch from '~/components/SharingSwitch.vue'
 import { focusOn, reveal } from '~/composables/useFocus'
+import { reported } from '~/lib/reports'
 import { personPin, stopPin } from '~/lib/tripScene'
 import { usePlannerStore } from '~/stores/planner'
 import { useTripStore } from '~/stores/trip'
@@ -75,6 +76,8 @@ const problem = computed(() => {
 })
 
 const onMap = (member: TripMember) => member.position !== null
+const state = (member: TripMember) => (member.blocked ? 'Blocked' : onMap(member) ? 'On the map' : 'Not on the map')
+const dayReported = computed(() => reported(trip.value.sharedPlan?.reports))
 // It happens by itself, and what said "on the map" a moment ago is not there any more.
 watch(() => trips.over, (over) => {
   if (over) planner.announcement = 'The trip is over. Nobody is on the map any more.'
@@ -158,13 +161,17 @@ defineExpose({ showStop })
           <!-- Somebody who is not on the map cannot be shown there, so they are no button. -->
           <component :is="onMap(member) ? 'button' : 'div'" :type="onMap(member) ? 'button' : undefined" class="ody-list-row" v-on="onMap(member) ? { click: () => $emit('person', member.id) } : {}">
             <i class="ody-face" :class="{ 'is-on': onMap(member) }" aria-hidden="true">{{ [...member.displayName.trim()][0]?.toUpperCase() ?? '?' }}</i>
-            <span>{{ member.displayName }}{{ member.isYou ? ' (you)' : '' }}{{ member.isHost ? ', started the trip' : '' }}<small>{{ onMap(member) ? 'On the map' : 'Not on the map' }}</small></span>
+            <span>{{ member.displayName }}{{ member.isYou ? ' (you)' : '' }}{{ member.isHost ? ', started the trip' : '' }}<small>{{ state(member) }}</small><small v-if="member.reports?.length" class="ody-warn" data-test="reported">Reported: {{ reported(member.reports) }}</small></span>
             <em v-if="onMap(member)">Show</em>
           </component>
+          <button v-if="!member.isYou && !trips.over" type="button" class="ody-more" :aria-label="`More about ${member.displayName}`" data-test="more" @click="trips.openPerson(member.id)"><AppIcon name="more" /></button>
         </li>
       </ul>
       <template v-if="!alone && !trips.over">
-        <button type="button" class="ody-link" data-test="invite-more" @click="$emit('invite')"><AppIcon name="plus" small />Invite more people</button>
+        <button v-if="trips.inviteOpen" type="button" class="ody-link" data-test="invite-more" @click="$emit('invite')"><AppIcon name="plus" small />Invite more people</button>
+        <p v-else-if="trip.youAreHost" class="ody-sub" data-test="invite-closed">
+          The link lets nobody new in. <button type="button" class="ody-inline" data-test="open-invite" @click="trips.openInvite()">Let people join again</button>
+        </p>
         <label v-if="link" class="ody-next-link">
           <span class="ody-label">Copy this link and send it:</span>
           <input ref="linkEl" class="ody-input" readonly :value="link" data-test="invite-link" @focus="($event.target as HTMLInputElement).select()">
@@ -178,6 +185,11 @@ defineExpose({ showStop })
 
     <section v-if="trips.stopRows.length > 0" class="ody-group">
       <div class="ody-trip-head"><h2 class="ody-h3">{{ dayTitle }}</h2></div>
+      <div v-if="dayReported" class="ody-problem ody-day-reported" data-test="day-reported">
+        <p>This day was reported: {{ dayReported }}.</p>
+        <button type="button" class="ody-link" data-test="reported-take-off" @click="planner.openSheet('removePlan')">Take this day off the trip</button>
+        <button type="button" class="ody-link" data-test="reported-keep" @click="trips.dismissReports(null)">Keep it</button>
+      </div>
       <ol class="ody-list ody-trip-day">
         <li
           v-for="row in trips.stopRows" :key="row.index" :data-stop="stopPin(row.index)" :class="{ 'is-hot': hot === stopPin(row.index) }" data-test="trip-stop"
@@ -194,6 +206,7 @@ defineExpose({ showStop })
     <div class="ody-trip-out">
       <button v-if="!trip.youAreHost && !ownDay && !trips.over" type="button" class="ody-link" data-test="own-day" @click="$emit('leave')">Plan a day of my own</button>
       <button v-if="trips.canTakeOff" type="button" class="ody-link" data-test="take-off" @click="planner.openSheet('removePlan')">Take this day off the trip</button>
+      <button v-if="trips.plan && !trip.youAreHost && !trips.canTakeOff && !trips.over" type="button" class="ody-link" data-test="report-day" @click="planner.openSheet('reportDay')">Report this day</button>
       <button v-if="trip.youAreHost" type="button" class="ody-link" data-test="end" @click="planner.openSheet('endTrip')">End the trip for everyone</button>
       <button v-else type="button" class="ody-link" data-test="leave" @click="planner.openSheet('leaveTrip')">Leave the trip</button>
     </div>
@@ -215,6 +228,13 @@ defineExpose({ showStop })
 .ody-until { margin: 0.375rem 0; }
 .ody-people > .is-hot, .ody-trip-day > .is-hot { background: rgba(145, 132, 217, 0.1); box-shadow: -8px 0 rgba(145, 132, 217, 0.1), 8px 0 rgba(145, 132, 217, 0.1); }
 .ody-people .ody-list-row, .ody-trip-day .ody-list-row { gap: 0.75rem; min-height: 3.375rem; }
+.ody-people > li { display: flex; align-items: center; }
+.ody-people .ody-list-row { flex: 1; min-width: 0; }
+.ody-more { flex: none; display: grid; place-items: center; width: 44px; height: 44px; margin-right: -0.625rem; border-radius: 12px; color: var(--ody-text-3); }
+.ody-more:hover { background: rgba(233, 233, 237, 0.07); }
+.ody-people small.ody-warn { color: var(--ody-warn); }
+.ody-day-reported { margin: 0.25rem 0 0.375rem; }
+.ody-day-reported > .ody-link { margin-right: 1.125rem; }
 .ody-people div.ody-list-row:hover { color: var(--ody-text); }
 .ody-people span, .ody-trip-day span { overflow-wrap: anywhere; }
 .ody-people em { font-style: normal; font-size: 0.875rem; font-weight: 500; color: var(--ody-accent-400); }

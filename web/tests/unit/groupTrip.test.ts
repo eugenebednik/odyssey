@@ -2675,3 +2675,56 @@ describe('signing out leaves nothing behind for the next person', () => {
     }
   })
 })
+
+describe('reports, blocks and removals', () => {
+  const reported = (reasons: string[]): Partial<Trip> => ({ members: [makeMember(), { ...BEN, reports: reasons }] })
+
+  it('theOrganizerIsToldWhatAndNotByWhom: each report once, a new reason again', async () => {
+    const t = await hosting()
+    t.server.trip.members = reported(['offensive']).members!
+    await t.tick()
+    await t.tick()
+    expect(t.texts().filter((text) => text.includes('reported'))).toEqual(['Somebody reported Ben.'])
+    t.server.trip.members = reported(['offensive', 'unkind']).members!
+    await t.tick()
+    expect(t.texts().filter((text) => text.includes('reported'))).toHaveLength(2)
+  })
+
+  it('nobody else is told, whatever an answer says', async () => {
+    const t = await guest()
+    t.server.trip.members = t.server.trip.members.map((m) => ({ ...m, reports: ['unkind'] }))
+    await t.tick()
+    expect(t.texts().some((text) => text.includes('reported'))).toBe(false)
+  })
+
+  it('whoWasRemovedIsToldSo, and is off the map at once', async () => {
+    const t = await onTheMap()
+    t.trip.leaveView()
+    t.api.trip.mockImplementation(fails('not_a_member', 404))
+    t.api.putPosition.mockImplementation(fails('not_a_member', 404))
+    await t.tick()
+    expect([t.trip.trip.value, t.watching(), t.passes.size, t.texts().at(-1)]).toEqual([null, 0, 0, "You're not in the group trip any more."])
+    expect(t.trip.removed.value).toBe(true)
+  })
+
+  it('a report that did not get there can be sent again', async () => {
+    const t = await guest()
+    const report = vi.fn(offline as () => Promise<TripAnswer>)
+    Object.assign(t.api, { report })
+    const ana = t.trip.host.value!
+    expect(await t.trip.report(ana, 'unkind')).toBe(false)
+    expect(t.trip.canRetry.value).toBe(true)
+    report.mockImplementation(async () => t.answer())
+    await t.trip.retry()
+    expect(report).toHaveBeenLastCalledWith(CODE, 'pass-guest', ana.id, 'unkind')
+    expect(t.trip.error.value).toBeNull()
+  })
+
+  it('an old server says nothing about the invite: it is open', async () => {
+    const t = await hosting()
+    expect(t.trip.inviteOpen.value).toBe(true)
+    t.server.trip.inviteOpen = false
+    await t.tick()
+    expect(t.trip.inviteOpen.value).toBe(false)
+  })
+})

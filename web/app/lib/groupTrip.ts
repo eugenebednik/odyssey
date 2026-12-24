@@ -1,5 +1,5 @@
 import { computed, ref, shallowReactive, shallowRef } from 'vue'
-import type { Account, MemberRoute, TravelMode, Trip, TripAnswer, TripMember, TripPlan, TripResponse, TripStop } from '~/types/api'
+import type { Account, MemberRoute, ReportReason, TravelMode, Trip, TripAnswer, TripMember, TripPlan, TripResponse, TripStop } from '~/types/api'
 import { directionsUrl, roughDistance, travelText, unitFor, type Units } from '~/utils/format'
 import { datePart, formatClock, formatClockRange, formatDate, hasPassed, isTimeZone, joinLocalTime, timePart, toLocalTime, tomorrowMorning, type TimeFormat } from '~/utils/time'
 import type { ApiClient } from './apiClient'
@@ -40,7 +40,7 @@ export interface KnownTrip {
 export interface TripDeps {
   api: Pick<ApiClient,
     'signIn' | 'signOut' | 'me' | 'deleteAccount' | 'isSignedIn' | 'signInProviders' | 'loadSignInProviders' |
-    'createTrip' | 'changeLastDay' | 'myTrips' | 'joinTrip' | 'tripIsOpen' | 'trip' | 'putPosition' | 'stopSharing' | 'leaveTrip' | 'endTrip' |
+    'createTrip' | 'changeLastDay' | 'report' | 'dismissReports' | 'setBlocked' | 'removeMember' | 'openInvite' | 'myTrips' | 'joinTrip' | 'tripIsOpen' | 'trip' | 'putPosition' | 'stopSharing' | 'leaveTrip' | 'endTrip' |
     'sharePlan' | 'unsharePlan' | 'memberRoute'>
   /** Starts a continuous fix; returns a function that stops it. */
   watchPosition: (onFix: (fix: Fix) => void, onError: (err: unknown) => void) => () => void
@@ -77,6 +77,8 @@ export interface TripDeps {
   forgetDay: () => void
   /** Shows a trip's page. */
   visit?: (code: string) => void
+  /** Shows what was reported: a person, or with null the day. */
+  lookInto?: (code: string, memberId: string | null) => void
   setInterval: (fn: () => void, ms: number) => number
   clearInterval: (handle: number) => void
   setTimeout: (fn: () => void, ms: number) => number
@@ -149,7 +151,7 @@ interface Seat {
 const newSeat = (code: string, pass: string): Seat => shallowReactive({ code, pass, sending: null, withdrawing: null, stuck: false })
 
 /** What there is to say about something this person did, and the way to take it back. */
-interface Said { text: string; undo?: () => void }
+interface Said { text: string; undo?: () => void; action?: Message['action'] }
 
 /** What went wrong, and what it was about: only the same thing working again makes it old news. */
 interface Trouble {
@@ -182,6 +184,8 @@ const says = (err: unknown, ...codes: string[]) => err instanceof ApiError && co
 const isEnded = (err: unknown) => says(err, 'trip_ended')
 /** The pass opens nothing any more: the trip is gone, or this person is no longer in it. */
 const isOut = (err: unknown) => says(err, 'trip_not_found', 'not_a_member')
+/** The pass is good and the trip goes on, but they are not in it. With a 401 it is the pass that is bad. */
+const isRemoved = (err: unknown) => says(err, 'not_a_member') && (err as ApiError).status === 404
 
 export function createGroupTrip(deps: TripDeps) {
   const account = ref<Account | null>(null)
@@ -219,6 +223,8 @@ export function createGroupTrip(deps: TripDeps) {
   const dead = ref(false)
   /** The trip that is gone was still going on, so it was the host who ended it. */
   const endedByHost = ref(false)
+  /** The trip goes on, without this person: the host has removed them, or they have left it on another device. */
+  const removed = ref(false)
   /** A link is being looked into: who this is, and whether they are in the trip already. */
   const opening = ref(false)
   /** The trip's own page is on screen. Leaving it leaves the trip running. */
@@ -280,6 +286,10 @@ export function createGroupTrip(deps: TripDeps) {
   })
   /** Everyone with something worth drawing — the map shows nothing for the rest. */
   const pins = computed(() => members.value.filter((m) => m.position !== null))
+  /** Whoever started the trip, and reads what is reported. */
+  const host = computed(() => trip.value?.members.find((m) => m.isHost) ?? null)
+  /** After somebody was removed the link lets nobody new in, until the host opens it again. */
+  const inviteOpen = computed(() => trip.value?.inviteOpen !== false)
   const you = computed(() => trip.value?.members.find((m) => m.isYou) ?? null)
   /** What the name field of an invite starts with. */
   const inviteName = computed(() => account.value?.displayName ?? '')
@@ -434,7 +444,7 @@ export function createGroupTrip(deps: TripDeps) {
   /** That the trip is gone, or over, is news and not a failed request, whatever was asked. False = it is something else. */
   function isNews(err: unknown, code: string, counts = true): boolean {
     if (isEnded(err)) noteEnded(code, counts)
-    else if (isOut(err)) noteGone(code, counts)
+    else if (isOut(err)) noteGone(code, counts, isRemoved(err))
     else if (says(err, 'trip_over')) void (seat.value?.code === code && atTheEnd())
     else return false
     return true
@@ -516,14 +526,29 @@ export function createGroupTrip(deps: TripDeps) {
       dropRoute()
     }
     const news = [off, mine ? said?.text : changed ? dayNews(next, before) : null, next.lastDay !== null && next.lastDay !== before?.lastDay ? `The last day is now ${formatDate(next.lastDay)}.` : null]
-    if (before !== null && news.some(Boolean)) tell(news.filter(Boolean).join(' '), mine && said?.undo ? { undo: said.undo, seconds: UNDO_SECONDS } : {})
+    if (before !== null && news.some(Boolean)) tell(news.filter(Boolean).join(' '), mine && (said?.undo || said?.action) ? { undo: said.undo, action: said.action, seconds: UNDO_SECONDS } : {})
     if (ended && wasOnMap && !viewing.value) tell(OFF_AT_THE_END)
+    tellReports(next)
     const waited = silent
     silent = false
     unconfirmed = false
     waking = null
     keepRoute()
     if (waited) resumeSharing()
+  }
+
+  /** What the host has been told of already, so that each report is said once, also by the first answer after a reload. */
+  const toldReports = new Set<string>()
+  function tellReports(of: Trip): void {
+    if (!of.youAreHost) return
+    const about: [id: string | null, name: string, reasons: string[]][] = [
+      [null, 'the day', of.sharedPlan?.reports ?? []], ...of.members.map((m): [string, string, string[]] => [m.id, m.displayName, m.reports ?? []]),
+    ]
+    for (const [id, name, reasons] of about) {
+      const news = reasons.map((reason) => `${of.code} ${id} ${reason}`).filter((one) => !toldReports.has(one))
+      news.forEach((one) => toldReports.add(one))
+      if (news.length > 0) tell(`Somebody reported ${name}.`, { seconds: null, action: { label: 'Look', run: () => deps.lookInto?.(of.code, id) } })
+    }
   }
 
   /** The new pass counts whatever else is in the answer. Not after leaving or signing out: then there is none here any more. */
@@ -796,6 +821,7 @@ export function createGroupTrip(deps: TripDeps) {
     joining.value = null
     dead.value = false
     endedByHost.value = false
+    removed.value = false
     const again = () => open(code)
     const counts = () => seq === opens
     const since = breaks
@@ -886,6 +912,7 @@ export function createGroupTrip(deps: TripDeps) {
     // Opening somebody else's trip, the first question is "where am I supposed to be?" — so it
     // is answered without waiting for a refresh tick or a tap.
     keepRoute()
+    tellReports(next)
     if (old && !away) void refresh()
   }
 
@@ -1041,6 +1068,33 @@ export function createGroupTrip(deps: TripDeps) {
     await change((held) => deps.api.unsharePlan(held.code, held.pass), unsharePlan, { text: 'The day was taken off the trip.' })
   }
 
+  /** To the person who started the trip. Null = the day on it. False = it did not get there. */
+  function report(member: TripMember | null, reason: ReportReason): Promise<boolean> {
+    const said = {
+      text: `${host.value?.displayName ?? 'Whoever started the trip'} sees this now.`,
+      ...(member && !member.blocked ? { action: { label: `Block ${member.displayName}`, run: () => void setBlocked(member, true) } } : {}),
+    }
+    return change((held) => deps.api.report(held.code, held.pass, member?.id ?? null, reason), () => report(member, reason).then(() => {}), said)
+  }
+
+  /** The host has looked at it, and everything is fine. */
+  function dismissReports(member: TripMember | null): Promise<boolean> {
+    return change((held) => deps.api.dismissReports(held.code, held.pass, member?.id ?? null), () => dismissReports(member).then(() => {}))
+  }
+
+  function setBlocked(member: TripMember, blocked: boolean): Promise<boolean> {
+    const text = blocked ? `You and ${member.displayName} don't see each other on the map any more.` : `You and ${member.displayName} see each other on the map again.`
+    return change((held) => deps.api.setBlocked(held.code, held.pass, member.id, blocked), () => setBlocked(member, blocked).then(() => {}), { text })
+  }
+
+  function removeMember(member: TripMember): Promise<boolean> {
+    return change((held) => deps.api.removeMember(held.code, held.pass, member.id), () => removeMember(member).then(() => {}), { text: `${member.displayName} is out of the trip.` })
+  }
+
+  function openInvite(): Promise<boolean> {
+    return change((held) => deps.api.openInvite(held.code, held.pass), () => openInvite().then(() => {}), { text: 'The link lets people in again.' })
+  }
+
   /** Something the person changes in a trip, as a rule the open one. The answer is the trip as it is now. */
   async function change(ask: (held: Seat) => Promise<TripAnswer>, again: () => Promise<void>, said: Said | null = null, held = seat.value): Promise<boolean> {
     if (!held) return false
@@ -1191,17 +1245,19 @@ export function createGroupTrip(deps: TripDeps) {
     // Of one that was over, or that nothing is known of, nobody can say that it was the host.
     endedByHost.value = known !== undefined && !isOver(known)
     // Its page has nothing else to show; anywhere else the message is enough.
+    removed.value = false
     dead.value = viewing.value
     if (wasOpen || !viewing.value) tell(endedByHost.value ? 'The host ended this trip.' : 'This trip has ended.', { seconds: null })
   }
 
   /** The link leads nowhere any more, and nobody can say why. */
-  function noteGone(code: string, counts = true): void {
+  function noteGone(code: string, counts = true, goesOnWithoutThem = false): void {
     forgetTrip(code)
     if (!counts) return
     endedByHost.value = false
+    removed.value = goesOnWithoutThem
     dead.value = viewing.value
-    if (!viewing.value) tell('Your group trip is over.')
+    if (!viewing.value) tell(goesOnWithoutThem ? "You're not in the group trip any more." : 'Your group trip is over.', goesOnWithoutThem ? { seconds: null } : {})
   }
 
   /** The others see this person, as far as this page knows. */
@@ -1589,9 +1645,9 @@ export function createGroupTrip(deps: TripDeps) {
     account, trip, myTrips, trips, running, alsoIn, sharing, wanted, switching, switchState, seenUntil, busy, error, errorAbout, canRetry, joining, inviteName, dead, endedByHost, opening, viewing, providers,
     route, routing, mode, left,
     // derived
-    isSignedIn, isOnMap, over, isOver, members, pins, you, plan, clockThere, nextIndex, cardIndex, dayDone, awaitsNextDay, nextWhen, canGoOn, lastDaysWith, card, stopRows, canTakeOff, routePath,
+    isSignedIn, isOnMap, over, isOver, members, pins, you, plan, clockThere, nextIndex, cardIndex, dayDone, awaitsNextDay, nextWhen, canGoOn, lastDaysWith, card, stopRows, canTakeOff, routePath, host, inviteOpen, removed,
     // events
-    signIn, restore, loadMyTrips, signOut, forgetPerson, deleteAccount, create, createAround, changeLastDay, open, isOpen, join, leave, rejoin, end, leaveView, sharePlan, unsharePlan,
+    signIn, restore, loadMyTrips, signOut, forgetPerson, deleteAccount, create, createAround, changeLastDay, open, isOpen, join, leave, rejoin, end, leaveView, sharePlan, unsharePlan, report, dismissReports, setBlocked, removeMember, openInvite,
     showStop, setMode, keepRoute, startSharing, stopSharing, offScreen, backOnScreen, permissionChanged, refresh, retry, dismissError,
   }
 }

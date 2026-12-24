@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import AgreeLine from '~/components/AgreeLine.vue'
 import ChoiceSheet from '~/components/ChoiceSheet.vue'
 import LastDayField from '~/components/LastDayField.vue'
 import { useLeaveSheet } from '~/composables/usePages'
@@ -60,7 +61,8 @@ async function submit() {
       <p v-if="trips.error" class="ody-wrong" role="alert" data-test="trip-wrong">I couldn't start the trip. {{ trips.error }}</p>
     </form>
     <template #foot>
-      <button type="submit" form="ody-trip-form" class="btn glow" :aria-disabled="busy || undefined" data-test="trip-start">{{ busy ? 'Starting the trip…' : 'Start the trip' }}</button>
+      <button type="submit" form="ody-trip-form" class="btn glow" :aria-disabled="busy || undefined" data-test="trip-start">{{ busy ? 'Starting the trip…' : 'Agree and start the trip' }}</button>
+      <AgreeLine by="starting it" />
     </template>
   </ChoiceSheet>
 </template>
