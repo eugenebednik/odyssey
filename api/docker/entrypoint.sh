@@ -1,6 +1,6 @@
 #!/bin/sh
-# One process runs in the container: FrankenPHP, started by Laravel Octane. It answers HTTP and
-# keeps the application booted in its workers.
+# FrankenPHP, started by Laravel Octane, answers HTTP and keeps the application booted in its workers.
+# Beside it runs `trips:watch`, which erases old positions.
 set -e
 
 if [ -z "$APP_KEY" ]; then
@@ -22,6 +22,10 @@ php artisan route:cache >/dev/null
 if [ -n "$DATABASE_URL" ] || [ -n "$DB_HOST" ]; then
     if php artisan migrate --force --no-interaction; then
         echo "odyssey: schema is up to date" >&2
+        # Beside the server: erases the positions nobody is shown any more, every minute, and keeps the
+        # machine awake until the last one is gone. It ends once a day, or when something is wrong with
+        # it, and is started again.
+        (while :; do php artisan trips:watch >/dev/null || true; sleep 10; done) &
     else
         echo "odyssey: MIGRATIONS FAILED — starting anyway; group trips and accounts will not work" >&2
     fi

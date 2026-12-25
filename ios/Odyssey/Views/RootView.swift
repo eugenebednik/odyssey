@@ -39,6 +39,7 @@ struct RootView: View {
         .animation(.easeOut(duration: 0.22), value: page)
         .environment(\.windowFrame, window)
         .environment(\.presses, presses)
+        .environment(\.legalTexts, legal)
         .environment(\.openPage) { page in
             planner.closeSheet()
             self.page = page
@@ -46,6 +47,7 @@ struct RootView: View {
         .sheet(isPresented: Binding(get: { planner.sheet != nil }, set: { if !$0 { planner.closeSheet() } })) {
             ChoiceSheets(app: app, signIn: signIn, sheet: planner.sheet ?? lastSheet)
                 .environment(\.windowFrame, window)
+                .environment(\.legalTexts, legal)
                 .environment(\.openPage) { page in
                     planner.closeSheet()
                     self.page = page
@@ -160,11 +162,20 @@ enum InfoPage: String, CaseIterable, Identifiable {
     }
 }
 
+private struct LegalTextsKey: EnvironmentKey {
+    static let defaultValue: LegalModel? = nil
+}
+
 private struct OpenPageKey: EnvironmentKey {
     static let defaultValue: @MainActor (InfoPage) -> Void = { _ in }
 }
 
 extension EnvironmentValues {
+    /// For what a sheet shows of them itself: leaving it would lose what was typed there.
+    var legalTexts: LegalModel? {
+        get { self[LegalTextsKey.self] }
+        set { self[LegalTextsKey.self] = newValue }
+    }
     var openPage: @MainActor (InfoPage) -> Void {
         get { self[OpenPageKey.self] }
         set { self[OpenPageKey.self] = newValue }

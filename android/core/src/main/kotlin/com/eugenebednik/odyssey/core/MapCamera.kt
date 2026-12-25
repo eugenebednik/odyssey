@@ -93,19 +93,27 @@ data class MapPadding(val top: Double = 0.0, val bottom: Double = 0.0, val leadi
 
     /**
      * The padding to fit points with: more than the free area itself, so that the pins, which stand
-     * 42 dp above their place, are in it whole.
+     * 42 dp above their place, are in it whole. Where that leaves next to nothing, as with very large
+     * text, it fits as if there were a little: some of the points lie behind the sheet then, but a day in
+     * one town does not show a whole continent.
      */
     fun forFitting(size: MapSize): MapPadding {
         val width = size.width - leading - trailing
         val height = size.height - top - bottom
         val side = min(70.0, max(28.0, width * 0.08))
-        return MapPadding(
-            top = top + min(72.0, 42 + height * 0.05), bottom = bottom + min(48.0, max(20.0, height * 0.08)),
-            leading = leading + side, trailing = trailing + side,
-        )
+        val above = top + max(20.0, min(72.0, 42 + height * 0.05))
+        val below = bottom + min(48.0, max(20.0, height * 0.08))
+        fun missing(above: Double, below: Double) = max(0.0, LEAST_ROOM - (size.height - above - below))
+        val lower = max(0.0, below - missing(above, below))
+        return MapPadding(top = max(0.0, above - missing(above, lower)), bottom = lower, leading = leading + side, trailing = trailing + side)
     }
 
+    fun hasRoom(size: MapSize): Boolean = size.height - top - bottom >= LEAST_ROOM
+
     companion object {
+        /** With less of its height than this there is no map to speak of. */
+        private const val LEAST_ROOM = 96.0
+
         /**
          * What is left of the map beside the things that lie over it (the sheet or the column, the
          * step bar), from their real rectangles: they are as high and as wide as their content and
@@ -147,6 +155,7 @@ class MapCameraModel {
         private set
 
     private var scene: MapScene? = null
+    private var hadRoom = true
 
     /** Call whenever the scene changes; null = there is no map now. */
     fun show(next: MapScene?) {
@@ -163,9 +172,14 @@ class MapCameraModel {
         }
     }
 
-    /** The free part of the map has another size: the sheet was pulled, the phone was turned. */
-    fun freeAreaChanged() {
-        if (!hasPannedAway) showAll()
+    /**
+     * The free part of the map has another size: the sheet was pulled, the phone was turned. Once there is
+     * room after there was none, everything is shown whatever happened to the map meanwhile.
+     */
+    fun freeAreaChanged(hasRoom: Boolean = true) {
+        val isBack = hasRoom && !hadRoom
+        hadRoom = hasRoom
+        if (isBack || !hasPannedAway) showAll()
     }
 
     /** A gesture (not the app's own animation) moved the camera. */

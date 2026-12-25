@@ -7,6 +7,8 @@ import type { Sheet } from '~/lib/trail'
 // fetched and waited for again on the next page.
 const ShareSheet = lazy(() => import('~/components/ShareSheet.vue'))
 const MenuSheet = lazy(() => import('~/components/MenuSheet.vue'))
+const PersonSheet = lazy(() => import('~/components/PersonSheet.vue'))
+const ReportSheet = lazy(() => import('~/components/ReportSheet.vue'))
 const TripSheet = lazy(() => import('~/components/TripSheet.vue'))
 const SHEETS: Record<Sheet, Component> = {
   where: lazy(() => import('~/components/WhereSheet.vue')),
@@ -21,7 +23,9 @@ const SHEETS: Record<Sheet, Component> = {
   menu: MenuSheet, deleteAccount: MenuSheet,
   lastDay: lazy(() => import('~/components/LastDaySheet.vue')),
   // Questions asked once, before something in a trip that others would notice.
-  leaveTrip: TripSheet, endTrip: TripSheet, removePlan: TripSheet,
+  leaveTrip: TripSheet, endTrip: TripSheet, removePlan: TripSheet, removePerson: TripSheet,
+  // Somebody who should not be in the trip, or a day that should not.
+  person: PersonSheet, report: ReportSheet, reportDay: ReportSheet,
 }
 </script>
 

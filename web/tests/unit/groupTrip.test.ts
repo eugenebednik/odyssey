@@ -3,7 +3,7 @@ import { ApiError } from '~/lib/apiClient'
 import { ref } from 'vue'
 import { createGroupTrip, FIRST_FIX_DEADLINE_MS, LOST_AFTER_MS, REFRESH_INTERVAL_MS, type KnownTrip, type TripDeps } from '~/lib/groupTrip'
 import type { Message, PermissionState } from '~/lib/planner'
-import type { Account, MemberRoute, SharedPlan, Trip, TripAnswer, TripMember, TripPlan } from '~/types/api'
+import type { Account, AppleConfirmation, MemberRoute, SharedPlan, Trip, TripAnswer, TripMember, TripPlan } from '~/types/api'
 import { ANA, DATE, LISBON_ZONE, makeMember, makeTrip, NEW_YORK_ZONE, SOHO } from '../fixtures'
 
 const CODE = 'K7M2PQ4T'
@@ -99,15 +99,15 @@ function setup(options: Options = {}) {
     },
     signInProviders: ['apple', 'google'] as ('apple' | 'google')[],
     loadSignInProviders: vi.fn(async (): Promise<('apple' | 'google')[]> => api.signInProviders),
-    signIn: vi.fn(async (): Promise<Account> => {
+    signIn: vi.fn(async (): Promise<{ account: Account }> => {
       api.isSignedIn = true
-      return ANA
+      return { account: ANA }
     }),
     signOut: vi.fn(() => {
       api.isSignedIn = false
     }),
     me: vi.fn(async () => ({ account: ANA })),
-    deleteAccount: vi.fn(async (_passes: string[]) => {}),
+    deleteAccount: vi.fn(async (_passes: string[], _apple?: AppleConfirmation) => true),
     createTrip: vi.fn(async (_name: string, _lastDay: string, _timeZone: string) => ({ ...answer(), tripToken: 'pass-host' })),
     changeLastDay: vi.fn(async (code: string, _pass: string, lastDay: string, _timeZone: string) => {
       server.find(code).lastDay = lastDay
@@ -1119,6 +1119,24 @@ describe('starting a trip', () => {
     await t.trip.retry()
     expect(t.api.createTrip).toHaveBeenLastCalledWith('Museums with Ben', '2026-12-28', NEW_YORK_ZONE)
     expect(t.trip.plan.value).toEqual(DAY)
+  })
+
+  it.each([
+    ['no connection', offline],
+    ['that trip has ended', ended],
+  ])('whatWentWrongInAnotherTripIsNotSaidInThisOne: %s', async (_, wrong) => {
+    const t = await hosting()
+    let answer = () => {}
+    t.api.sharePlan.mockImplementationOnce(() => new Promise<never>((_, no) => { answer = () => void wrong().catch(no) }))
+    const sent = t.trip.sharePlan('SoHo', DAY)
+    t.api.trip.mockResolvedValue({ trip: makeTrip({ code: 'AAAABBBB', name: 'The other one' }) })
+    t.passes.set('AAAABBBB', 'pass-other')
+    await t.trip.open('AAAABBBB')
+    answer()
+    expect(await sent).toBe(false)
+    expect(t.trip.trip.value?.name).toBe('The other one')
+    expect(t.trip.error.value).toBeNull()
+    expect(t.trip.dead.value).toBe(false)
   })
 
   it('draws only those with something to draw', async () => {
@@ -2631,7 +2649,7 @@ describe('signing out leaves nothing behind for the next person', () => {
     // Joined before signing in: only the pass says that this is the same person.
     t.passes.set('AAAA2222', 'pass-old')
     await t.trip.deleteAccount()
-    expect(t.api.deleteAccount.mock.calls).toEqual([[['pass-host', 'pass-old']]])
+    expect(t.api.deleteAccount.mock.calls).toEqual([[['pass-host', 'pass-old'], undefined]])
     // The server does all of it in one step. There is nothing left to leave.
     expect([t.api.leaveTrip, t.api.stopSharing].flatMap((call) => call.mock.calls)).toEqual([])
     expect([t.trip.account.value, t.trip.trip.value, t.passes.size, t.last(), t.trip.running.value, t.timers.size, t.texts()]).toEqual([null, null, 0, null, null, 0, []])
@@ -2673,5 +2691,58 @@ describe('signing out leaves nothing behind for the next person', () => {
       expect([t.trip.trip.value?.code, t.passes.size, t.last()?.code]).toEqual([CODE, 2, CODE])
       expect(t.deps.forgetDay).not.toHaveBeenCalled()
     }
+  })
+})
+
+describe('reports, blocks and removals', () => {
+  const reported = (reasons: string[]): Partial<Trip> => ({ members: [makeMember(), { ...BEN, reports: reasons }] })
+
+  it('theOrganizerIsToldWhatAndNotByWhom: each report once, a new reason again', async () => {
+    const t = await hosting()
+    t.server.trip.members = reported(['offensive']).members!
+    await t.tick()
+    await t.tick()
+    expect(t.texts().filter((text) => text.includes('reported'))).toEqual(['Somebody reported Ben.'])
+    t.server.trip.members = reported(['offensive', 'unkind']).members!
+    await t.tick()
+    expect(t.texts().filter((text) => text.includes('reported'))).toHaveLength(2)
+  })
+
+  it('nobody else is told, whatever an answer says', async () => {
+    const t = await guest()
+    t.server.trip.members = t.server.trip.members.map((m) => ({ ...m, reports: ['unkind'] }))
+    await t.tick()
+    expect(t.texts().some((text) => text.includes('reported'))).toBe(false)
+  })
+
+  it('whoWasRemovedIsToldSo, and is off the map at once', async () => {
+    const t = await onTheMap()
+    t.trip.leaveView()
+    t.api.trip.mockImplementation(fails('not_a_member', 404))
+    t.api.putPosition.mockImplementation(fails('not_a_member', 404))
+    await t.tick()
+    expect([t.trip.trip.value, t.watching(), t.passes.size, t.texts().at(-1)]).toEqual([null, 0, 0, "You're not in the group trip any more."])
+    expect(t.trip.removed.value).toBe(true)
+  })
+
+  it('a report that did not get there can be sent again', async () => {
+    const t = await guest()
+    const report = vi.fn(offline as () => Promise<TripAnswer>)
+    Object.assign(t.api, { report })
+    const ana = t.trip.host.value!
+    expect(await t.trip.report(ana, 'unkind')).toBe(false)
+    expect(t.trip.canRetry.value).toBe(true)
+    report.mockImplementation(async () => t.answer())
+    await t.trip.retry()
+    expect(report).toHaveBeenLastCalledWith(CODE, 'pass-guest', ana.id, 'unkind')
+    expect(t.trip.error.value).toBeNull()
+  })
+
+  it('an old server says nothing about the invite: it is open', async () => {
+    const t = await hosting()
+    expect(t.trip.inviteOpen.value).toBe(true)
+    t.server.trip.inviteOpen = false
+    await t.tick()
+    expect(t.trip.inviteOpen.value).toBe(false)
   })
 })

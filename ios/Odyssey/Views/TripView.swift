@@ -34,8 +34,8 @@ struct TripPage: View {
             case .opening: wasIn = false
             case .trip:
                 wasIn = true
-                // "Join again" has been done, whichever way.
-                if planner.message?.action != nil { planner.dismissMessage() }
+                // It has been done, whichever way. What the trip itself has to say came with it, and stays.
+                if planner.message?.action?.label == TripModel.joinAgain { planner.dismissMessage() }
             // The page says it itself.
             case .dead: if wasIn { planner.dismissMessage() }
             // Left, ended or signed out of.
@@ -69,6 +69,14 @@ struct TripPage: View {
                 ) { if let url = card.directions { openURL(url) } }
             case nil: EmptyView()
             }
+        }
+        // "Look": the day may be further down than what is on screen.
+        .onChange(of: app.looksAtDay, initial: true) { _, looks in
+            guard looks else { return }
+            // From nothing, so that it is brought into view a second time as well.
+            open = nil
+            Task { open = TripView.reportedDay }
+            app.dayWasShown()
         }
         .onChange(of: trip.sharedPlan?.setAt) {
             person = nil
@@ -149,6 +157,8 @@ struct TripPage: View {
             case .invite(let code): InviteView(trips: trips, code: code) { app.back() }
             case .failed:
                 Notice(title: "I couldn't open this trip", text: trips.error, button: "Try again", out: (OwnDay.title(planner), leave)) { Task { await trips.retry() } }
+            case .dead where wasIn && trips.removed:
+                Notice(title: "You're not in this trip any more", text: "Your name and your place on the map are deleted.", button: OwnDay.title(planner), action: leave)
             case .dead where wasIn && trips.trip == nil:
                 Notice(title: trips.endedByHost ? "The host ended this trip" : "This trip has ended", text: "Everyone's place on the map is deleted, and the link doesn't work any more.", button: OwnDay.title(planner), action: leave)
             case .dead:
@@ -228,6 +238,7 @@ struct TripView: View {
     private var ownDay: Bool { planner.day != nil || !planner.picks.isEmpty }
 
     static func card(_ index: Int) -> String { "card-\(index)" }
+    static let reportedDay = "reported-day"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -363,24 +374,54 @@ struct TripView: View {
             }
             // Alone, it is what the bar is for.
             if !trips.over, trips.next != .invite {
-                InviteLink(trip: trip) { Label("Invite more people", systemImage: "plus").labelStyle(TightLabelStyle()) }.buttonStyle(LinkButtonStyle())
+                if trips.inviteOpen {
+                    InviteLink(trip: trip) { Label("Invite more people", systemImage: "plus").labelStyle(TightLabelStyle()) }.buttonStyle(LinkButtonStyle())
+                } else if trip.youAreHost {
+                    SentenceWithLink(text: "The link lets nobody new in.", link: "Let people join again", color: Theme.textTertiary, size: 14, isEnabled: !trips.busy) {
+                        Task { await trips.openInvite() }
+                    }
+                    .padding(.top, 8)
+                }
+            }
+        }
+    }
+
+    private func row(_ member: TripMember) -> some View {
+        HStack(spacing: 0) {
+            shown(member)
+            if !trips.over {
+                if !member.isYou {
+                    Button { app.openPerson(member.id) } label: {
+                        Image(systemName: "ellipsis").odyFont(16).foregroundStyle(Theme.textTertiary)
+                            .frame(minWidth: Theme.hitTarget, minHeight: Theme.hitTarget)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("More about \(member.displayName)")
+                    .padding(.trailing, -10)
+                } else if trips.members.count > 1 {
+                    // "Show" stands under the others all the same.
+                    Color.clear.frame(width: Theme.hitTarget - 10, height: 1).accessibilityHidden(true)
+                }
             }
         }
     }
 
     /// Somebody who is not on the map cannot be shown there, so they are no button.
     @ViewBuilder
-    private func row(_ member: TripMember) -> some View {
+    private func shown(_ member: TripMember) -> some View {
         if member.position != nil {
             Button { showPerson(member.id) } label: { face(member, "Show") }
                 .buttonStyle(.plain)
-                .accessibilityLabel("\(member.title), \(member.status)")
+                .accessibilityLabel([member.title, member.status, reported(member)].compactMap { $0 }.joined(separator: ", "))
                 .accessibilityHint("Shows this person on the map")
                 .focusTarget(.item(member.id))
         } else {
             face(member, nil).accessibilityElement(children: .combine)
         }
     }
+
+    private func reported(_ member: TripMember) -> String? { ReportReason.reported(member.reports).map { "Reported: \($0)" } }
 
     private func face(_ member: TripMember, _ action: String?) -> some View {
         HStack(spacing: 12) {
@@ -394,6 +435,7 @@ struct TripView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(member.title).odyFont(15, .medium).foregroundStyle(Theme.text)
                 Text(member.status).odyQuiet()
+                if let reported = reported(member) { Text(reported).odyFont(13).foregroundStyle(Theme.warning) }
             }
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
@@ -410,6 +452,16 @@ struct TripView: View {
     private var day: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(trips.plan?.date.map { "The day, \(CalendarDay.text($0))" } ?? "The day").odyHeading(16.5).accessibilityAddTraits(.isHeader).padding(.bottom, 6)
+            if let reported = ReportReason.reported(trip.sharedPlan?.reports) {
+                ProblemBox {
+                    Text("This day was reported: \(reported).").odyFont(14).lineSpacing(2).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+                        .focusTarget(.item(Self.reportedDay))
+                    Button("Take this day off the trip") { planner.openSheet(.removePlan) }.buttonStyle(LinkButtonStyle())
+                    Button("Keep it") { Task { await trips.dismissReports(nil) } }.buttonStyle(LinkButtonStyle()).disabled(trips.busy)
+                }
+                .padding(.bottom, 6)
+                .scrollRow(Self.reportedDay)
+            }
             ForEach(trips.stopRows) { row in
                 let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
                 let when = [range(row.stop), row.state == .done ? "done" : row.state == .next ? "next" : nil].compactMap { $0 }.joined(separator: ", ")
@@ -444,6 +496,7 @@ struct TripView: View {
         VStack(alignment: .leading, spacing: 0) {
             if !trip.youAreHost, !ownDay, !trips.over { Button(OwnDay.title(planner)) { trips.leaveView() } }
             if trips.canTakeOff { Button("Take this day off the trip") { planner.openSheet(.removePlan) } }
+            if trips.canReportDay { Button("Report this day") { planner.openSheet(.reportDay) } }
             if trip.youAreHost {
                 Button("End the trip for everyone") { planner.openSheet(.endTrip) }
             } else {
@@ -535,12 +588,17 @@ struct TripQuestionSheet: View {
     let sheet: Sheet
 
     private var trips: TripModel { app.trips }
+    private var name: String { app.person?.displayName ?? "this person" }
 
     private var asked: (title: String, text: String?, no: String, yes: String) {
         switch sheet {
         case .endTrip:
             ("End the trip for everyone?", "The link stops working, and everyone's place on the map is deleted. This can't be undone.", "Keep the trip", "End it for everyone")
         case .removePlan: ("Take the day off for everyone?", nil, "Keep it", "Take it off")
+        case .removePerson: (
+            "Remove \(name) from the trip?", "\(name)'s name and place on the map are deleted. The link lets nobody new in until you open it again.",
+            "Keep \(name)", "Remove \(name)"
+        )
         default: ("Leave this trip?", trips.leaveQuestion, "Stay", "Leave the trip")
         }
     }
@@ -563,6 +621,7 @@ struct TripQuestionSheet: View {
             switch sheet {
             case .endTrip: await trips.end()
             case .removePlan: await trips.unsharePlan()
+            case .removePerson: if let person = app.person { await trips.removeMember(person) }
             default: await trips.leave()
             }
             if trips.error == nil { app.planner.closeSheet() }

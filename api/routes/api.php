@@ -11,6 +11,7 @@ use App\Http\Controllers\SharedPlanController;
 use App\Http\Controllers\TravelTimesController;
 use App\Http\Controllers\TripController;
 use App\Http\Controllers\TripMemberController;
+use App\Http\Controllers\TripModerationController;
 use App\Http\Controllers\VenueSearchController;
 use App\Http\Middleware\AuthenticateSession;
 use App\Http\Middleware\RequireAccount;
@@ -77,6 +78,15 @@ Route::prefix('v1')->middleware('throttle:global')->group(function (): void {
                 Route::post('/trips/{code}/me/route', [TripMemberController::class, 'route'])->middleware('throttle:trip_route');
                 Route::delete('/trips/{code}/me/position', [TripMemberController::class, 'stopSharing']);
                 Route::delete('/trips/{code}/me', [TripMemberController::class, 'leave']);
+
+                // Reporting to the organizer, blocking for oneself, and removing.
+                Route::post('/trips/{code}/plan/reports', [TripModerationController::class, 'reportDay']);
+                Route::delete('/trips/{code}/plan/reports', [TripModerationController::class, 'dismissDay']);
+                Route::post('/trips/{code}/members/{member}/reports', [TripModerationController::class, 'reportMember'])->whereUuid('member');
+                Route::delete('/trips/{code}/members/{member}/reports', [TripModerationController::class, 'dismissMember'])->whereUuid('member');
+                Route::put('/trips/{code}/members/{member}/block', [TripModerationController::class, 'block'])->whereUuid('member');
+                Route::delete('/trips/{code}/members/{member}/block', [TripModerationController::class, 'unblock'])->whereUuid('member');
+                Route::delete('/trips/{code}/members/{member}', [TripModerationController::class, 'remove'])->whereUuid('member');
             });
     });
 });

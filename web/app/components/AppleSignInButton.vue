@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { askApple, loadApple } from '~/lib/appleSignIn'
 
 /**
  * Sign in with Apple on the web, through Apple's own popup.
@@ -16,70 +17,14 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 const props = defineProps<{ servicesId: string, disabled?: boolean }>()
 const emit = defineEmits<{ credential: [idToken: string, name: string | undefined], failed: [message: string] }>()
 
-const SDK_URL = 'https://appleid.cdn-apple.com/appleauth/static/jsapi/appleid/1/en_US/appleid.auth.js'
-
-interface AppleSignInResponse {
-  authorization?: { id_token?: string, state?: string }
-  user?: { name?: { firstName?: string, lastName?: string } }
-}
-interface AppleIdGlobal {
-  auth: {
-    init: (config: Record<string, unknown>) => void
-    signIn: () => Promise<AppleSignInResponse>
-  }
-}
-declare global {
-  interface Window { AppleID?: AppleIdGlobal }
-}
-
 /** Apple's script loads when the button appears: the popup must open inside the click itself. */
 const ready = ref(false)
 const busy = ref(false)
 let alive = true
 
-function randomToken(): string {
-  const bytes = new Uint8Array(16)
-  crypto.getRandomValues(bytes)
-  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
-}
-
-/** The `nonce` claim, read without verifying anything — see GoogleSignInButton for why that is safe. */
-function nonceClaim(idToken: string): string | null {
-  try {
-    const payload = idToken.split('.')[1]
-    if (!payload) return null
-    const json = atob(payload.replace(/-/g, '+').replace(/_/g, '/'))
-    return (JSON.parse(json) as { nonce?: string }).nonce ?? null
-  } catch {
-    return null
-  }
-}
-
-/** Apple sends the name once, on the very first authorisation, and never inside the token. */
-function fullName(response: AppleSignInResponse): string | undefined {
-  const name = [response.user?.name?.firstName, response.user?.name?.lastName]
-    .filter((part) => part && part.trim()).join(' ').trim()
-  return name || undefined
-}
-
-function loadSdk(): Promise<void> {
-  if (window.AppleID) return Promise.resolve()
-  return new Promise((resolve, reject) => {
-    const existing = document.querySelector<HTMLScriptElement>(`script[src="${SDK_URL}"]`)
-    const script = existing ?? document.createElement('script')
-    script.addEventListener('load', () => resolve(), { once: true })
-    script.addEventListener('error', () => reject(new Error('load failed')), { once: true })
-    if (!existing) {
-      script.src = SDK_URL
-      script.async = true
-      document.head.appendChild(script)
-    }
-  })
-}
-
 onMounted(async () => {
   try {
-    await loadSdk()
+    await loadApple()
     if (alive) ready.value = Boolean(window.AppleID)
   } catch {
     if (alive) emit('failed', 'Sign in with Apple could not load. Check your connection, or turn off a content blocker for this site, then reload.')
@@ -89,42 +34,14 @@ onMounted(async () => {
 onBeforeUnmount(() => { alive = false })
 
 async function signIn(): Promise<void> {
-  const apple = window.AppleID
-  if (props.disabled || busy.value || !ready.value || !apple || !props.servicesId) return
-
-  const state = randomToken()
-  const nonce = randomToken()
-  // Initialised on every click, so each attempt carries its own state and nonce.
-  apple.auth.init({
-    clientId: props.servicesId,
-    scope: 'name email',
-    // Must be one of the Services ID's return URLs; with a popup Apple never navigates there.
-    redirectURI: `${window.location.origin}/`,
-    state,
-    nonce,
-    usePopup: true,
-  })
+  if (props.disabled || busy.value || !ready.value || !props.servicesId) return
 
   busy.value = true
   try {
-    const response = await apple.auth.signIn()
-    const idToken = response.authorization?.id_token
-    if (!idToken) {
-      emit('failed', 'Apple did not return a sign-in token. Try again.')
-      return
-    }
-    if (response.authorization?.state !== state || nonceClaim(idToken) !== nonce) {
-      emit('failed', 'That sign-in answered a different attempt. Reload the page and try again.')
-      return
-    }
-    emit('credential', idToken, fullName(response))
+    const answer = await askApple(props.servicesId)
+    if (answer) emit('credential', answer.idToken, answer.name)
   } catch (error) {
-    const code = (error as { error?: string } | null)?.error
-    // Closing Apple's window is a choice, not a fault: say nothing.
-    if (code === 'popup_closed_by_user' || code === 'user_cancelled_authorize') return
-    emit('failed', code === 'popup_blocked_by_browser'
-      ? 'Your browser blocked the Apple sign-in window. Allow pop-ups for this site and try again.'
-      : 'Could not sign in with Apple. Try again.')
+    emit('failed', (error as Error).message)
   } finally {
     if (alive) busy.value = false
   }

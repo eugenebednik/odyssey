@@ -270,6 +270,14 @@ export interface SignInResponse {
   tokenType: string
   expiresAt: string
   account: Account
+  /** Deleting this account starts with Apple asking once more who this is. */
+  confirmsWithApple?: boolean
+}
+
+/** What Apple hands out when somebody confirms that it is them. */
+export interface AppleConfirmation {
+  authorizationCode: string
+  identityToken: string
 }
 
 /**
@@ -290,7 +298,14 @@ export interface TripMember {
   isYou: boolean
   sharing: boolean
   position: TripPosition | null
+  /** You have blocked this person: neither of you sees the other on the map. */
+  blocked?: boolean
+  /** For the host only: what this person was reported for. By whom, nobody is told. */
+  reports?: string[]
 }
+
+/** What somebody can say is wrong with a person or a day. The server may know more of them one day. */
+export type ReportReason = 'unkind' | 'offensive' | 'stranger' | 'other'
 
 /** The one day plan a trip is sharing, and who put it there. */
 export interface SharedPlan {
@@ -298,6 +313,8 @@ export interface SharedPlan {
   setBy: string
   setAt: string
   plan: TripPlan
+  /** For the host only: what the day was reported for. */
+  reports?: string[]
 }
 
 export interface Trip {
@@ -316,6 +333,8 @@ export interface Trip {
   /** The server's time as it answered: `endsAt` is measured against it, for a device's own clock may be wrong. */
   now: string
   youAreHost: boolean
+  /** False after somebody was removed: the link lets nobody new in until the host opens it again. */
+  inviteOpen?: boolean
   sharedPlan: SharedPlan | null
   members: TripMember[]
 }

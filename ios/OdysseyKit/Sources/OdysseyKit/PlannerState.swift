@@ -122,7 +122,7 @@ public struct Message: Identifiable {
     public var text: String
     public var undo: (@MainActor () -> Void)?
     public var retry: (@MainActor () -> Void)?
-    /// Another way on, by name ("Join again").
+    /// Another way on, by name ("Join again", "Look").
     public var action: Action?
     /// Goes by itself after this long; nil = stays until something else happens.
     public var seconds: Int?
@@ -130,12 +130,15 @@ public struct Message: Identifiable {
     public var stopID: String?
     /// About the person's own day: only the three steps show it, not a sent day or a group trip.
     public var own: Bool
-    /// The trip that "Undo" or "Try again" is about. The message goes when another one is opened.
+    /// The trip that what can be pressed is about. The message goes when another one is opened.
     public var trip: String?
+    /// False = there is nothing left to do about it, and the message goes. Asked when a trip has changed.
+    public var holds: (@MainActor () -> Bool)?
 
     public init(
         text: String, undo: (@MainActor () -> Void)? = nil, retry: (@MainActor () -> Void)? = nil,
-        action: Action? = nil, seconds: Int? = nil, stopID: String? = nil, own: Bool = false, trip: String? = nil
+        action: Action? = nil, seconds: Int? = nil, stopID: String? = nil, own: Bool = false, trip: String? = nil,
+        holds: (@MainActor () -> Bool)? = nil
     ) {
         self.text = text
         self.undo = undo
@@ -145,6 +148,7 @@ public struct Message: Identifiable {
         self.stopID = stopID
         self.own = own
         self.trip = trip
+        self.holds = holds
     }
 }
 

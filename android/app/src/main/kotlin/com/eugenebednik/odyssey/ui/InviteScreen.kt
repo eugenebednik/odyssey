@@ -28,7 +28,7 @@ import kotlinx.coroutines.flow.drop
 
 /** Somebody was sent a link to a group trip, and is not in it yet: one name, one button. */
 @Composable
-fun InviteScreen(trips: TripModel, code: String, state: LazyListState) {
+fun InviteScreen(trips: TripModel, code: String, state: LazyListState, onTerms: () -> Unit) {
     val name = rememberTextFieldState(trips.inviteName)
     val focus = rememberFocus()
     // What was wrong with it is old with the next letter.
@@ -48,8 +48,9 @@ fun InviteScreen(trips: TripModel, code: String, state: LazyListState) {
             trips.error?.let { Wrong(it, Modifier.padding(top = 7.dp)) }
         }
         item("join") {
-            OdyButton(if (trips.busy) "Joining" else "Join the trip", join, Modifier.fillMaxWidth().padding(top = 12.dp), glow = true, enabled = !trips.busy)
+            OdyButton(if (trips.busy) "Joining" else "Agree and join", join, Modifier.fillMaxWidth().padding(top = 12.dp), glow = true, enabled = !trips.busy)
         }
+        item("agree") { AgreeLine("joining", onTerms, Modifier.padding(top = 8.dp)) }
         item("foot") { Small("Nobody sees where you are unless you turn that on inside.", Modifier.padding(top = 12.dp)) }
     }
 }

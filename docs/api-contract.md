@@ -432,21 +432,33 @@ on the first authorisation and never again.
 Response `201`:
 ```json
 { "token": "eyJ…", "tokenType": "Bearer", "expiresAt": "2026-10-25T15:20:00Z",
-  "account": { "id": "…", "displayName": "Roman", "email": "…", "provider": "apple" } }
+  "account": { "id": "…", "displayName": "Roman", "email": "…", "provider": "apple" }, "confirmsWithApple": true }
 ```
 
 The returned token is an ordinary session token that additionally carries the account, and it
-lasts 30 days rather than an hour.
+lasts 30 days rather than an hour. `confirmsWithApple` is explained under `GET /v1/me`.
 
-### `GET /v1/me` → `{ "account": { … } }`
+### `GET /v1/me` → `{ "account": { … }, "confirmsWithApple": true }`
+`confirmsWithApple` is `true` for an account from Apple when the API can end its Sign in with Apple. Then
+deleting the account starts with Apple asking once more who this is (below). Absent or `false`: it does not.
 
 ### `DELETE /v1/me`
 Erasure. The account, the trips it hosts, every member row in them and every saved plan are deleted,
 and so is the person's own row, with their name and last position, in every trip they joined while
 signed in. A day they added to such a trip stays for the others, and `setBy` then reads
-`someone who left`. `200 { "deleted": true }`.
+`someone who left`. `200 { "deleted": true }`, and for an account from Apple `"signInEnded": true` or `false`.
 
-Request *(optional)*: `{ "tripTokens": ["eyJ…", "eyJ…"] }`, the trip passes this device holds, at most 50
+Request *(optional)*: `{ "tripTokens": ["eyJ…", "eyJ…"], "apple": { "authorizationCode": "c1…", "identityToken": "eyJ…" } }`.
+
+**Ending Sign in with Apple.** Apple asks that an app which deletes an account also ends its place in the
+person's list of apps. That takes a fresh code of Apple's, good once and for five minutes, because the API
+keeps no token of theirs. With `confirmsWithApple` the client asks Apple first, as for signing in, and sends
+what comes of it as `apple`. Whoever closes Apple's window has thought better of it: nothing is sent, and
+nothing is deleted. When Apple cannot be reached, the client sends the request without `apple`. What is
+wrong with `apple` never stops the deletion. `signInEnded: false` means that Odyssey may still be in that
+list, and the client then says where to take it off: https://support.apple.com/en-us/102571.
+
+`tripTokens` are the trip passes this device holds, at most 50
 (more is a `422`, and nothing is deleted).
 
 A membership from before signing in belongs to nobody's account; only the pass says whose it is. So the
@@ -504,14 +516,69 @@ It is not over because one of its days is. The server works the moment out and s
   after `endsAt`, earlier or later than before.
 - **At that instant** clients stop sending and take everyone off their map by themselves. The server takes
   no more positions (`409 trip_over`), shows none, and erases those it holds: at the next request for the
-  trip, or within a minute by itself while the API is awake. A sleeping API is woken every hour for it, so
-  that is a few hours later at most. `sharing` is then `false` for everyone.
+  trip, or within a minute by itself. The API does not sleep while it holds a position (`docs/deploy-fly.md`);
+  if that fails it is woken every hour, so that is a few hours later at most. `sharing` is then `false` for everyone.
 - The invite is dead for whoever is not in the trip yet: `join` and `open` answer `404 trip_not_found`.
   Somebody whose account is in the trip can still open it on another device.
 - When the last day moves, or a later day is added, the trip goes on (`over: false`). That puts nobody back
   on the map: everyone turns sharing on again.
 - A trip **without a last day** (started before this existed, or by an older app) is as it was: over, and
   gone, 30 days after it was started, unless the host sets one.
+
+### Reporting, blocking and removing somebody
+
+Anyone with the link can join under any name, so a group needs ways to deal with somebody who should not be
+there. Four things, all of them additions: an older app does not see them and goes on working.
+
+- **Report** (every member): tells the organizer, the person who started the trip, that something is wrong
+  with a person or with the day. The organizer reads what was reported and why, never by whom.
+- **Block** (every member, for themselves): the two do not see each other on the map any more. The other one
+  is not told; for them this person is simply not on the map.
+- **Remove** (the organizer): the person is out of the trip at once, with their name and position, and the
+  invite closes, because a guest can only be kept out by a link that lets nobody in.
+- **Open the invite again** (the organizer), when new people are to join.
+
+| Field of `trip` | |
+| --- | --- |
+| `inviteOpen` | whether somebody new can join. `false` after a removal, until the organizer opens it again |
+| `members[].blocked` | whether **you** have blocked this person. `position` is then `null` and `sharing` `false` |
+| `members[].reports` | for the organizer only: the reasons this person was reported for, each once. Absent when there are none, and always absent for everybody else |
+| `sharedPlan.reports` | the same for the day on the trip |
+
+`reason` is one of `unkind` (unkind or threatening), `offensive` (an offensive name or words), `stranger`
+(nobody knows this person) and `other`. There is no free text: it would be one more thing that somebody has
+to read, and that has to be kept.
+
+Clients show a reason they do not know as `other`.
+
+What is kept: who reported or blocked whom in this trip, the reason and nothing else. A report goes when the
+organizer has dealt with it, a report about a day with that day, and all of it when one of the two leaves or
+the trip is deleted.
+
+### `POST /v1/trips/{code}/members/{id}/reports` — needs `X-Trip-Token`
+Request: `{ "reason": "offensive" }` → the trip. Reporting the same person again replaces the reason.
+`409 organizer_reported` when it is about the organizer, who would be the one to read it: "The organizer
+cannot be reported to themselves. Block them, leave the trip, or write to us." `422` on `reason` for one
+that is not in the list, or for oneself. `404 not_in_trip` for somebody who is not in the trip any more.
+
+### `POST /v1/trips/{code}/plan/reports` — needs `X-Trip-Token`
+The same for the day on the trip. `409 no_shared_plan` without one. When it is the organizer who added it,
+this is taken as well: the day is theirs to take off, whoever added it.
+
+### `DELETE /v1/trips/{code}/members/{id}/reports`, `DELETE /v1/trips/{code}/plan/reports` — organizer only
+Everything is fine: forgets the reports about this person, or about the day. → the trip.
+
+### `PUT /v1/trips/{code}/members/{id}/block`, `DELETE …/block` — needs `X-Trip-Token`
+Blocks this person for you, or takes that back. → the trip. Works for the organizer too. `422` for oneself.
+
+### `DELETE /v1/trips/{code}/members/{id}` — organizer only
+Removes this person: their row, name and position go, `setBy` of a day they added reads `someone who left`,
+and `inviteOpen` is `false` in the answer. Somebody who was signed in cannot come back with that account
+either, also after the invite was opened again; a guest cannot be told apart from anybody else. Their app
+gets `404 not_a_member` with its next request. `422` for the organizer: that is `DELETE /v1/trips/{code}`.
+
+While the invite is closed, `join` and `open` answer `404 trip_not_found` to whoever is not in the trip, as
+for one that is over: a link says nothing about why it leads nowhere. Whoever is in the trip stays in it.
 
 ### `POST /v1/trips` — needs an account
 Request: `{ "name": "Lisbon weekend", "lastDay": "2026-09-27", "timeZone": "Europe/Lisbon" }`
@@ -569,6 +636,9 @@ has not switched it off, and their next position counts.
 ```
 
 ### `PATCH /v1/trips/{code}` — host only
+`{ "inviteOpen": true }` opens the invite again, or closes it (`false`). It can come with the last day or
+alone; one of the two must be there.
+
 Changes the last day, also of a trip that is over or that has none. Request:
 `{ "lastDay": "2026-09-28", "timeZone": "Europe/Lisbon" }` → the trip. The rules for `lastDay` are those of
 `POST /v1/trips`; it can move in both directions. `timeZone` is used only while the trip has none of its own

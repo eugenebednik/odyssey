@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import AgreeLine from '~/components/AgreeLine.vue'
 import { focusFirst } from '~/composables/useFocus'
 import { useTripStore } from '~/stores/trip'
 
@@ -31,7 +32,8 @@ async function join() {
         :aria-describedby="trips.error ? 'ody-name-wrong' : undefined" data-test="invite-name" @input="trips.dismissError()"
       >
       <p v-if="trips.error" id="ody-name-wrong" class="ody-wrong" role="alert" data-test="invite-wrong">{{ trips.error }}</p>
-      <button type="submit" class="btn glow" :disabled="trips.busy" data-test="join">{{ trips.busy ? 'Joining…' : 'Join the trip' }}</button>
+      <button type="submit" class="btn glow" :disabled="trips.busy" data-test="join">{{ trips.busy ? 'Joining…' : 'Agree and join' }}</button>
+      <AgreeLine by="joining" />
     </form>
     <p class="ody-mut ody-invite-foot">Nobody sees where you are unless you turn that on inside.</p>
   </div>

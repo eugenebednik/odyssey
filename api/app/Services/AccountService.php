@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Contracts\IdentityVerifier;
+use App\Contracts\SignInRevoker;
 use App\Exceptions\ApiException;
 use App\Models\TripMember;
 use App\Models\User;
@@ -19,7 +20,7 @@ use Illuminate\Support\Facades\DB;
 class AccountService
 {
     /** @param array<string, IdentityVerifier> $verifiers keyed by provider */
-    public function __construct(private readonly array $verifiers) {}
+    public function __construct(private readonly array $verifiers, private readonly ?SignInRevoker $apple = null) {}
 
     /** @return list<string> */
     public function availableProviders(): array
@@ -55,6 +56,18 @@ class AccountService
     public function find(string $id): ?User
     {
         return User::find($id);
+    }
+
+    /** Only Apple has something to end. Google shows its list of apps to the person, who can take us off it. */
+    public function canEndSignIn(User $user): bool
+    {
+        return $user->provider === 'apple' && $this->apple?->isReady() === true;
+    }
+
+    /** Null = this account did not come from Apple. */
+    public function endSignIn(User $user, string $code, string $identityToken): ?bool
+    {
+        return $user->provider === 'apple' ? $this->apple?->revoke($code, $identityToken, $user->provider_subject) === true : null;
     }
 
     /**

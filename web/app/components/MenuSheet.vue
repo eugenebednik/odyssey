@@ -5,9 +5,10 @@ import ChoiceSheet from '~/components/ChoiceSheet.vue'
 import SignInButtons from '~/components/SignInButtons.vue'
 import { focusFirst } from '~/composables/useFocus'
 import { useLeaveSheet } from '~/composables/usePages'
+import { askApple, loadApple } from '~/lib/appleSignIn'
 import { usePlannerStore } from '~/stores/planner'
 import { useTripStore } from '~/stores/trip'
-import type { Trip } from '~/types/api'
+import type { AppleConfirmation, Trip } from '~/types/api'
 import type { TimeFormat } from '~/utils/time'
 import { datePart, monthDay, toLocalTime } from '~/utils/time'
 import { plural, type TemperatureUnit, type Units } from '~/utils/format'
@@ -16,8 +17,11 @@ import { plural, type TemperatureUnit, type Units } from '~/utils/format'
 // that is needed once or never is here, so that it is on no other screen.
 const planner = usePlannerStore()
 const trips = useTripStore()
+const config = useRuntimeConfig()
 const { follow } = useLeaveSheet()
 
+/** How an app is taken off the list, in Apple's own words. */
+const APPLE_LIST = 'https://support.apple.com/en-us/102571'
 const PAGES = [['/about', 'How it works'], ['/privacy', 'Privacy'], ['/cookies', 'Cookies'], ['/legal', 'Terms']] as const
 const root = ref<HTMLElement | null>(null)
 
@@ -51,10 +55,43 @@ function signOut() {
   trips.signOut()
   planner.tell({ text: inTrip ? 'You are signed out. Your group trip is closed in this browser.' : 'You are signed out.', seconds: 6 })
 }
+
+/** Apple is asked first, where the API can end the sign-in there with the answer. */
+const apple = computed(() => (trips.confirmsWithApple && config.public.appleServicesId ? config.public.appleServicesId : null))
+/** Its window has to open inside the press itself, so its script is fetched before. */
+watch([() => planner.sheet, apple], ([sheet, id]) => {
+  if (sheet === 'deleteAccount' && id) loadApple().catch(() => {})
+}, { immediate: true })
+const asking = ref(false)
+const problem = ref<string | null>(null)
 async function deleteAccount() {
-  if (trips.busy) return
-  await trips.deleteAccount()
-  if (trips.account === null && !trips.error) planner.tell({ text: 'Your account is deleted.', seconds: 6 })
+  if (trips.busy || asking.value) return
+  problem.value = null
+  let confirmation: AppleConfirmation | undefined
+  // Without its script there is nobody to ask, and that must not keep anybody from deleting their account.
+  if (apple.value && window.AppleID) {
+    asking.value = true
+    try {
+      const answer = await askApple(apple.value)
+      // Apple's window was closed: they have thought better of it.
+      if (!answer) return
+      if (answer.code) confirmation = { authorizationCode: answer.code, identityToken: answer.idToken }
+    } catch (error) {
+      problem.value = (error as Error).message
+      return
+    } finally {
+      asking.value = false
+    }
+  }
+  const ended = await trips.deleteAccount(confirmation)
+  if (ended === true) planner.tell({ text: 'Your account is deleted.', seconds: 6 })
+  // Said until it is dealt with: only they can do it, and nothing here reminds them of it again.
+  if (ended === false) {
+    planner.tell({
+      text: 'Your account is deleted. Apple may still list Odyssey among your apps.', seconds: null,
+      action: { label: 'Take it off there', run: () => void window.open(APPLE_LIST, '_blank', 'noopener') },
+    })
+  }
 }
 
 interface Setting { name: string; value: string; choices: [value: string, label: string, spoken: string][]; set: (value: string) => void }
@@ -135,10 +172,11 @@ const settings = computed<Setting[]>(() => [
   <ChoiceSheet v-else title="Delete your account?">
     <p class="ody-sub">Your account and the trips you started are deleted at once, and you leave the trips you joined. This can't be undone.</p>
     <p v-if="planner.keptUntil" class="ody-sub ody-menu-also">This also clears the day kept in this browser.</p>
-    <p v-if="trips.error" class="ody-wrong" role="alert" data-test="delete-wrong">Your account is still there. {{ trips.error }}</p>
+    <p v-if="apple" class="ody-sub ody-menu-also" data-test="apple-asks">Apple asks you first whether it's you.</p>
+    <p v-if="trips.error || problem" class="ody-wrong" role="alert" data-test="delete-wrong">Your account is still there. {{ trips.error ?? problem }}</p>
     <template #foot>
       <button type="button" class="btn" data-test="keep-account" @click="planner.closeSheet()">Keep my account</button>
-      <button type="button" class="btn is-danger" :aria-disabled="trips.busy || undefined" data-test="delete-it" @click="deleteAccount">Delete it</button>
+      <button type="button" class="btn is-danger" :aria-disabled="trips.busy || asking || undefined" data-test="delete-it" @click="deleteAccount">{{ asking ? 'Waiting for Apple…' : 'Delete it' }}</button>
     </template>
   </ChoiceSheet>
 </template>

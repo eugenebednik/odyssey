@@ -99,6 +99,24 @@ class MapPaddingTest {
         val wide = MapPadding().forFitting(MapSize(1200.0, 1000.0))
         assertEquals(MapPadding(top = 72.0, bottom = 48.0, leading = 70.0, trailing = 70.0), wide)
     }
+
+    /** With very large text the sheet leaves next to nothing, and a day in one town was shown on half the world. */
+    @Test
+    fun `fits as if there were a little room when there is next to none`() {
+        val size = MapSize(390.0, 844.0)
+        val town = GeoBounds.of(listOf(lisbon, museum))!!
+        val whole = FlatMapCamera.fitting(town, size, MapPadding().forFitting(size)).metersPerPoint
+        for (free in listOf(150.0, 96.0, 40.0, 0.0)) {
+            val padding = MapPadding(top = 130.0, bottom = 844.0 - 130 - free)
+            val room = padding.forFitting(size)
+            assertEquals(96.0, size.height - room.top - room.bottom, 0.001, "$free")
+            assertTrue(FlatMapCamera.fitting(town, size, room).metersPerPoint < whole * 10, "$free")
+            assertEquals(free >= 96, padding.hasRoom(size))
+        }
+        // Above as well as below.
+        val top = MapPadding(top = 820.0).forFitting(size)
+        assertEquals(96.0 to 0.0, size.height - top.top - top.bottom to top.bottom)
+    }
 }
 
 class MapCameraModelTest {
@@ -116,6 +134,19 @@ class MapCameraModelTest {
         assertEquals(0, camera.moveId)
         assertNull(camera.target)
         assertFalse(camera.hasPannedAway)
+    }
+
+    @Test
+    fun `once there is room again everything is shown, whatever happened to the map meanwhile`() {
+        val camera = camera()
+        camera.freeAreaChanged(hasRoom = false)
+        camera.userDidMoveMap()
+        camera.freeAreaChanged()
+        assertEquals(3 to false, camera.moveId to camera.hasPannedAway)
+        // Between two sizes that both have room, the map stays where the person moved it.
+        camera.userDidMoveMap()
+        camera.freeAreaChanged()
+        assertEquals(3 to true, camera.moveId to camera.hasPannedAway)
     }
 
     @Test

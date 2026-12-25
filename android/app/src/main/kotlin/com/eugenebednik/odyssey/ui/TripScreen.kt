@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,6 +33,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -49,6 +51,7 @@ import com.eugenebednik.odyssey.core.Trip
 import com.eugenebednik.odyssey.core.TripCard
 import com.eugenebednik.odyssey.core.TripMember
 import com.eugenebednik.odyssey.core.TripModel
+import com.eugenebednik.odyssey.core.reported
 import com.eugenebednik.odyssey.map.initial
 import com.eugenebednik.odyssey.theme.Divider
 import com.eugenebednik.odyssey.theme.Heading
@@ -56,6 +59,7 @@ import com.eugenebednik.odyssey.theme.LinkButton
 import com.eugenebednik.odyssey.theme.Nocturne
 import com.eugenebednik.odyssey.theme.NumberBadge
 import com.eugenebednik.odyssey.theme.OdyButton
+import com.eugenebednik.odyssey.theme.OdyIcon
 import com.eugenebednik.odyssey.theme.OdyIcons
 import com.eugenebednik.odyssey.theme.OdyType
 import com.eugenebednik.odyssey.theme.OutlinedBox
@@ -64,8 +68,8 @@ import com.eugenebednik.odyssey.theme.Small
 import com.eugenebednik.odyssey.theme.Sub
 import com.eugenebednik.odyssey.theme.reducedMotion
 
-/** Only the one who started it is in it, and there is a day to come along for: then the next thing is to send the invite. */
-internal val TripModel.isAlone: Boolean get() = members.size == 1 && trip?.youAreHost == true && !over && !asksForDay
+/** Only the one who started it is in it, and there is a day to come along for: then the next thing is to send the invite, if it lets anybody in. */
+internal val TripModel.isAlone: Boolean get() = members.size == 1 && trip?.youAreHost == true && !over && !asksForDay && inviteOpen
 
 /**
  * A group trip, from the most to the least urgent: where the group is next, whether the others see
@@ -110,14 +114,20 @@ fun TripScreen(
         items(trips.members.size, key = { trips.members[it].id }) { index ->
             val member = trips.members[index]
             if (index > 0) Divider()
-            Person(member, onShow = { onShow(member) })
+            Person(member, onShow = { onShow(member) }, onMore = { app.openPerson(member.id) }.takeUnless { trips.over || member.isYou }, inset = !trips.over && trips.members.size > 1)
         }
-        if (!trips.isAlone && !trips.over) item("invite") { LinkButton("Invite more people", invite, icon = OdyIcons.plus) }
+        if (!trips.isAlone && !trips.over) {
+            if (trips.inviteOpen) item("invite") { LinkButton("Invite more people", invite, icon = OdyIcons.plus) }
+            else if (trip.youAreHost) item("invite closed") {
+                SentenceLink("The link lets nobody new in.", "Let people join again", rememberAction { trips.openInvite() }, color = Nocturne.textTertiary, size = 14.0)
+            }
+        }
         item("last day") { LastDay(trip, onChange = { planner.openSheet(Sheet.LastDay) }) }
 
         val stops = trips.stopRows
         if (stops.isNotEmpty()) {
             item("day") { GroupTitle(trips.plan?.date?.let { "The day, ${CalendarDay.text(it)}" } ?: "The day", null) { } }
+            reported(trip.sharedPlan?.reports.orEmpty())?.let { item("day reported") { ReportedDay(it, onTakeOff = { planner.openSheet(Sheet.RemovePlan) }, onKeep = rememberAction { trips.dismissReports(null) }) } }
             items(stops.size, key = { "stop ${stops[it].index}" }) { index ->
                 if (index > 0) Divider()
                 TripStopRow(stops[index], rememberAction { trips.showStop(stops[index].index) })
@@ -127,6 +137,7 @@ fun TripScreen(
             Column(Modifier.padding(top = 18.dp)) {
                 if (!trip.youAreHost && !planner.hasOwnDay && !trips.over) LinkButton(OWN_DAY, trips::leaveView)
                 if (trips.canTakeOff) LinkButton("Take this day off the trip", onClick = { planner.openSheet(Sheet.RemovePlan) })
+                if (trips.canReportDay) LinkButton("Report this day", onClick = { planner.openSheet(Sheet.ReportDay) })
                 if (trip.youAreHost) LinkButton("End the trip for everyone", onClick = { planner.openSheet(Sheet.EndTrip) })
                 else LinkButton("Leave the trip", onClick = { planner.openSheet(Sheet.LeaveTrip) })
             }
@@ -176,9 +187,9 @@ private fun NextStop(trips: TripModel, onLastDay: () -> Unit) {
 
 /** Which one it is, when the group is there, and how far that is for this person. */
 @Composable
-private fun StopOfTheDay(trips: TripModel, card: TripCard, heading: Modifier = Modifier) {
+private fun StopOfTheDay(trips: TripModel, card: TripCard, modifier: Modifier = Modifier) {
     Small(if (card.isNext) "Next stop for everyone" else "Stop ${card.number}")
-    Text(card.stop.name, style = OdyType.body(18, FontWeight.Medium), modifier = heading.semantics { heading() })
+    Text(card.stop.name, style = OdyType.body(18, FontWeight.Medium), modifier = modifier.semantics { heading() })
     card.time?.let { Sub(it, Modifier.padding(top = 2.dp)) }
     val other = if (trips.mode == TravelMode.Walk) TravelMode.Drive else TravelMode.Walk
     val way = card.way ?: "Working out your way.".takeIf { trips.routing }
@@ -259,12 +270,38 @@ private fun GroupTitle(text: String, link: String?, onLink: () -> Unit) {
     }
 }
 
+/** For the host, over the stops. What it was, and never who said so. */
+@Composable
+private fun ReportedDay(reports: String, onTakeOff: () -> Unit, onKeep: () -> Unit) {
+    OutlinedBox(Modifier.padding(bottom = 6.dp), Nocturne.warning.copy(alpha = 0.5f)) {
+        Sub("This day was reported: $reports.", color = Nocturne.warning)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+            LinkButton("Take this day off the trip", onTakeOff)
+            LinkButton("Keep it", onKeep)
+        }
+    }
+}
+
+/** One's own row has no [onMore]. With [inset] the others have it, and "Show" stands under theirs all the same. */
+@Composable
+private fun Person(member: TripMember, onShow: () -> Unit, onMore: (() -> Unit)?, inset: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        PersonRow(member, onShow, Modifier.weight(1f).padding(end = if (onMore == null && inset) Nocturne.hitTarget else 0.dp))
+        if (onMore != null) {
+            Box(
+                Modifier.size(Nocturne.hitTarget).clip(CircleShape).clickable(role = Role.Button, onClick = onMore).semantics { contentDescription = "More about ${member.displayName}" },
+                contentAlignment = Alignment.Center,
+            ) { OdyIcon(OdyIcons.more, Nocturne.textTertiary) }
+        }
+    }
+}
+
 /** Somebody who is not on the map cannot be shown there, so then it is no button. */
 @Composable
-private fun Person(member: TripMember, onShow: () -> Unit) {
+private fun PersonRow(member: TripMember, onShow: () -> Unit, modifier: Modifier) {
     val onMap = member.position != null
     Row(
-        Modifier.fillMaxWidth().then(if (onMap) Modifier.clickable(role = Role.Button, onClickLabel = "show on the map", onClick = onShow) else Modifier)
+        modifier.then(if (onMap) Modifier.clickable(role = Role.Button, onClickLabel = "show on the map", onClick = onShow) else Modifier)
             .semantics(mergeDescendants = true) { }.defaultMinSize(minHeight = 56.dp).padding(vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -275,6 +312,7 @@ private fun Person(member: TripMember, onShow: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Text(member.title, style = OdyType.body(15))
             Small(member.status)
+            reported(member.reports)?.let { Small("Reported: $it", color = Nocturne.warning) }
         }
         if (onMap) Text("Show", style = OdyType.body(14, FontWeight.Medium, Nocturne.accentTextStrong))
     }

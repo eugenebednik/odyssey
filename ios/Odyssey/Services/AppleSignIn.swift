@@ -1,5 +1,7 @@
 import AuthenticationServices
 import Foundation
+import OdysseyKit
+import SwiftUI
 
 /// Which sign-in the person chose on the trip screen, handed up to the app to carry out.
 enum SignInChoice {
@@ -40,6 +42,25 @@ enum AppleSignIn {
                   !idToken.isEmpty
             else { return .failed }
             return .signedIn(idToken: idToken, name: name(from: credential.fullName))
+        }
+    }
+
+    /// Before an account is deleted, Apple asks once more who this is. The API ends the sign-in there with
+    /// the code that comes of it. Apple's sheet closed = they have thought better of it; anything else
+    /// that goes wrong must not keep them from deleting.
+    @MainActor
+    static func confirm(with controller: AuthorizationController) async -> AppleAnswer {
+        do {
+            let result = try await controller.performRequest(ASAuthorizationAppleIDProvider().createRequest())
+            guard case .appleID(let credential) = result,
+                  let code = credential.authorizationCode.flatMap({ String(data: $0, encoding: .utf8) }),
+                  let token = credential.identityToken.flatMap({ String(data: $0, encoding: .utf8) })
+            else { return .unreachable }
+            return .confirmed(AppleConfirmation(authorizationCode: code, identityToken: token))
+        } catch let error as ASAuthorizationError where error.code == .canceled {
+            return .cancelled
+        } catch {
+            return .unreachable
         }
     }
 

@@ -54,6 +54,11 @@ export const useTripStore = defineStore('trip', () => {
       browserDayStore.clearEverywhere()
     },
     visit: (code) => void router.push(`/t/${encodeURIComponent(code)}`),
+    lookInto: async (code, id) => {
+      planner.dismissMessage()
+      if (!trip.viewing.value || trip.trip.value?.code !== code) await router.push(`/t/${encodeURIComponent(code)}`)
+      if (id !== null) openPerson(id)
+    },
     setInterval: (fn, ms) => window.setInterval(fn, ms),
     clearInterval: (handle) => window.clearInterval(handle),
     setTimeout: (fn, ms) => window.setTimeout(fn, ms),
@@ -65,6 +70,14 @@ export const useTripStore = defineStore('trip', () => {
    * while that page is on screen. Null = the planner's own day. Read by SignInSheet and TripNameSheet.
    */
   const startWith = shallowRef<TripStart | null>(null)
+
+  /** Whose sheet is open: what can be done when somebody should not be in the trip. */
+  const personId = ref<string | null>(null)
+  const person = computed(() => trip.trip.value?.members.find((member) => member.id === personId.value) ?? null)
+  function openPerson(id: string) {
+    personId.value = id
+    if (person.value) planner.openSheet('person')
+  }
 
   /** "Your day" is on its way to the group, or waits for the clock it goes by. */
   const sendingDay = ref(false)
@@ -164,5 +177,5 @@ export const useTripStore = defineStore('trip', () => {
     })
   }
 
-  return { ...trip, startWith, start, sendingDay, sendDay }
+  return { ...trip, person, openPerson, startWith, start, sendingDay, sendDay }
 })

@@ -1,7 +1,7 @@
 import { shallowRef } from 'vue'
 import type {
-  Account,
   ApiErrorEnvelope,
+  AppleConfirmation,
   ContextResponse,
   Coordinates,
   CreatedPlanLink,
@@ -11,18 +11,23 @@ import type {
   PlanPdfRequest,
   PlanRequest,
   PlanResponse,
+  ReportReason,
   ReverseLocationResponse,
   SessionResponse,
   SignInResponse,
+  TravelTimesRequest,
+  TravelTimesResponse,
   Trip,
   TripAnswer,
   TripPlan,
   TripResponse,
-  TravelTimesRequest,
-  TravelTimesResponse,
   VenueSearchRequest,
   VenueSearchResponse,
 } from '~/types/api'
+
+const memberOf = (code: string, id: string) => `/v1/trips/${encodeURIComponent(code)}/members/${encodeURIComponent(id)}`
+/** Null = those about the day on the trip. */
+const reportsOf = (code: string, id: string | null) => (id === null ? `/v1/trips/${encodeURIComponent(code)}/plan/reports` : `${memberOf(code, id)}/reports`)
 
 export class ApiError extends Error {
   readonly code: string
@@ -267,7 +272,7 @@ export class ApiClient {
 
   // ---- accounts ----------------------------------------------------------------
 
-  async signIn(provider: 'apple' | 'google', idToken: string, name?: string): Promise<Account> {
+  async signIn(provider: 'apple' | 'google', idToken: string, name?: string): Promise<SignInResponse> {
     // Deliberately not through withSession: this call is what mints the account token, and a
     // 401 here means the identity was rejected, not that a session needs refreshing.
     const session = await this.send<SignInResponse>(
@@ -277,7 +282,7 @@ export class ApiClient {
     )
     this.accountToken = session.token
     this.store.write(session.token)
-    return session.account
+    return session
   }
 
   signOut(): void {
@@ -285,7 +290,7 @@ export class ApiClient {
     this.store.write(null)
   }
 
-  me(): Promise<{ account: Account }> {
+  me(): Promise<Pick<SignInResponse, 'account' | 'confirmsWithApple'>> {
     return this.call('/v1/me', undefined, { method: 'GET' })
   }
 
@@ -294,18 +299,21 @@ export class ApiClient {
    *
    * Asked once and with the sign-in only, unlike `withSession`: an anonymous session would be told
    * `sign_in_required` as well, and that is also what a deletion is told whose first answer got lost.
+   *
+   * False = Odyssey may still be in the person's list of apps at Apple.
    */
-  async deleteAccount(passes: string[]): Promise<void> {
+  async deleteAccount(passes: string[], apple?: AppleConfirmation): Promise<boolean> {
     const token = this.accountToken
     if (token === null) throw new ApiError({ code: 'token_expired', status: 401, message: 'Nobody is signed in.' })
     try {
-      await this.send('/v1/me', { tripTokens: passes.slice(0, MAX_TRIP_TOKENS) }, token, { method: 'DELETE' })
+      const { signInEnded } = await this.send<{ signInEnded?: boolean }>('/v1/me', { tripTokens: passes.slice(0, MAX_TRIP_TOKENS), ...(apple ? { apple } : {}) }, token, { method: 'DELETE' })
+      this.signOut()
+      return signInEnded !== false
     } catch (err) {
       // The sign-in has run out. The account is still there, and signing in again is the way to it.
       if (err instanceof ApiError && err.isAuth && err.code !== 'sign_in_required') this.signOut()
       throw err
     }
-    this.signOut()
   }
 
   // ---- group trips -------------------------------------------------------------
@@ -382,6 +390,30 @@ export class ApiClient {
 
   unsharePlan(code: string, pass: string): Promise<TripAnswer> {
     return this.withPass(`/v1/trips/${encodeURIComponent(code)}/plan`, undefined, pass, 'DELETE')
+  }
+
+  /** To the person who started the trip. `memberId` null = the day on it. */
+  report(code: string, pass: string, memberId: string | null, reason: ReportReason): Promise<TripAnswer> {
+    return this.withPass(reportsOf(code, memberId), { reason }, pass)
+  }
+
+  /** The host has looked at it, and everything is fine. */
+  dismissReports(code: string, pass: string, memberId: string | null): Promise<TripAnswer> {
+    return this.withPass(reportsOf(code, memberId), undefined, pass, 'DELETE')
+  }
+
+  setBlocked(code: string, pass: string, memberId: string, blocked: boolean): Promise<TripAnswer> {
+    return this.withPass(`${memberOf(code, memberId)}/block`, undefined, pass, blocked ? 'PUT' : 'DELETE')
+  }
+
+  /** The host only. It closes the invite as well. */
+  removeMember(code: string, pass: string, memberId: string): Promise<TripAnswer> {
+    return this.withPass(memberOf(code, memberId), undefined, pass, 'DELETE')
+  }
+
+  /** The host only. */
+  openInvite(code: string, pass: string): Promise<TripAnswer> {
+    return this.withPass(`/v1/trips/${encodeURIComponent(code)}`, { inviteOpen: true }, pass, 'PATCH')
   }
 
   // ---- plans sent as a link ------------------------------------------------------

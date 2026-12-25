@@ -36,6 +36,11 @@ return [
             'client_ids' => array_values(array_filter(array_map('trim', explode(',', (string) env('APPLE_CLIENT_IDS', ''))))),
             'issuers' => ['https://appleid.apple.com'],
             'jwks_url' => 'https://appleid.apple.com/auth/keys',
+            // Only for ending somebody's Sign in with Apple when they delete their account. Empty = they
+            // are told how to do it themselves. See docs/sign-in-setup.md.
+            'team_id' => (string) env('APPLE_TEAM_ID', ''),
+            'key_id' => (string) env('APPLE_KEY_ID', ''),
+            'private_key' => (string) env('APPLE_PRIVATE_KEY', ''),
         ],
         'google' => [
             'client_ids' => array_values(array_filter(array_map('trim', explode(',', (string) env('GOOGLE_OAUTH_CLIENT_IDS', ''))))),
@@ -61,6 +66,9 @@ return [
     | lost signal, and a stale pin on a map is worse than no pin.
     */
     'trips' => [
+        // Where this API is asked by the world. Only set where a machine that nobody asks is put to
+        // sleep: trips:watch keeps it awake until the last position is erased.
+        'own_address' => rtrim((string) env('ODYSSEY_OWN_ADDRESS', ''), '/'),
         'lifetime_days' => (int) env('ODYSSEY_TRIP_LIFETIME_DAYS', 30),
         'web_url' => rtrim((string) env('ODYSSEY_WEB_URL', 'http://localhost:3000'), '/'),
         'max_days_ahead' => (int) env('ODYSSEY_TRIP_MAX_DAYS_AHEAD', 365),

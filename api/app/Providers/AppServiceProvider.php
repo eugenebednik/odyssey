@@ -20,6 +20,8 @@ use App\Integrations\Google\GoogleRoutes;
 use App\Integrations\Google\GoogleWeather;
 use App\Integrations\Http\KeepAliveHttpFactory;
 use App\Integrations\Http\OutboundConnections;
+use App\Integrations\Http\OwnAddress;
+use App\Integrations\Identity\AppleRevoker;
 use App\Integrations\Identity\OidcVerifier;
 use App\Integrations\Mock\EstimatedTravel;
 use App\Integrations\Mock\HeuristicLlm;
@@ -36,6 +38,7 @@ use App\Services\ResponseCache;
 use App\Services\SharedPlanService;
 use App\Services\TokenService;
 use App\Services\TravelTimeService;
+use App\Services\TripModerationService;
 use App\Services\TripRouteService;
 use App\Services\TripService;
 use App\Services\VenueSearchService;
@@ -68,6 +71,7 @@ class AppServiceProvider extends ServiceProvider
             $app->make(OutboundConnections::class),
             $app->make(Dispatcher::class),
         ));
+        $this->app->bind(OwnAddress::class, fn (Application $app) => new OwnAddress($app->make(Http::class), (string) config('odyssey.trips.own_address')));
 
         $this->app->singleton(TokenService::class, function (): TokenService {
             $config = config('odyssey.session');
@@ -76,14 +80,26 @@ class AppServiceProvider extends ServiceProvider
             return new TokenService($secret, $config['ttl'], $config['issuer'], $config['audience'], $config['account_ttl']);
         });
 
-        $this->app->singleton(TripService::class, fn () => new TripService(config('odyssey.trips')));
+        $this->app->singleton(TripService::class, fn (Application $app) => new TripService(
+            config('odyssey.trips'), $app->make(TripModerationService::class),
+        ));
         // Built per request, as anything new should be under Octane. It holds only config, but
         // nothing gains from it outliving the request.
         $this->app->bind(SharedPlanService::class, fn () => new SharedPlanService(config('odyssey.trips')));
 
-        $this->app->singleton(AccountService::class, fn (Application $app) => new AccountService(
-            $this->identityVerifiers($app),
-        ));
+        $this->app->singleton(AccountService::class, function (Application $app): AccountService {
+            $verifiers = $this->identityVerifiers($app);
+            $apple = config('odyssey.identity.apple');
+
+            return new AccountService($verifiers, new AppleRevoker(
+                $app->make(Http::class),
+                $verifiers['apple'] ?? null,
+                (string) $apple['team_id'],
+                (string) $apple['key_id'],
+                (string) $apple['private_key'],
+                config('odyssey.trips.web_url').'/',
+            ));
+        });
 
         $this->app->singleton(ResponseCache::class, fn (Application $app) => new ResponseCache(
             $app->make(CacheFactory::class), config('odyssey.cache'),

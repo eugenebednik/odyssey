@@ -2147,3 +2147,205 @@ struct TripAccountTests {
         #expect(rig.around.forgotten == 1)
     }
 }
+
+@Suite("Group trip: when somebody should not be there")
+@MainActor
+struct TripReportTests {
+    private static let cleo = Fixtures.member("member-cleo", "Cleo", host: false, you: false)
+    private let out = APIError(code: "not_a_member", status: 404, message: "You are not part of this trip.")
+
+    private func reports(_ rig: TripRig) -> [Message] { rig.around.told.filter { $0.text.contains("reported") } }
+
+    /// Ben, with Cleo in the trip as well.
+    private func guest() async -> TripRig {
+        let rig = await TripRig.guest()
+        rig.api.trip.members.append(Self.cleo)
+        await rig.tick()
+        return rig
+    }
+
+    @Test func theOrganizerIsToldWhatAndNotByWhom() async throws {
+        let rig = await TripRig.hosting(), ben = TripRig.ben.id
+        var looked: [(code: String, id: String?)] = []
+        rig.model.lookInto = { looked.append(($0, $1)) }
+        rig.api.change(ben) { $0.reports = ["offensive"] }
+        await rig.tick()
+        await rig.tick()
+        #expect(reports(rig).map(\.text) == ["Somebody reported Ben."])
+        #expect(reports(rig)[0].seconds == nil)
+        #expect(reports(rig)[0].action?.label == "Look")
+        reports(rig)[0].action?.run()
+        await settle()
+        #expect(looked.map(\.code) == [code] && looked.map(\.id) == [ben])
+        // A new reason is news again, one that is not known yet as well.
+        rig.api.change(ben) { $0.reports = ["offensive", "spam"] }
+        await rig.tick()
+        #expect(reports(rig).count == 2)
+        #expect(ReportReason.reported(rig.model.members[1].reports) == "offensive name or words, something else")
+        // Looked at from the list: then there is nothing to look into any more.
+        #expect(reports(rig)[1].holds?() == true)
+        #expect(await rig.model.dismissReports(rig.model.members[1]))
+        #expect(rig.api.dismissals.asked == [MemberAsked(code: code, pass: "pass-host", memberID: ben)])
+        #expect(reports(rig)[1].holds?() == false)
+        // That says nothing: the row and the sheet do.
+        #expect(rig.around.texts.last == "Somebody reported Ben.")
+    }
+
+    @Test func theOrganizerIsToldByTheFirstAnswerAfterANewLaunchAndOnce() async {
+        var ben = TripRig.ben
+        ben.reports = ["unkind"]
+        let rig = TripRig(trip: Fixtures.trip(members: [Fixtures.member(), ben]))
+        rig.passes.kept[code] = "pass-host"
+        rig.passes.known = [KnownTrip(code: code, name: "SoHo, Dec 23")]
+        rig.model.begin()
+        await rig.model.restore()
+        #expect(rig.around.texts == ["Somebody reported Ben."])
+        await rig.model.open(code: code)
+        await rig.tick()
+        #expect(reports(rig).count == 1)
+    }
+
+    @Test func nobodyElseIsToldOfAReportWhateverAnAnswerSays() async {
+        let rig = await TripRig.guest()
+        rig.api.change("member-ana") { $0.reports = ["unkind"] }
+        rig.api.trip.sharedPlan?.reports = ["other"]
+        await rig.tick()
+        #expect(rig.model.host?.reports == ["unkind"])
+        #expect(reports(rig).isEmpty)
+    }
+
+    @Test func aPersonIsReportedWithTwoTaps() async throws {
+        let rig = await guest(), model = rig.model
+        #expect(await model.report(Self.cleo, .offensive))
+        #expect(rig.api.reports.asked == [MemberAsked(code: code, pass: "pass-joined", memberID: Self.cleo.id, reason: .offensive)])
+        let said = try #require(rig.around.told.last)
+        #expect(said.text == "Ana sees this now.")
+        #expect(said.action?.label == "Block Cleo")
+        #expect(said.seconds == 12)
+        #expect(said.trip == code)
+        said.action?.run()
+        await settle()
+        #expect(rig.api.blocks.asked == [MemberAsked(code: code, pass: "pass-joined", memberID: Self.cleo.id, blocked: true)])
+        #expect(rig.around.texts.last == "You and Cleo don't see each other on the map any more.")
+        // Whoever is blocked already needs no button for it, and a day cannot be.
+        await model.report(model.members[2], .stranger)
+        #expect(rig.around.told.last?.action == nil)
+        await model.report(nil, .unkind)
+        #expect(rig.around.texts.last == "Ana sees this now.")
+        #expect(rig.around.told.last?.action == nil)
+        #expect(rig.api.reports.last == MemberAsked(code: code, pass: "pass-joined", memberID: nil, reason: .unkind))
+    }
+
+    @Test func aReportThatDidNotGetThereCanBeSentAgain() async {
+        let rig = await guest(), model = rig.model
+        rig.api.reports.fail(APIError.offline)
+        #expect(await !model.report(Self.cleo, .unkind))
+        #expect(model.error == APIError.offline.userMessage)
+        #expect(model.canRetry)
+        #expect(!rig.around.texts.contains("Ana sees this now."))
+        await model.retry()
+        #expect(rig.around.texts.last == "Ana sees this now.")
+        #expect(rig.api.reports.asked == Array(repeating: MemberAsked(code: code, pass: "pass-joined", memberID: Self.cleo.id, reason: .unkind), count: 2))
+        #expect(model.error == nil)
+        // They have left meanwhile: once more would change nothing, and the trip goes on.
+        rig.api.reports.fail(APIError(code: "not_in_trip", status: 404, message: "That person is not in this trip any more."))
+        #expect(await !model.report(Self.cleo, .unkind))
+        #expect(model.error == "That person is not in this trip any more.")
+        #expect(!model.canRetry)
+        #expect(model.trip != nil)
+    }
+
+    @Test func theOrganizerIsNotReportedToThemselves() async {
+        let guest = await guest(), host = await TripRig.hosting(plan: shared(by: "Ben"))
+        #expect(guest.model.members.map(guest.model.canReport) == [false, false, true])
+        #expect(guest.model.canReportDay)
+        #expect(host.model.members.map(host.model.canReport) == [false, false])
+        #expect(!host.model.canReportDay)
+        // Their own day is taken off, not reported.
+        let own = await TripRig.guest(plan: shared(by: "Ben"))
+        #expect(own.model.canTakeOff && !own.model.canReportDay)
+    }
+
+    @Test func blockedPeopleDoNotSeeEachOther() async throws {
+        let rig = await TripRig.guest(), model = rig.model
+        rig.api.trip.members[0] = Fixtures.member(you: false, at: fix)
+        await rig.tick()
+        #expect(model.host?.status == "On the map")
+        #expect(model.pins.count == 1)
+        #expect(await model.setBlocked(try #require(model.host), true))
+        #expect(model.host?.status == "Blocked")
+        #expect(model.pins.isEmpty)
+        #expect(await model.setBlocked(try #require(model.host), false))
+        #expect(model.host?.status == "Not on the map")
+        #expect(rig.around.texts.last == "You and Ana see each other on the map again.")
+        #expect(rig.api.blocks.last?.blocked == false)
+    }
+
+    @Test func removingClosesTheInviteAndItOpensAgain() async {
+        let rig = await TripRig.hosting(plan: shared()), model = rig.model
+        // An older server says nothing about it.
+        #expect(model.inviteOpen)
+        #expect(await model.removeMember(TripRig.ben))
+        #expect(rig.api.removals.asked == [MemberAsked(code: code, pass: "pass-host", memberID: TripRig.ben.id)])
+        #expect(model.members.map(\.displayName) == ["Ana"])
+        #expect(rig.around.texts.last == "Ben is out of the trip.")
+        // Sending a link that lets nobody in is not what comes next.
+        #expect(!model.inviteOpen && !model.alone && model.next != .invite)
+        #expect(await model.openInvite())
+        #expect(rig.around.texts.last == "The link lets people in again.")
+        #expect(model.inviteOpen && model.next == .invite)
+    }
+
+    @Test func aReportedDayIsTakenOffOrKept() async throws {
+        for keeps in [true, false] {
+            var day = shared()
+            day.reports = ["unkind"]
+            let rig = await TripRig.hosting(plan: day), model = rig.model
+            var looked: [String?] = []
+            model.lookInto = { looked.append($1) }
+            let told = try #require(reports(rig).first)
+            #expect(told.text == "Somebody reported the day.")
+            told.action?.run()
+            await settle()
+            #expect(looked == [nil])
+            if keeps { #expect(await model.dismissReports(nil)) } else { await model.unsharePlan() }
+            #expect((model.plan != nil) == keeps)
+            #expect(model.trip?.sharedPlan?.reports?.isEmpty != false)
+            #expect(told.holds?() == false)
+        }
+    }
+
+    @Test func whoWasRemovedIsToldSo() async {
+        let rig = await TripRig.onTheMap(), out = out
+        rig.model.leaveView()
+        rig.api.tripsRead.usual = { _ in throw out }
+        rig.api.positions.usual = { _ in throw out }
+        await rig.tick()
+        #expect(rig.model.trip == nil)
+        #expect(!rig.location.isWatched)
+        #expect(rig.passes.kept.isEmpty)
+        #expect(rig.around.texts.last == "You're not in the group trip any more.")
+        #expect(rig.around.told.last?.seconds == nil)
+        #expect(rig.model.removed)
+    }
+
+    /// On its own screen, the screen says it. A link that is opened next is another matter.
+    @Test func theScreenOfTheTripSaysItItself() async {
+        let rig = await TripRig.guest(), model = rig.model, out = out
+        rig.api.tripsRead.usual = { _ in throw out }
+        await rig.tick()
+        #expect(model.dead && model.removed && !model.endedByHost)
+        #expect(rig.around.texts.isEmpty)
+        rig.api.openness.usual = { _ in false }
+        await model.open(code: code)
+        #expect(model.dead && !model.removed)
+
+        // A pass that is bad says nothing about the trip.
+        let old = await TripRig.guest()
+        old.model.leaveView()
+        old.api.tripsRead.usual = { _ in throw notMember }
+        await old.later(minutes: 1)
+        #expect(old.model.trip == nil && !old.model.removed)
+        #expect(old.around.texts.last == "Your group trip is over.")
+    }
+}

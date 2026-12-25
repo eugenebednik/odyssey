@@ -292,6 +292,15 @@ struct TripAsked: Equatable {
     var timeZone: String
 }
 
+/// About one of the people in a trip. Nil = about the day on it.
+struct MemberAsked: Equatable {
+    var code: String
+    var pass: String
+    var memberID: String?
+    var reason: ReportReason?
+    var blocked: Bool?
+}
+
 struct RouteAsked: Equatable {
     var origin: Coordinate
     var mode: TravelMode
@@ -350,8 +359,11 @@ final class FakeAPI: OdysseyAPI, TripAPI {
     let providersAsked = Endpoint<Void, [String]> { ["apple", "google"] }
     let signIns = Endpoint<(provider: String, idToken: String, name: String?), Account> { _ in Fixtures.ana }
     let accounts = Endpoint<Void, Account> { Fixtures.ana }
-    /// With the passes that were sent along.
+    /// Whether Apple has to be asked before the account is deleted. Nil = an older server.
+    var confirmsWithApple: Bool?
+    /// With the passes that were sent along. False = Odyssey may still be on the list at Apple.
     let deletions = Endpoint<[String], Bool> { _ in true }
+    private(set) var confirmations: [AppleConfirmation?] = []
     lazy var created = Endpoint<TripAsked, TripResponse> { [unowned self] asked in
         if trip.lastDay != nil { end(on: asked.lastDay, asked.timeZone) }
         return TripResponse(trip: trip, tripToken: "pass-host")
@@ -368,6 +380,33 @@ final class FakeAPI: OdysseyAPI, TripAPI {
         put(nil, in: asked.code)
         return held(asked.code)
     }
+    /// Whoever sent it is not the host, so nothing of it is in the answer.
+    lazy var reports = Endpoint<MemberAsked, Trip> { [unowned self] _ in trip }
+    lazy var dismissals = Endpoint<MemberAsked, Trip> { [unowned self] asked in
+        if let id = asked.memberID { change(id) { $0.reports = [] } } else { trip.sharedPlan?.reports = [] }
+        return trip
+    }
+    lazy var blocks = Endpoint<MemberAsked, Trip> { [unowned self] asked in
+        change(asked.memberID) {
+            if asked.blocked == true { $0 = $0.offTheMap }
+            $0.blocked = asked.blocked
+        }
+        return trip
+    }
+    lazy var removals = Endpoint<MemberAsked, Trip> { [unowned self] asked in
+        trip.members.removeAll { $0.id == asked.memberID }
+        trip.inviteOpen = false
+        return trip
+    }
+    lazy var reopenings = Endpoint<(code: String, pass: String), Trip> { [unowned self] _ in
+        trip.inviteOpen = true
+        return trip
+    }
+    /// Something about one of them, as the server has it.
+    func change(_ id: String?, _ change: (inout TripMember) -> Void) {
+        for index in trip.members.indices where trip.members[index].id == id { change(&trip.members[index]) }
+    }
+
     private func held(_ code: String) -> Trip { second.flatMap { $0.code == code ? $0 : nil } ?? trip }
     let leaves = Endpoint<(code: String, pass: String), Bool> { _ in true }
     let ends = Endpoint<(code: String, pass: String), Bool> { _ in true }
@@ -460,7 +499,7 @@ final class FakeAPI: OdysseyAPI, TripAPI {
         let next = plan.map { SharedPlan(title: title, setBy: by, setAt: "2026-12-23T17:40:0\(plansSet)Z", plan: $0) }
         trip = Trip(
             code: trip.code, name: trip.name, shareUrl: trip.shareUrl, expiresAt: trip.expiresAt, lastDay: trip.lastDay, timeZone: trip.timeZone,
-            endsAt: trip.endsAt, youAreHost: trip.youAreHost, sharedPlan: next, members: trip.members
+            endsAt: trip.endsAt, youAreHost: trip.youAreHost, inviteOpen: trip.inviteOpen, sharedPlan: next, members: trip.members
         )
     }
 
@@ -468,16 +507,18 @@ final class FakeAPI: OdysseyAPI, TripAPI {
         signInProviders = try await providersAsked.answer(())
         return signInProviders
     }
-    func signIn(provider: String, idToken: String, name: String?) async throws -> Account {
+    func signIn(provider: String, idToken: String, name: String?) async throws -> SignedIn {
         let account = try await signIns.answer((provider, idToken, name))
         isSignedIn = true
-        return account
+        return SignedIn(account: account, confirmsWithApple: confirmsWithApple)
     }
     func signOut() async { isSignedIn = false }
-    func me() async throws -> Account { try await accounts.answer(()) }
-    func deleteAccount(passes: [String]) async throws {
-        _ = try await deletions.answer(passes.sorted())
+    func me() async throws -> SignedIn { SignedIn(account: try await accounts.answer(()), confirmsWithApple: confirmsWithApple) }
+    func deleteAccount(passes: [String], apple: AppleConfirmation?) async throws -> Bool {
+        confirmations.append(apple)
+        let ended = try await deletions.answer(passes.sorted())
         isSignedIn = false
+        return ended
     }
     func createTrip(name: String, lastDay: String, timeZone: String) async throws -> TripResponse {
         let answer = try await created.answer(TripAsked(name: name, lastDay: lastDay, timeZone: timeZone))
@@ -504,6 +545,19 @@ final class FakeAPI: OdysseyAPI, TripAPI {
         return answer(try await shared.answer((title, plan)))
     }
     func unsharePlan(code: String, pass: String) async throws -> TripAnswer { answer(try await unshared.answer(())) }
+    func report(code: String, pass: String, memberID: String?, reason: ReportReason) async throws -> TripAnswer {
+        answer(try await reports.answer(MemberAsked(code: code, pass: pass, memberID: memberID, reason: reason)))
+    }
+    func dismissReports(code: String, pass: String, memberID: String?) async throws -> TripAnswer {
+        answer(try await dismissals.answer(MemberAsked(code: code, pass: pass, memberID: memberID)))
+    }
+    func setBlocked(code: String, pass: String, memberID: String, blocked: Bool) async throws -> TripAnswer {
+        answer(try await blocks.answer(MemberAsked(code: code, pass: pass, memberID: memberID, blocked: blocked)))
+    }
+    func removeMember(code: String, pass: String, memberID: String) async throws -> TripAnswer {
+        answer(try await removals.answer(MemberAsked(code: code, pass: pass, memberID: memberID)))
+    }
+    func openInvite(code: String, pass: String) async throws -> TripAnswer { answer(try await reopenings.answer((code, pass))) }
     func memberRoute(code: String, pass: String, origin: Coordinate, mode: TravelMode, localTime: String, stopIndex: Int?) async throws -> MemberRoute {
         try await routes.answer(RouteAsked(origin: origin, mode: mode, localTime: localTime, stopIndex: stopIndex))
     }

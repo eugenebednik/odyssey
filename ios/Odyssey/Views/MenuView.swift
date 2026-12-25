@@ -1,3 +1,4 @@
+import AuthenticationServices
 import OdysseyKit
 import SwiftUI
 
@@ -140,16 +141,20 @@ struct MenuView: View {
 struct DeleteAccountSheet: View {
     let app: AppModel
 
+    @Environment(\.authorizationController) private var authorizationController
+    @Environment(\.openURL) private var openURL
+
     var body: some View {
         SheetFrame(planner: app.planner, title: "Delete your account?") {
             Text("Your account and the trips you started are deleted at once, and you leave the trips you joined. This can't be undone.").odyLine()
             if app.planner.keptUntil != nil {
                 Text("This also clears the day kept on this \(DeviceName.current).").odyLine().padding(.top, 8)
             }
+            if app.trips.confirmsWithApple { Text("Apple asks you first whether it's you.").odyLine().padding(.top, 8) }
             if let error = app.trips.error { WrongText("Your account is still there. \(error)").padding(.top, 10) }
         } foot: {
             Button("Keep my account") { app.planner.closeSheet() }.buttonStyle(OdyButtonStyle())
-            Button("Delete it", action: delete).buttonStyle(OdyButtonStyle(.danger)).disabled(app.trips.busy)
+            Button(app.isAskingApple ? "Waiting for Apple" : "Delete it", action: delete).buttonStyle(OdyButtonStyle(.danger)).disabled(app.trips.busy || app.isAskingApple)
         }
         .onAppear { app.trips.dismissError() }
         .onDisappear { app.trips.dismissError() }
@@ -157,8 +162,7 @@ struct DeleteAccountSheet: View {
 
     private func delete() {
         Task {
-            await app.trips.deleteAccount()
-            if !app.trips.isSignedIn, app.trips.error == nil { app.planner.tell(Message(text: "Your account is deleted.", seconds: 6)) }
+            await app.deleteAccount { await AppleSignIn.confirm(with: authorizationController) } open: { openURL($0) }
         }
     }
 }

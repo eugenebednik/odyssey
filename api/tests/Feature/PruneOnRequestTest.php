@@ -76,6 +76,7 @@ it('is woken at the address the API really has', function () {
     }
 
     expect(preg_match("/^app = '(.+)'$/m", $read('fly/api.toml'), $app))->toBe(1)
+        ->and($read('fly/api.toml'))->toContain("ODYSSEY_OWN_ADDRESS = 'https://{$app[1]}.fly.dev'")
         ->and($workflow)->toContain("https://{$app[1]}.fly.dev/healthz\n")->toMatch("/cron: '[1-5]?[1-9] \* \* \* \*'/");
 });
 

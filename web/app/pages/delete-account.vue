@@ -38,7 +38,7 @@ onMounted(() => {
           <li>Open Odyssey, in the app or with the button below.</li>
           <li>Open the Menu.</li>
           <li>Under "Your account", choose "Delete my account". If the Menu shows "Sign in" instead, sign in first, the same way as when you made the account.</li>
-          <li>Choose "Delete it".</li>
+          <li>Choose "Delete it". If you signed in with Apple, Apple may ask you first whether it's you.</li>
         </ol>
         <a href="/" class="btn glow ody-info-go" data-test="open-odyssey">Open Odyssey</a>
       </section>
@@ -49,6 +49,7 @@ onMounted(() => {
           <li>Every trip you started, for everyone in it, with its day plan and all positions.</li>
           <li>Your name and your position in the trips you joined with that account, or on that device.</li>
           <li>The day kept on the device you delete the account on.</li>
+          <li>If you signed in with Apple: Odyssey's place in the list of apps at Apple. If that doesn't work, Odyssey says so and shows you where to do it.</li>
         </ul>
       </section>
       <section>

@@ -309,9 +309,28 @@ internal class FakeTripApi(
     }
     val memberRoute = Question<List<Any?>, MemberRoute> { asked -> routeTo(asked[5] as Int) }
 
+    /** The person it is told of reads it, so only the host's own [server] would show it. */
+    val report = Question<List<Any?>, Trip> { current() }
+    val dismissReports = Question<List<Any?>, Trip> { (_, _, id) ->
+        if (id == null) server = server.copy(sharedPlan = server.sharedPlan?.copy(reports = emptyList())) else change(id) { it.copy(reports = emptyList()) }
+        current()
+    }
+    val setBlocked = Question<List<Any?>, Trip> { (_, _, id, blocked) ->
+        change(id) { if (blocked == true) it.copy(blocked = true, sharing = false, position = null) else it.copy(blocked = false) }
+        current()
+    }
+    val removeMember = Question<List<Any?>, Trip> { (_, _, id) ->
+        server = server.copy(members = server.members.filter { it.id != id }, inviteOpen = false)
+        current()
+    }
+    val openInvite = Question<List<Any?>, Trip> {
+        server = server.copy(inviteOpen = true)
+        current()
+    }
+
     private val questions = listOf(
         loadProviders, signIn, me, deleteAccount, createTrip, changeLastDay, myTrips, joinTrip, tripIsOpen, trip, putPosition, stopSharing, leaveTrip, endTrip,
-        sharePlan, unsharePlan, memberRoute,
+        sharePlan, unsharePlan, memberRoute, report, dismissReports, setBlocked, removeMember, openInvite,
     )
     val isUntouched: Boolean get() = questions.all { it.asked.isEmpty() }
 
@@ -348,9 +367,11 @@ internal class FakeTripApi(
         return MemberRoute(MemberRoute.Stop(index, stop.name, stop.lat, stop.lng, stop.arrive, stop.depart), 14, 1120.0, estimated = false)
     }
 
-    private fun changeYou(change: (TripMember) -> TripMember) {
-        server = server.copy(members = server.members.map { if (it.isYou) change(it) else it })
+    fun change(id: Any?, change: (TripMember) -> TripMember) {
+        server = server.copy(members = server.members.map { if (it.id == id) change(it) else it })
     }
+
+    private fun changeYou(change: (TripMember) -> TripMember) = change(server.you?.id, change)
 
     fun place(at: Coordinate?, accuracy: Int? = null) =
         changeYou { it.copy(sharing = at != null, position = at?.let { TripPosition(at.lat, at.lng, accuracy, now().toString()) }) }
@@ -386,6 +407,12 @@ internal class FakeTripApi(
     override suspend fun unsharePlan(code: String, pass: String) = answered(unsharePlan.invoke(listOf(code, pass)))
     override suspend fun memberRoute(code: String, pass: String, origin: Coordinate, mode: TravelMode, localTime: String, stopIndex: Int?) =
         memberRoute.invoke(listOf(code, pass, origin, mode, localTime, stopIndex))
+
+    override suspend fun report(code: String, pass: String, memberId: String?, reason: ReportReason) = answered(report.invoke(listOf(code, pass, memberId, reason)))
+    override suspend fun dismissReports(code: String, pass: String, memberId: String?) = answered(dismissReports.invoke(listOf(code, pass, memberId)))
+    override suspend fun setBlocked(code: String, pass: String, memberId: String, blocked: Boolean) = answered(setBlocked.invoke(listOf(code, pass, memberId, blocked)))
+    override suspend fun removeMember(code: String, pass: String, memberId: String) = answered(removeMember.invoke(listOf(code, pass, memberId)))
+    override suspend fun openInvite(code: String, pass: String) = answered(openInvite.invoke(listOf(code, pass)))
 }
 
 /** One server for all of it, as the real client is. */

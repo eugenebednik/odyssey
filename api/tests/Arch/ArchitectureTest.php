@@ -36,9 +36,11 @@ arch('the database is reachable only from the models and the services that own t
         'App\Models',
         'App\Services\AccountService',
         'App\Services\TripService',
+        'App\Services\TripModerationService',
         'App\Services\SavedPlanService',
         'App\Services\SharedPlanService',
         'App\Console\Commands\PruneTrips',
+        'App\Console\Commands\WatchTrips',
     ]);
 
 // Planning without signing in is still anonymous, and that is the part people get for free.

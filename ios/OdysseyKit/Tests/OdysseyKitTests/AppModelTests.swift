@@ -836,6 +836,148 @@ struct AppWayTests {
     }
 }
 
+@Suite("The app: somebody who should not be there")
+@MainActor
+struct AppReportTests {
+    /// The host's phone, just started: the trip is known, and nobody looks at it.
+    private func host(_ trip: Trip) async -> Phone {
+        let phone = Phone(passes: {
+            let passes = MemoryPasses()
+            passes.kept[code] = "pass-1"
+            passes.known = [KnownTrip(code: code, name: "SoHo, Dec 23", until: nil)]
+            return passes
+        }())
+        phone.api.trip = trip
+        await phone.start()
+        return phone
+    }
+
+    /// "Somebody reported Ben." is said anywhere; "Look" leads to what can be done about it.
+    @Test func theOrganizerLooksIntoAReport() async throws {
+        var ben = TripRig.ben
+        ben.reports = ["offensive"]
+        let phone = await host(Fixtures.trip(members: [Fixtures.member(), ben]))
+        #expect(!phone.trips.viewing)
+        let message = try #require(phone.app.message)
+        #expect(message.text == "Somebody reported Ben.")
+        #expect(message.action?.label == "Look")
+        #expect(message.seconds == nil)
+        message.action?.run()
+        await settle()
+        #expect(phone.trips.viewing)
+        #expect(phone.planner.sheet == .person)
+        #expect(phone.app.person?.displayName == "Ben")
+        #expect(phone.app.message == nil)
+
+        // They leave while it is open: then there is nothing left to do about them.
+        phone.api.trip = Fixtures.trip()
+        await phone.trips.refresh()
+        #expect(phone.planner.sheet == nil)
+        phone.app.openPerson(ben.id)
+        #expect(phone.planner.sheet == nil)
+    }
+
+    @Test func lookingIntoAReportedDayShowsTheDay() async throws {
+        var shared = SharedPlan(title: "SoHo", setBy: "Ben", setAt: "2026-12-23T16:20:00Z", plan: TripPlan(date: Fixtures.date, mode: .walk, timeZone: Fixtures.newYorkZone, stops: []))
+        shared.reports = ["other"]
+        let phone = await host(Fixtures.trip(plan: shared, members: [Fixtures.member(), TripRig.ben]))
+        #expect(phone.app.message?.text == "Somebody reported the day.")
+        phone.app.message?.action?.run()
+        await settle()
+        #expect(phone.trips.viewing)
+        #expect(phone.planner.sheet == nil)
+        #expect(phone.app.looksAtDay)
+        phone.app.dayWasShown()
+        #expect(!phone.app.looksAtDay)
+    }
+
+    /// Dealt with from the list, there is nothing to look into any more.
+    @Test func theMessageGoesOnceTheReportIsDealtWith() async throws {
+        var ben = TripRig.ben
+        ben.reports = ["offensive"]
+        let phone = await host(Fixtures.trip(members: [Fixtures.member(), ben]))
+        await phone.openTrip()
+        #expect(phone.app.message?.text == "Somebody reported Ben.")
+        #expect(await phone.trips.dismissReports(ben))
+        #expect(phone.app.message == nil)
+        #expect(phone.trips.members.last?.reports == [])
+    }
+}
+
+@Suite("The app: deleting the account")
+@MainActor
+struct AppDeletionTests {
+    private let confirmation = AppleConfirmation(authorizationCode: "code-1", identityToken: "token-1")
+
+    private func signedIn(withApple: Bool = true) async -> Phone {
+        let phone = Phone(signedIn: true)
+        phone.api.confirmsWithApple = withApple
+        await phone.start()
+        #expect(phone.trips.confirmsWithApple == withApple)
+        return phone
+    }
+
+    @Test func appleIsAskedFirstAndWhatItGaveGoesAlong() async {
+        let phone = await signedIn()
+        var asked = 0
+        await phone.app.deleteAccount {
+            asked += 1
+            #expect(phone.app.isAskingApple)
+            #expect(phone.api.deletions.count == 0)
+            return .confirmed(confirmation)
+        } open: { _ in }
+        #expect(asked == 1)
+        #expect(!phone.app.isAskingApple)
+        #expect(phone.api.confirmations == [confirmation])
+        #expect(!phone.trips.isSignedIn && !phone.trips.confirmsWithApple)
+        #expect(phone.app.message?.text == "Your account is deleted.")
+        #expect(phone.app.message?.seconds == 6)
+    }
+
+    @Test func appleSheetClosedSendsNothingAndDeletesNothing() async {
+        let phone = await signedIn()
+        await phone.app.deleteAccount { .cancelled } open: { _ in }
+        #expect(phone.api.deletions.count == 0)
+        #expect(phone.trips.isSignedIn)
+        #expect(phone.app.message == nil)
+        #expect(phone.trips.error == nil)
+    }
+
+    @Test func withoutAppleItIsDeletedAllTheSameAndTheRestIsSaid() async throws {
+        let phone = await signedIn()
+        phone.api.deletions.next(false)
+        var opened: [URL] = []
+        await phone.app.deleteAccount { .unreachable } open: { opened.append($0) }
+        #expect(phone.api.confirmations == [nil])
+        #expect(!phone.trips.isSignedIn)
+        let message = try #require(phone.app.message)
+        #expect(message.text == "Your account is deleted. Apple may still list Odyssey among your apps.")
+        #expect(message.action?.label == "Take it off there")
+        #expect(message.seconds == nil)
+        message.action?.run()
+        #expect(opened.map(\.absoluteString) == ["https://support.apple.com/en-us/102571"])
+    }
+
+    @Test func nobodyIsSentToAppleWhoDidNotSignInThere() async {
+        let phone = await signedIn(withApple: false)
+        await phone.app.deleteAccount {
+            Issue.record("Apple was asked")
+            return .cancelled
+        } open: { _ in }
+        #expect(phone.api.confirmations == [nil])
+        #expect(phone.app.message?.text == "Your account is deleted.")
+    }
+
+    @Test func whatWentWrongIsSaidAndTheAccountIsStillThere() async {
+        let phone = await signedIn()
+        phone.api.deletions.fail(APIError.offline)
+        await phone.app.deleteAccount { .confirmed(confirmation) } open: { _ in }
+        #expect(phone.trips.error == APIError.offline.userMessage)
+        #expect(phone.trips.isSignedIn)
+        #expect(phone.app.message == nil)
+    }
+}
+
 @Suite("The way back in memory")
 @MainActor
 struct MemoryTrailTests {

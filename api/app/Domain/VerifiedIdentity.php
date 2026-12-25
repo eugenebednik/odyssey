@@ -15,6 +15,8 @@ final class VerifiedIdentity
         public readonly string $subject,
         public readonly ?string $email,
         public readonly ?string $name,
+        /** Which of our apps the token was made for. */
+        public readonly ?string $audience = null,
     ) {}
 
     /**
@@ -29,7 +31,7 @@ final class VerifiedIdentity
 
         $trimmed = trim((string) $name);
 
-        return new self($this->provider, $this->subject, $this->email, $trimmed === '' ? null : $trimmed);
+        return new self($this->provider, $this->subject, $this->email, $trimmed === '' ? null : $trimmed, $this->audience);
     }
 
     /** What to show other people in a trip when nobody told us a name. */

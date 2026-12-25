@@ -53,11 +53,15 @@ const state = computed(() => {
 })
 /** They were in it a moment ago: for them it is no invite that does not work. */
 const wasIn = ref(false)
+/** What the strip said before the trip was here. What the trip itself has to say comes with it, and stays. */
+let earlier = planner.message
 watch(state, (now, before) => {
   if (now === 'trip') {
     wasIn.value = true
     // "Join again" has been done, whichever way.
-    if (planner.message?.action) planner.dismissMessage()
+    if (planner.message?.action && planner.message === earlier) planner.dismissMessage()
+  } else {
+    earlier = planner.message
   }
   // The page says it itself.
   if (now === 'dead' && before === 'trip') planner.dismissMessage()
@@ -67,7 +71,7 @@ watch(state, (now, before) => {
 
 /** The host of a trip that goes on after the day on it, or that has none: planning one is what comes next. */
 const plansNext = computed(() => trips.trip?.youAreHost === true && !trips.over && (trips.awaitsNextDay || trips.plan === null))
-const alone = computed(() => trips.members.length === 1 && trips.trip?.youAreHost === true && !trips.over && !plansNext.value)
+const alone = computed(() => trips.members.length === 1 && trips.trip?.youAreHost === true && !trips.over && !plansNext.value && trips.inviteOpen)
 const ownDay = computed(() => planner.day !== null || planner.picks.length > 0)
 function myDay() {
   if (planner.day && planner.screen !== 'day') planner.goTo('day')
@@ -147,9 +151,9 @@ const again = () => void (trips.canRetry ? trips.retry() : trips.open(code))
         <button type="button" class="btn glow" data-test="open-again" @click="again">Try again</button>
       </div>
       <div v-else data-test="invite-dead">
-        <h1 class="ody-h1" tabindex="-1">{{ !wasIn ? "This invite doesn't work any more" : trips.endedByHost ? 'The host ended this trip' : 'This trip has ended' }}</h1>
+        <h1 class="ody-h1" tabindex="-1">{{ !wasIn ? "This invite doesn't work any more" : trips.removed ? "You're not in this trip any more" : trips.endedByHost ? 'The host ended this trip' : 'This trip has ended' }}</h1>
         <p class="ody-sub ody-gone-line">
-          {{ wasIn ? "Everyone's place on the map is deleted, and the link doesn't work any more." : 'The trip has ended, or part of the link is missing. Ask your friend to send it again.' }}
+          {{ wasIn && trips.removed ? 'Your name and your place on the map are deleted.' : wasIn ? "Everyone's place on the map is deleted, and the link doesn't work any more." : 'The trip has ended, or part of the link is missing. Ask your friend to send it again.' }}
         </p>
         <button type="button" class="btn glow" data-test="own-day" @click="way.out">Plan a day of my own</button>
       </div>

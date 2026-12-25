@@ -9,8 +9,9 @@ class ChangeTripRequest extends ApiRequest
     {
         // Whether the date is near enough, and which clock counts, only the trip can say: see TripService.
         return [
-            'lastDay' => ['required', 'string', 'date_format:Y-m-d'],
+            'lastDay' => ['required_without:inviteOpen', 'string', 'date_format:Y-m-d'],
             'timeZone' => ['sometimes', 'nullable', 'string', 'timezone:all_with_bc'],
+            'inviteOpen' => ['sometimes', 'boolean'],
         ];
     }
 }

@@ -5,7 +5,7 @@ import { usePlannerStore } from '~/stores/planner'
 import { useTripStore } from '~/stores/trip'
 
 // Asked once, before something in a group trip that cannot be taken back or that the others notice:
-// leaving it, ending it, taking the day off. When it is done, the trip's page sees to the rest.
+// leaving it, ending it, taking the day off, removing somebody. When it is done, the trip's page sees to the rest.
 const planner = usePlannerStore()
 const trips = useTripStore()
 
@@ -18,6 +18,11 @@ const QUESTIONS = {
   endTrip: {
     title: 'End the trip for everyone?', text: () => "The link stops working, and everyone's place on the map is deleted. This can't be undone.",
     no: 'Keep the trip', yes: 'End it for everyone', run: trips.end,
+  },
+  removePerson: {
+    title: `Remove ${trips.person?.displayName} from the trip?`,
+    text: () => `${trips.person?.displayName}'s name and place on the map are deleted. The link lets nobody new in until you open it again.`,
+    no: `Keep ${trips.person?.displayName}`, yes: `Remove ${trips.person?.displayName}`, run: async () => { if (trips.person) await trips.removeMember(trips.person) },
   },
   removePlan: { title: 'Take the day off for everyone?', text: () => null, no: 'Keep it', yes: 'Take it off', run: trips.unsharePlan },
 }

@@ -41,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -71,10 +72,16 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -163,6 +170,23 @@ fun SentenceLink(
         LinkButton(link, onClick, enabled = enabled, label = label, size = size + 0.5, minHeight = 34.dp)
     }
 }
+
+/** A link among the words of a sentence. It is smaller than a finger, so a touch just beside it counts as well. */
+@Composable
+fun LinkedText(before: String, link: String, after: String, onClick: () -> Unit, modifier: Modifier = Modifier, align: TextAlign = TextAlign.Unspecified) {
+    val latest by rememberUpdatedState(onClick)
+    Text(
+        buildAnnotatedString {
+            append(before)
+            withLink(LinkAnnotation.Clickable(link, linkLook) { latest() }) { append(link) }
+            append(after)
+        },
+        style = OdyType.small, textAlign = align, modifier = modifier,
+    )
+}
+
+/** How a link looks that stands in a text. */
+val linkLook = TextLinkStyles(SpanStyle(color = Nocturne.accentTextStrong, textDecoration = TextDecoration.Underline))
 
 // endregion
 
@@ -260,28 +284,35 @@ fun LinkButton(
     }
 }
 
-/** One of a few answers: the one that holds now has a tick and an accent line. */
+/** One of a few answers: the one that holds now has a tick and an accent line. With [chosen] null each of them does something, and none of them holds. */
 @Composable
-fun OptionButton(text: String, detail: String?, chosen: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, centred: Boolean = false, icon: ImageVector? = null) {
+fun OptionButton(
+    text: String, detail: String?, chosen: Boolean?, onClick: () -> Unit, modifier: Modifier = Modifier, centred: Boolean = false, icon: ImageVector? = null, enabled: Boolean = true,
+) {
+    val holds = chosen == true
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val shape = RoundedCornerShape(12.dp)
     Row(
         modifier
             .clip(shape)
-            .background(Nocturne.accent(if (pressed) 0.2f else if (chosen) 0.12f else 0f))
-            .border(1.dp, if (chosen) Nocturne.accent else Nocturne.hairline(), shape)
-            .selectable(chosen, interaction, indication = null, role = Role.RadioButton, onClick = onClick)
+            .background(Nocturne.accent(if (pressed) 0.2f else if (holds) 0.12f else 0f))
+            .border(1.dp, if (holds) Nocturne.accent else Nocturne.hairline(), shape)
+            .then(
+                if (chosen == null) Modifier.clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+                else Modifier.selectable(chosen, interaction, indication = null, enabled = enabled, role = Role.RadioButton, onClick = onClick),
+            )
             .defaultMinSize(minHeight = Nocturne.hitTarget)
-            .padding(horizontal = if (centred) 4.dp else 14.dp, vertical = 5.dp),
+            .alpha(if (enabled) 1f else 0.5f)
+            .padding(horizontal = if (centred) 4.dp else 14.dp, vertical = if (chosen == null) 8.dp else 5.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (icon != null) OdyIcon(icon, if (chosen) Nocturne.accentText else Nocturne.textTertiary)
+        if (icon != null) OdyIcon(icon, if (holds) Nocturne.accentText else Nocturne.textTertiary)
         Column(Modifier.weight(1f), horizontalAlignment = if (centred) Alignment.CenterHorizontally else Alignment.Start) {
-            Text(text, style = OdyType.body(14.5, FontWeight.Medium, if (chosen) Nocturne.accentText else Nocturne.text))
+            Text(text, style = OdyType.body(14.5, FontWeight.Medium, if (holds) Nocturne.accentText else Nocturne.text))
             if (detail != null) Text(detail, style = OdyType.body(12.5, color = Nocturne.textTertiary))
         }
-        if (chosen && !centred) OdyIcon(OdyIcons.check, Nocturne.accentText, size = 16.dp)
+        if (holds && !centred) OdyIcon(OdyIcons.check, Nocturne.accentText, size = 16.dp)
     }
 }
 

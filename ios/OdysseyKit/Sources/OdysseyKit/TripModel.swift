@@ -87,6 +87,7 @@ public final class TripModel {
     /// The way to the group is measured again once the person is this far from where it was measured.
     nonisolated static let newRouteMeters = 100.0
     nonisolated static let messageSeconds = 6
+    public nonisolated static let joinAgain = "Join again"
     /// Long enough to read which day took the place of which, and to take it back.
     nonisolated static let undoSeconds = 12
     /// Longer than this, a time says less than how far away somebody is.
@@ -150,6 +151,8 @@ public final class TripModel {
     struct Said {
         var text: String
         var undo: (@MainActor () -> Void)?
+        /// Another way on, by name.
+        var action: Message.Action?
     }
 
     /// What went wrong, and what it was about: only the same thing working again makes it old news.
@@ -166,6 +169,9 @@ public final class TripModel {
     // MARK: State
 
     public private(set) var account: Account?
+    /// Deleting the account starts with Apple asking once more who this is, so that its sign-in ends there
+    /// as well.
+    public private(set) var confirmsWithApple = false
     /// A sign-in is kept on this phone. Whose it is may not be known yet: nobody could be asked.
     private var holdsSignIn = false
     public private(set) var trip: Trip? {
@@ -202,6 +208,9 @@ public final class TripModel {
     public private(set) var dead = false
     /// It was still going on when it was deleted: that was the host.
     public private(set) var endedByHost = false
+    /// The trip goes on, without this person: the host has removed them, or they have left it on another
+    /// phone.
+    public private(set) var removed = false
     /// A link is being looked into: who this is, and whether they are in the trip already.
     public private(set) var opening = false
     /// That could not be done. Another trip may still be open: it is not the one that was asked for.
@@ -275,6 +284,10 @@ public final class TripModel {
     @ObservationIgnored private var accountAsked: Task<Void, Error>?
     /// The trip or its screen came or went: what the planner wants to know.
     @ObservationIgnored var onChange: (@MainActor () -> Void)?
+    /// Shows what was reported in a trip: a person, or with nil the day.
+    @ObservationIgnored var lookInto: (@MainActor (_ code: String, _ memberID: String?) async -> Void)?
+    /// What the host has been told of already, so that each report is said once.
+    @ObservationIgnored private var toldReports: Set<String> = []
 
     public init(
         api: any TripAPI, location: any DeviceLocation, surroundings: any TripSurroundings,
@@ -310,6 +323,10 @@ public final class TripModel {
     public var pins: [TripMember] { members.filter { $0.position != nil } }
     /// As the server had them last.
     public var you: TripMember? { trip?.you }
+    /// Whoever started the trip, and reads what is reported.
+    public var host: TripMember? { trip?.members.first(where: \.isHost) }
+    /// After somebody was removed the link lets nobody new in, until the host opens it again.
+    public var inviteOpen: Bool { trip?.inviteOpen != false }
     /// What the name field of an invite starts with.
     public var inviteName: String { account?.displayName ?? "" }
     /// Every trip there is something to open of: the open one, and the ones this account started.
@@ -397,8 +414,8 @@ public final class TripModel {
     /// Somebody looks at a trip that goes on: reason enough to follow where the phone is.
     var needsLocation: Bool { trip != nil && viewing && presence == .here && !over }
 
-    /// Only the host is in it.
-    public var alone: Bool { members.count == 1 && trip?.youAreHost == true }
+    /// Only the host is in it, and the link lets others in.
+    public var alone: Bool { members.count == 1 && trip?.youAreHost == true && inviteOpen }
 
     /// The one next thing, for the bar.
     public var next: TripNext? {
@@ -550,6 +567,11 @@ public final class TripModel {
         return trip.youAreHost || shared.setBy == you?.displayName
     }
 
+    /// The host reads the reports, so there is nobody to report them to: the way is to write to us.
+    public func canReport(_ member: TripMember) -> Bool { trip?.youAreHost == false && !member.isHost && !member.isYou }
+    /// Whoever may take it off does that instead.
+    public var canReportDay: Bool { trip?.youAreHost == false && plan != nil && !canTakeOff && !over }
+
     /// The line to draw: this member's own way there. The trip's plan is a loop from whoever made
     /// it, and its roads would be a path they are not on. When the router returned no geometry, a
     /// straight line from them to the stop is the honest fallback.
@@ -587,14 +609,47 @@ public final class TripModel {
     }
 
     /// News, on the app's one message strip.
-    private func tell(_ text: String, undo: (@MainActor () -> Void)? = nil) {
-        surroundings.tell(Message(text: text, undo: undo, seconds: undo == nil ? Self.messageSeconds : Self.undoSeconds, trip: undo == nil ? nil : trip?.code))
+    private func tell(_ text: String, _ said: Said? = nil) {
+        let leadsOn = said?.undo != nil || said?.action != nil
+        surroundings.tell(Message(
+            text: text, undo: said?.undo, action: said?.action, seconds: leadsOn ? Self.undoSeconds : Self.messageSeconds, trip: leadsOn ? trip?.code : nil
+        ))
+    }
+
+    /// The host hears what was reported, never by whom: each reason once, also by the first answer after
+    /// Odyssey was started.
+    private func tellReports(of trip: Trip) {
+        guard trip.youAreHost else { return }
+        let code = trip.code
+        for (id, name) in [(String?.none, "the day")] + trip.members.map({ ($0.id, $0.displayName) }) {
+            let news = Set(Self.reports(in: trip, about: id).map { "\(code) \(id ?? "") \($0)" }).subtracting(toldReports)
+            guard !news.isEmpty else { continue }
+            toldReports.formUnion(news)
+            let look = Message.Action(label: "Look") { [weak self] in Task { await self?.lookInto?(code, id) } }
+            // Until it was looked at, from here or from the list: also while another trip is open.
+            surroundings.tell(Message(text: "Somebody reported \(name).", action: look) { [weak self] in
+                guard let self else { return false }
+                guard let now = trips.first(where: { $0.code == code }) else { return passes.pass(for: code) != nil }
+                return !Self.reports(in: now, about: id).isEmpty
+            })
+        }
+    }
+
+    /// Nil = about the day.
+    private static func reports(in trip: Trip, about memberID: String?) -> [String] {
+        (memberID == nil ? trip.sharedPlan?.reports : trip.members.first { $0.id == memberID }?.reports) ?? []
     }
 
     private static func isEnded(_ error: Error) -> Bool { (error as? APIError)?.code == "trip_ended" }
     /// The pass opens nothing any more: the trip is gone, or this person is no longer in it.
     private static func isOut(_ error: Error) -> Bool {
         ["trip_not_found", "not_a_member"].contains((error as? APIError)?.code)
+    }
+    /// The pass is good and the trip goes on, but they are not in it. With a 401 it is the pass that is
+    /// bad.
+    private static func isRemoved(_ error: Error) -> Bool {
+        guard let error = error as? APIError else { return false }
+        return error.code == "not_a_member" && error.status == 404
     }
 
     /// That the trip is gone, or over, is news and not a failed request, whatever was asked. False =
@@ -603,7 +658,7 @@ public final class TripModel {
         if Self.isEnded(error) {
             noteEnded(code)
         } else if Self.isOut(error) {
-            noteGone(code)
+            noteGone(code, goesOnWithoutThem: Self.isRemoved(error))
         } else if (error as? APIError)?.code == "trip_over" {
             // One from before the end, or before a sleep: it may have been made longer since.
             if trip?.code == code, asked.map({ $0.era == era }) ?? true { atTheEnd() }
@@ -638,13 +693,17 @@ public final class TripModel {
                 if let code, Self.isEnded(error) { forgetTrip(code) }
                 return nil
             }
+            // What went wrong in a trip that is not open any more is not said on the page of another one.
+            if seq == nil, let code, let trip, trip.code != code {
+                if Self.isEnded(error) || Self.isOut(error) { forgetTrip(code) }
+                return nil
+            }
             if let code, isNews(error, of: code, asked) { return nil }
             // The client has let go of a sign-in the server no longer takes, so the screen does too.
             if ["sign_in_required", "token_expired"].contains((error as? APIError)?.code), await !api.isSignedIn, asker == person {
                 account = nil
                 holdsSignIn = false
             }
-            // About a trip that is not open any more: "Try again" would stand on the screen of another one.
             guard isWaitedFor, seq != nil || code == nil || code == trip?.code else { return nil }
             fail(error, .action, again)
             return nil
@@ -719,9 +778,10 @@ public final class TripModel {
         if let before {
             var news = [off, mine ? said?.text : changed ? Self.news(of: next.sharedPlan, after: before.sharedPlan) : nil].compactMap { $0 }
             if let lastDay = next.lastDay, lastDay != before.lastDay { news.append("The last day is now \(CalendarDay.text(lastDay)).") }
-            if !news.isEmpty { tell(news.joined(separator: " "), undo: mine ? said?.undo : nil) }
+            if !news.isEmpty { tell(news.joined(separator: " "), mine ? said : nil) }
         }
         if over, seen, !viewing { tell(Self.offAtTheEnd) }
+        tellReports(of: next)
         keepRoute()
         if isBack { resumeSharing() }
         return true
@@ -769,12 +829,17 @@ public final class TripModel {
     public func signIn(provider: String, idToken: String, name: String? = nil) async {
         let asker = person
         _ = await attempt(again: { [weak self] in await self?.signIn(provider: provider, idToken: idToken, name: name) }) {
-            let account = try await api.signIn(provider: provider, idToken: idToken, name: name)
+            let me = try await api.signIn(provider: provider, idToken: idToken, name: name)
             guard asker == person else { return }
-            self.account = account
+            signedIn(as: me)
             holdsSignIn = true
             await loadMyTrips()
         }
+    }
+
+    private func signedIn(as me: SignedIn) {
+        account = me.account
+        confirmsWithApple = me.confirmsWithApple == true
     }
 
     /// Picks up a sign-in kept from before, quietly: a failure just means signed out. Several
@@ -874,7 +939,7 @@ public final class TripModel {
             defer { accountAsked = nil }
             do {
                 let me = try await api.me()
-                if asker == person { account = me }
+                if asker == person { signedIn(as: me) }
             } catch let error as APIError where !error.canRetry {
                 let held = await api.isSignedIn
                 if asker == person { holdsSignIn = held }
@@ -907,28 +972,33 @@ public final class TripModel {
     }
 
     /// The passes go along: a trip joined before signing in is known only to this phone, and the
-    /// server takes the person out of it in the same step. Everything goes, or nothing does.
-    public func deleteAccount() async {
-        let deleted: Bool? = await attempt(again: { [weak self] in await self?.deleteAccount() }) {
+    /// server takes the person out of it in the same step. Everything goes, or nothing does. Nil = it was
+    /// not deleted, which `error` says. False = Odyssey may still be in the list of apps at Apple.
+    @discardableResult
+    public func deleteAccount(apple: AppleConfirmation? = nil) async -> Bool? {
+        let deleted: Bool? = await attempt(again: { [weak self] in await self?.deleteAccount(apple: apple) }) {
             let signedIn = await api.isSignedIn
             do {
-                try await api.deleteAccount(passes: Array(passes.all().values))
+                return try await api.deleteAccount(passes: Array(passes.all().values), apple: apple)
             } catch let error as APIError where signedIn && error.code == "sign_in_required" {
                 // There is no such account any more: an earlier try got through, and its answer was
                 // lost.
+                return true
             }
-            return true
         }
-        guard deleted == true else { return }
+        guard let deleted else { return nil }
         forgetPerson()
         surroundings.forgetDay()
         await api.signOut()
+        return deleted
     }
 
     /// Whoever was here is gone.
     private func forgetPerson() {
         person += 1
         account = nil
+        confirmsWithApple = false
+        toldReports = []
         holdsSignIn = false
         myTrips = []
         openSeq += 1
@@ -998,6 +1068,7 @@ public final class TripModel {
         joining = nil
         dead = false
         endedByHost = false
+        removed = false
         notOpened = false
         if trip?.code == code {
             opening = false
@@ -1130,6 +1201,7 @@ public final class TripModel {
         // Opening somebody else's trip, the first question is "where am I supposed to be?", so it is
         // answered without waiting for a refresh or a tap.
         keepRoute()
+        tellReports(of: next)
     }
 
     /// Another trip comes in the place of this one, or of those that were not found again since Odyssey
@@ -1175,7 +1247,7 @@ public final class TripModel {
         viewing = false
         surroundings.tell(Message(
             text: "You left the trip. The same link lets you back in.",
-            action: Message.Action(label: "Join again") { [weak self] in Task { await self?.rejoin(code, displayName: me) } }
+            action: Message.Action(label: Self.joinAgain) { [weak self] in Task { await self?.rejoin(code, displayName: me) } }
         ))
     }
 
@@ -1272,6 +1344,51 @@ public final class TripModel {
         await change(said: Said(text: "The day was taken off the trip.")) { [api] in
             try await api.unsharePlan(code: $0.code, pass: $0.pass)
         }
+    }
+
+    /// To the person who started the trip. Nil = the day on it. False = it did not get there.
+    @discardableResult
+    public func report(_ member: TripMember?, _ reason: ReportReason) async -> Bool {
+        let code = trip?.code
+        let block = member.flatMap { member in
+            member.blocked == true ? nil : Message.Action(label: "Block \(member.displayName)") { [weak self] in
+                Task { await self?.setBlocked(member, true, in: code) }
+            }
+        }
+        return await change(said: Said(text: "\(host?.displayName ?? "Whoever started the trip") sees this now.", action: block)) { [api] in
+            try await api.report(code: $0.code, pass: $0.pass, memberID: member?.id, reason: reason)
+        }
+    }
+
+    /// The host has looked at it, and everything is fine.
+    @discardableResult
+    public func dismissReports(_ member: TripMember?) async -> Bool {
+        await change(said: nil) { [api] in try await api.dismissReports(code: $0.code, pass: $0.pass, memberID: member?.id) }
+    }
+
+    @discardableResult
+    public func setBlocked(_ member: TripMember, _ blocked: Bool) async -> Bool {
+        await setBlocked(member, blocked, in: nil)
+    }
+
+    @discardableResult
+    private func setBlocked(_ member: TripMember, _ blocked: Bool, in code: String?) async -> Bool {
+        let text = blocked ? "You and \(member.displayName) don't see each other on the map any more." : "You and \(member.displayName) see each other on the map again."
+        return await change(in: code, said: Said(text: text)) { [api] in
+            try await api.setBlocked(code: $0.code, pass: $0.pass, memberID: member.id, blocked: blocked)
+        }
+    }
+
+    @discardableResult
+    public func removeMember(_ member: TripMember) async -> Bool {
+        await change(said: Said(text: "\(member.displayName) is out of the trip.")) { [api] in
+            try await api.removeMember(code: $0.code, pass: $0.pass, memberID: member.id)
+        }
+    }
+
+    @discardableResult
+    public func openInvite() async -> Bool {
+        await change(said: Said(text: "The link lets people in again.")) { [api] in try await api.openInvite(code: $0.code, pass: $0.pass) }
     }
 
     /// Something the person changes in the open trip. The answer is the trip as it is now. "Try again" does
@@ -1437,17 +1554,21 @@ public final class TripModel {
         endedByHost = trips.first { $0.code == code }.map { !hasEnded($0) } ?? false
         forgetTrip(code)
         trouble = nil
+        removed = false
         // Its screen has nothing else to show; anywhere else the message is enough.
         dead = viewing
         if wasOpen || !viewing { surroundings.tell(Message(text: endedByHost ? "The host ended this trip." : "This trip has ended.")) }
     }
 
-    /// The link leads nowhere any more, and nobody can say why.
-    private func noteGone(_ code: String) {
+    /// The link leads nowhere any more, and nobody can say why. Or the trip goes on without this person,
+    /// which stays on screen until something else happens.
+    private func noteGone(_ code: String, goesOnWithoutThem: Bool = false) {
         endedByHost = false
+        removed = goesOnWithoutThem
         forgetTrip(code)
         dead = viewing
-        if !viewing { tell("Your group trip is over.") }
+        guard !viewing else { return }
+        if goesOnWithoutThem { surroundings.tell(Message(text: "You're not in the group trip any more.")) } else { tell("Your group trip is over.") }
     }
 
     /// The others have this person on their map, or did a moment ago.

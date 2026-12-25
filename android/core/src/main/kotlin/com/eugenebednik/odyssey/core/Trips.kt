@@ -33,12 +33,16 @@ data class TripMember(
     val isYou: Boolean,
     val sharing: Boolean,
     val position: TripPosition? = null,
+    /** By this person. Neither of the two sees the other on the map. */
+    val blocked: Boolean = false,
+    /** For the host only: why somebody reported them, each reason once. See [reported]. */
+    val reports: List<String> = emptyList(),
 ) {
     /** "Ana, started the trip", "Ana (you)" */
     val title: String get() = displayName + (if (isHost) ", started the trip" else "") + (if (isYou) " (you)" else "")
 
     /** What to show beside the name. */
-    val status: String get() = if (position != null) "On the map" else "Not on the map"
+    val status: String get() = if (blocked) "Blocked" else if (position != null) "On the map" else "Not on the map"
 }
 
 /**
@@ -108,9 +112,9 @@ data class TripPlan(
     override val stops: List<TripStop>,
 ) : TimedDay
 
-/** The one day plan a trip is sharing, and who put it there. */
+/** The one day plan a trip is sharing, and who put it there. [reports] are for the host only, as those of a [TripMember]. */
 @Serializable
-data class SharedPlan(val title: String, val setBy: String, val setAt: String, val plan: TripPlan)
+data class SharedPlan(val title: String, val setBy: String, val setAt: String, val plan: TripPlan, val reports: List<String> = emptyList())
 
 @Serializable
 data class Trip(
@@ -133,6 +137,8 @@ data class Trip(
     /** Absent on older responses, so decoding must not depend on it. */
     val sharedPlan: SharedPlan? = null,
     val members: List<TripMember>,
+    /** Whether somebody new can join. Not after a removal, until the host opens it again. */
+    val inviteOpen: Boolean = true,
 ) {
     val id: String get() = code
 

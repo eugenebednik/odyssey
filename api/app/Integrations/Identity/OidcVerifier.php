@@ -61,7 +61,8 @@ class OidcVerifier implements IdentityVerifier
         // `aud` is a string for both providers today, but the spec allows a list.
         $audience = $claims['aud'] ?? null;
         $audiences = is_array($audience) ? array_map('strval', $audience) : [(string) $audience];
-        if (array_intersect($audiences, $this->audiences) === []) {
+        $ours = array_values(array_intersect($audiences, $this->audiences));
+        if ($ours === []) {
             throw new ApiException(401, 'identity_rejected', 'That sign-in token was issued for a different app.');
         }
 
@@ -80,6 +81,7 @@ class OidcVerifier implements IdentityVerifier
             subject: $subject,
             email: $email === '' ? null : $email,
             name: $this->nameFrom($claims),
+            audience: $ours[0],
         );
     }
 

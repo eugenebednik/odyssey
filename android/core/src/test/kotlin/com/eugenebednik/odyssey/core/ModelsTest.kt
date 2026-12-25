@@ -444,6 +444,34 @@ class ModelsTest {
         assertEquals(null to null, old.lastDay to none)
     }
 
+    @Test
+    fun `who is blocked, what was reported, and whether the invite is open`() {
+        fun read(invite: String, person: String, day: String) = decode(
+            TripAnswer.serializer(),
+            """
+            {"trip":{"code":"K7M2PQ4T","name":"SoHo","shareUrl":"https://odyssey.example/t/K7M2PQ4T","expiresAt":"2027-01-22T17:40:00Z","youAreHost":true$invite,
+             "sharedPlan":{"title":"SoHo","setBy":"Ben","setAt":"2026-12-23T16:20:00Z","plan":{"stops":[]}$day},
+             "members":[{"id":"m2","displayName":"Ben","isHost":false,"isYou":false,"sharing":false,"position":null$person}]}}
+            """,
+        ).trip
+        val now = read(""","inviteOpen":false""", ""","blocked":true,"reports":["offensive","spam"]""", ""","reports":["unkind"]""")
+        assertEquals(Triple(false, "Blocked", listOf("unkind")), Triple(now.inviteOpen, now.members[0].status, now.sharedPlan?.reports))
+        // One that this version does not know yet breaks nothing.
+        assertEquals("offensive name or words, something else", reported(now.members[0].reports))
+        // An older server says nothing about any of it.
+        val old = read("", "", "")
+        assertEquals(Triple(true, "Not on the map", emptyList<String>()), Triple(old.inviteOpen, old.members[0].status, old.sharedPlan?.reports))
+        assertNull(reported(old.members[0].reports))
+    }
+
+    @Test
+    fun `the reasons of a report, in the words of the buttons`() {
+        assertEquals(listOf("Unkind or threatening", "Offensive name or words", "Nobody knows this person", "Something else"), reasonsFor(day = false).map { it.label })
+        assertEquals(listOf("unkind", "offensive", "other"), reasonsFor(day = true).map { it.wire })
+        // Two that nobody knows yet are one thing to read.
+        assertEquals("something else, nobody knows this person", reported(listOf("spam", "other", "stranger", "scam")))
+    }
+
     // Sent by an app from before a plan had a date, a way of getting there or times.
     @Test
     fun `an older plan still reads`() {

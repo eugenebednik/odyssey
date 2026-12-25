@@ -14,6 +14,8 @@ public enum Screen: String, Codable, CaseIterable, Sendable {
 public enum Sheet: String, Codable, CaseIterable, Sendable {
     case `where`, when, reach, mode, newDay, share, sent, signIn, tripName, lastDay, menu
     case deleteAccount, leaveTrip, endTrip, removePlan
+    /// Somebody who should not be in the trip, or a day that should not.
+    case person, report, reportDay, removePerson
 }
 
 public struct Entry: Codable, Hashable, Sendable {

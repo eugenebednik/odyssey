@@ -63,19 +63,26 @@ after this creates the schema by itself.
 
 Nobody is shown a position once its trip is over, or once it is five minutes old: the API sees to that in
 every answer. The rows themselves are cleared by `trips:prune` (positions nobody is shown any more, and
-trips 30 days after their last day) and `plans:prune-shared` (plan links after 30 days). Two things run them:
+trips 30 days after their last day) and `plans:prune-shared` (plan links after 30 days). Three things run them:
+
+- **Every minute, beside the server.** The entrypoint starts `trips:watch` once the schema is up to date. It runs
+  both, and while anybody's position is still stored it asks for the API's own `/healthz` by its public address
+  (`ODYSSEY_OWN_ADDRESS` in `fly/api.toml`), every 20 seconds. Fly puts a machine to sleep only when nobody asks
+  it for anything, so it stays awake until the last position is erased, some five minutes after the last one was
+  sent. Without the address it asks nobody. When the database does not answer it stops asking after five minutes.
 
 - **Every request.** `PruneExpiredTrips` is a terminable middleware: after an answer has gone out it runs
   both, at most once a minute, behind an atomic cache lock so two machines cannot both start. The API scales
   to zero, so `schedule:work` would mean paying for a machine to stay awake purely to run two commands. While
   it is awake, Fly's own health check (every 30 seconds) is enough.
 - **Every hour, a request from GitHub.** An API nobody calls sleeps, and erases nothing: when a trip ends in
-  the night, its last positions would lie there until somebody uses Odyssey again.
+  the night and the watcher has failed, its last positions would lie there until somebody uses Odyssey again.
   `.github/workflows/wake-for-cleanup.yml` asks for `/healthz` once an hour, which wakes the machine for a few
   minutes. It needs no secret, costs nothing at GitHub while the repository is public, and can be started by
   hand (Actions, Wake for clean-up, Run workflow). It works once it is on `main`.
 
-The privacy policy says "a few hours later at most" and not "within the hour", because of what can go wrong:
+The first is what erases positions within minutes, and the other two are there for when it fails. For that case the
+privacy policy says "a few hours later at most" and not "within the hour", because of what can go wrong then:
 
 - GitHub starts scheduled runs late when it is busy, and leaves some out. The next one makes up for it.
 - **After 60 days without any activity in the repository, GitHub switches the schedule off.** It emails first.

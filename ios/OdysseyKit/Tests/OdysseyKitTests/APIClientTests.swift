@@ -402,12 +402,63 @@ struct APIClientTests {
         let transport = FakeTransport()
         transport.enqueue(204, "")
         let api = signedIn(transport)
-        try await api.deleteAccount(passes: (1...60).map { "pass-\($0)" })
+        // 204 is what an older server says: nothing about Apple.
+        #expect(try await api.deleteAccount(passes: (1...60).map { "pass-\($0)" }, apple: nil))
         #expect(transport.requests[0].httpMethod == "DELETE")
         #expect(transport.paths == ["/v1/me"])
         let sent = try JSONSerialization.jsonObject(with: transport.requests[0].httpBody ?? Data()) as? [String: [String]]
         #expect(sent?["tripTokens"]?.count == 50)
         #expect(await !api.isSignedIn)
+    }
+
+    @Test func whatAppleGaveGoesAlongAndTheAnswerSaysWhetherItsSignInEnded() async throws {
+        let transport = FakeTransport()
+        transport.enqueue(200, #"{"deleted":true,"signInEnded":true}"#)
+        #expect(try await signedIn(transport).deleteAccount(passes: ["pass-1"], apple: AppleConfirmation(authorizationCode: "code-1", identityToken: "token-1")))
+        let sent = try JSONSerialization.jsonObject(with: transport.requests[0].httpBody ?? Data()) as? [String: Any]
+        #expect(sent?["apple"] as? [String: String] == ["authorizationCode": "code-1", "identityToken": "token-1"])
+        #expect(sent?["tripTokens"] as? [String] == ["pass-1"])
+
+        // Without it nothing is said of Apple, not even that there was nothing.
+        transport.enqueue(200, #"{"deleted":true,"signInEnded":false}"#)
+        #expect(try await !signedIn(transport).deleteAccount(passes: [], apple: nil))
+        #expect(transport.requests[1].httpBody.map { String(decoding: $0, as: UTF8.self) } == #"{"tripTokens":[]}"#)
+    }
+
+    @Test func whoIsSignedInSaysWhetherAppleIsAskedBeforeTheAccountIsDeleted() async throws {
+        let transport = FakeTransport(), api = signedIn(transport)
+        for (body, asks) in [(#","confirmsWithApple":true"#, true), (#","confirmsWithApple":false"#, false), ("", nil)] as [(String, Bool?)] {
+            transport.enqueue(200, #"{"account":{"id":"a1","displayName":"Ana","email":null,"provider":"apple"}\#(body)}"#)
+            #expect(try await api.me().confirmsWithApple == asks)
+        }
+    }
+
+    // MARK: Somebody who should not be there
+
+    @Test func reportsBlocksAndRemovalsGoToThePersonAndThoseOfTheDayToTheDay() async throws {
+        let transport = FakeTransport(), api = signedIn(transport), trip = "/v1/trips/K7M2PQ4T"
+        let body = #"{"trip":{"code":"K7M2PQ4T","name":"SoHo","shareUrl":"https://odyssey.example/t/K7M2PQ4T","expiresAt":"2027-01-22T17:40:00Z","youAreHost":true,"members":[]}}"#
+        for _ in 0..<8 { transport.enqueue(200, body) }
+        _ = try await api.report(code: "K7M2PQ4T", pass: "pass-1", memberID: "m-2", reason: .offensive)
+        _ = try await api.report(code: "K7M2PQ4T", pass: "pass-1", memberID: nil, reason: .unkind)
+        _ = try await api.dismissReports(code: "K7M2PQ4T", pass: "pass-1", memberID: "m-2")
+        _ = try await api.dismissReports(code: "K7M2PQ4T", pass: "pass-1", memberID: nil)
+        _ = try await api.setBlocked(code: "K7M2PQ4T", pass: "pass-1", memberID: "m-2", blocked: true)
+        _ = try await api.setBlocked(code: "K7M2PQ4T", pass: "pass-1", memberID: "m-2", blocked: false)
+        _ = try await api.removeMember(code: "K7M2PQ4T", pass: "pass-1", memberID: "m-2")
+        _ = try await api.openInvite(code: "K7M2PQ4T", pass: "pass-1")
+        #expect(zip(transport.requests, transport.paths).map { "\($0.httpMethod ?? "") \($1)" } == [
+            "POST \(trip)/members/m-2/reports", "POST \(trip)/plan/reports", "DELETE \(trip)/members/m-2/reports", "DELETE \(trip)/plan/reports",
+            "PUT \(trip)/members/m-2/block", "DELETE \(trip)/members/m-2/block", "DELETE \(trip)/members/m-2", "PATCH \(trip)",
+        ])
+        #expect(transport.requests.allSatisfy { $0.value(forHTTPHeaderField: "X-Trip-Token") == "pass-1" })
+        #expect(transport.requests.map { $0.httpBody.map { String(decoding: $0, as: UTF8.self) } ?? "" } == [
+            #"{"reason":"offensive"}"#, #"{"reason":"unkind"}"#, "", "", "", "", "", #"{"inviteOpen":true}"#,
+        ])
+        // What the API says about it is said as it is.
+        let says = "The organizer cannot be reported to themselves. Block them, leave the trip, or write to us."
+        transport.enqueue(409, #"{"error":{"code":"organizer_reported","message":"\#(says)"}}"#)
+        #expect(await error { try await api.report(code: "K7M2PQ4T", pass: "pass-1", memberID: "m-1", reason: .other) }?.userMessage == says)
     }
 
     /// An anonymous session would be told "sign in" as well, which would look like an account that is
@@ -417,12 +468,12 @@ struct APIClientTests {
             let transport = FakeTransport()
             transport.enqueue(401, #"{"error":{"code":"\#(code)","message":"x"}}"#)
             let api = signedIn(transport)
-            #expect(await error { try await api.deleteAccount(passes: ["pass-1"]) }?.code == code)
+            #expect(await error { try await api.deleteAccount(passes: ["pass-1"], apple: nil) }?.code == code)
             #expect(transport.paths == ["/v1/me"])
             // It has run out: signing in again is the way to the account, which is still there.
             if code == "token_expired" {
                 #expect(await !api.isSignedIn)
-                #expect(await error { try await api.deleteAccount(passes: []) }?.code == "token_expired")
+                #expect(await error { try await api.deleteAccount(passes: [], apple: nil) }?.code == "token_expired")
                 #expect(transport.requests.count == 1)
             }
         }
@@ -430,7 +481,7 @@ struct APIClientTests {
         let transport = FakeTransport()
         transport.enqueue(error: URLError(.timedOut))
         let api = signedIn(transport)
-        #expect(await error { try await api.deleteAccount(passes: []) }?.code == "timeout")
+        #expect(await error { try await api.deleteAccount(passes: [], apple: nil) }?.code == "timeout")
         #expect(await api.isSignedIn)
     }
 
@@ -473,7 +524,7 @@ struct APIClientTests {
         #expect(await error { try await api.signIn(provider: "apple", idToken: "bad", name: nil) }?.code == "identity_rejected")
         #expect(transport.paths == ["/v1/session", "/v1/auth/sign-in"])
 
-        let account = try await api.signIn(provider: "apple", idToken: "good", name: "Ana")
+        let account = try await api.signIn(provider: "apple", idToken: "good", name: "Ana").account
         #expect(account.displayName == "Ana")
         #expect(store.read() == "account-token")
         _ = try await api.myTrips()

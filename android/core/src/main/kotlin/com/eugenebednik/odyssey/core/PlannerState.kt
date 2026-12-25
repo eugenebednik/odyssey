@@ -108,7 +108,7 @@ class Message(
     val text: String,
     val undo: (() -> Unit)? = null,
     val retry: (() -> Unit)? = null,
-    /** Another way on, by name ("Join again"). */
+    /** Another way on, by name ("Join again", "Look"). */
     val action: Action? = null,
     /** Goes by itself after this long; null = stays until something else happens. */
     val seconds: Int? = null,

@@ -21,7 +21,9 @@ is a change to both: same models, same state machines, same test cases.
   the time it sets off, never the place), day plans kept in an account before December 2026 (no
   new ones: `POST /v1/plans/saved` answers 410), and day plans someone shared as a link (added 2026-12-20: no account needed, 30 days,
   and never the sharer's starting point or route; `SharedPlanService::clean` keeps it that way).
-  Nothing else. The position
+  For somebody who should not be in a trip (added 2026-12-24): who reported whom and why, from a fixed list, who
+  blocked whom, and which accounts the organizer removed; never free text, never a time, and the reporter is
+  shown to nobody. Nothing else. The position
   columns are overwritten, never appended to — there is no movement history anywhere, and the
   privacy policy promises exactly that, so adding one is a product decision, not a migration.
   `tests/Arch/ArchitectureTest.php` names every class allowed to reach the database.

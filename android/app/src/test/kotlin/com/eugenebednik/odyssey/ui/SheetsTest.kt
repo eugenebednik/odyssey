@@ -228,12 +228,12 @@ class SheetsTest {
         // The next question comes by itself.
         shows("What should we call the trip?", "Your friends see this name.", "A day out, Dec 23")
         shows("Last day, Wed, Dec 23", "Going for several days? Choose the last one. After it, nobody is shown on the map.")
-        assertEquals(listOf("Start the trip"), glowing())
+        assertEquals(listOf("Agree and start the trip"), glowing())
         compose.onNode(hasSetTextAction() and hasText("A day out, Dec 23")).performTextClearance()
         press("Last day, Wed, Dec 23")
         press("Monday, December 28, 2026")
         press("Choose this day")
-        press("Start the trip")
+        press("Agree and start the trip")
         // An emptied field means the name that was there.
         assertEquals("""{"name":"A day out, Dec 23","lastDay":"2026-12-28","timeZone":"America/New_York"}""", server.bodies["POST /v1/trips"])
         assertNull(planner.sheet)
@@ -248,7 +248,7 @@ class SheetsTest {
         press("Share")
         press("Go together as a group")
         server.offline = true
-        press("Start the trip")
+        press("Agree and start the trip")
         assertTrue(has("I couldn't start the trip.", substring = true))
         assertEquals(Sheet.TripName, planner.sheet)
         button("Close").performClick()

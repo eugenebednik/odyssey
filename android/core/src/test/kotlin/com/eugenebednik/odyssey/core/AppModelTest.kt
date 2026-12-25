@@ -282,7 +282,7 @@ class AppModelTest {
 
     // region The clock of a trip
 
-    /** Everything is filled in, so "Start the trip" can be pressed long before anybody knows what time it is there. */
+    /** Everything is filled in, so "Agree and start the trip" can be pressed long before anybody knows what time it is there. */
     @Test
     fun startingATripWaitsForTheClockThere() = runTest {
         fun signedIn() = Bench(this, api = FakeServer(trips = FakeTripApi(isSignedIn = true)))
@@ -598,6 +598,35 @@ class AppModelTest {
     // endregion
 
     // region Signing out
+
+    /** "Somebody reported Ben." is said anywhere; "Look" leads to what can be done about it. */
+    @Test
+    fun theOrganizerLooksIntoAReport() = runTest {
+        fun reported(trip: Trip = makeTrip().copy(members = listOf(ANA_MEMBER, BEN_MEMBER.copy(reports = listOf("offensive"))))) =
+            Bench(this, api = FakeServer(trips = FakeTripApi(trip)), passes = MemoryPasses().apply { all[CODE] = "pass-1"; known = listOf(KnownTrip(CODE, "SoHo, Dec 23")) }).also { it.show() }
+
+        val t = reported()
+        assertFalse(t.trips.viewing)
+        val message = t.app.message!!
+        assertEquals("Somebody reported Ben." to "Look", message.text to message.action?.label)
+        message.action!!.run()
+        t.settle()
+        assertEquals(Triple(true, Sheet.Person, "Ben"), Triple(t.trips.isOnScreen, t.planner.sheet, t.app.person?.displayName))
+        assertNull(t.app.message)
+        // They leave while it is open: then it is about nobody, and there is no sheet for that.
+        t.api.trips.server = makeTrip()
+        t.advance(5_000)
+        assertNull(t.app.person)
+        t.planner.closeSheet()
+        t.app.openPerson(BEN_MEMBER.id)
+        assertNull(t.planner.sheet)
+
+        val day = reported(makeTrip().copy(sharedPlan = groupDay(DATE).copy(reports = listOf("other"))))
+        assertEquals("Somebody reported the day.", day.app.message?.text)
+        day.app.message!!.action!!.run()
+        day.settle()
+        assertEquals(true to null, day.trips.isOnScreen to day.planner.sheet)
+    }
 
     @Test
     fun `signing out clears the day on this phone`() = runTest {

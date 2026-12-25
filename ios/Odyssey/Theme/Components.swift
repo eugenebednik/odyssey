@@ -174,6 +174,30 @@ struct SentenceWithLink: View {
     private var button: some View { Button(link, action: action).buttonStyle(LinkButtonStyle(size: size)).disabled(!isEnabled) }
 }
 
+/// A sentence with a link inside it. All of it can be pressed: the word alone is too small to hit.
+struct LinkInSentence: View {
+    let before: String
+    let link: String
+    let after: String
+    var centered = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            (Text(before) + Text(link).fontWeight(.medium).foregroundStyle(Theme.accentTextStrong) + Text(after))
+                .odyFont(13)
+                .lineSpacing(2)
+                .foregroundStyle(Theme.textTertiary)
+                .multilineTextAlignment(centered ? .center : .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: Theme.hitTarget, alignment: centered ? .center : .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(.isLink)
+    }
+}
+
 /// One of a few answers in a sheet. One tap gives it and closes the sheet.
 struct OptionButton: View {
     let label: String

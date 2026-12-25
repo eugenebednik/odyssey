@@ -88,10 +88,13 @@ class TripModelTest {
         val told = mutableListOf<Message>()
         val texts: List<String> get() = told.map { it.text }
         var daysForgotten = 0
+
+        /** What "Look" was pressed for: the trip, and the person or null for the day. */
+        val looked = mutableListOf<Pair<String, String?>>()
         val trip = TripModel(
             api, location, passes, leftTrip, test.backgroundScope, permission = { permission }, here = { here }, travelMode = { TravelMode.Walk },
             timeFormat = { TimeFormat.H12 }, units = { UnitSystem.Metric }, tell = { told += it }, forgetDay = { daysForgotten += 1 },
-            now = { now().plusMillis(phoneAhead) }, deviceZone = { ZoneId.of(zone) },
+            lookInto = { code, id -> looked += code to id }, now = { now().plusMillis(phoneAhead) }, deviceZone = { ZoneId.of(zone) },
         )
         val watching: Int get() = location.watches.size
 
@@ -1417,6 +1420,22 @@ class TripModelTest {
         assertNull(lost.api.yours)
     }
 
+    @Test
+    fun whatWentWrongInAnotherTripIsNotSaidInThisOne() = runTest {
+        for (wrong in listOf(offline(), ended(), gone(), ApiError("not_a_member", 404, "You are not part of this trip."))) {
+            val t = hosting()
+            t.alsoIn(porto, "pass-porto")
+            val answer = t.api.sharePlan.later()
+            val sent = t.ask { t.trip.sharePlan("SoHo", GROUP_DAY) }
+            t.settle()
+            t.trip.open(OTHER)
+            answer.completeExceptionally(wrong)
+            sent.join()
+            assertEquals(Triple("Porto", null, false), Triple(t.trip.trip?.name, t.trip.error, t.trip.dead), wrong.code)
+            assertEquals(emptyList(), t.texts, wrong.code)
+        }
+    }
+
     // endregion
 
     // region When the trip is over
@@ -2148,9 +2167,11 @@ class TripModelTest {
         val message = t.told.last()
         assertEquals("You left the trip. The same link lets you back in." to null, message.text to message.seconds)
         assertEquals("Join again", message.action?.label)
+        assertTrue(message.holds())
 
         message.action!!.run()
         t.settle()
+        assertFalse(message.holds())
         assertEquals(listOf<Any?>(CODE, "Ben"), t.api.joinTrip.asked.last())
         assertEquals(CODE, t.trip.trip?.code)
         assertTrue(t.trip.viewing)
@@ -2321,6 +2342,179 @@ class TripModelTest {
         t.trip.leave()
         assertNull(t.trip.trip)
         assertNull(t.trip.error)
+    }
+
+    // endregion
+
+    // region When somebody should not be there
+
+    private fun reportedFor(vararg reasons: String) = HOSTED.copy(members = listOf(ANA_MEMBER, BEN_MEMBER.copy(reports = reasons.toList())))
+    private val Bench.reports: List<Message> get() = told.filter { "reported" in it.text }
+
+    @Test
+    fun theOrganizerIsNotReportedToThemselves() = runTest {
+        val guest = guest(AS_GUEST.copy(members = AS_GUEST.members + CLEO)).trip
+        assertEquals(listOf(false, false, true), guest.members.map(guest::canReport))
+        assertTrue(guest.canReportDay)
+        val host = hosting(HOSTED.copy(sharedPlan = BY_BEN)).trip
+        assertEquals(listOf(false, false), host.members.map(host::canReport))
+        assertFalse(host.canReportDay)
+        // Their own day is taken off, not reported.
+        val own = guest(AS_GUEST.copy(sharedPlan = BY_BEN)).trip
+        assertTrue(own.canTakeOff && !own.canReportDay)
+    }
+
+    @Test
+    fun theOrganizerIsToldWhatAndNotByWhom() = runTest {
+        val t = hosting()
+        t.api.server = reportedFor("offensive")
+        t.tick()
+        t.tick()
+        val first = t.reports.single()
+        assertEquals("Somebody reported Ben." to null, first.text to first.seconds)
+        first.action!!.run()
+        assertEquals("Look" to (CODE to BEN_MEMBER.id), first.action.label to t.looked.single())
+        // A new reason is news again, one that is not known yet as well.
+        t.api.server = reportedFor("offensive", "spam")
+        t.tick()
+        assertEquals(2, t.reports.size)
+        assertEquals("offensive name or words, something else", reported(t.trip.members[1].reports))
+        // Looked at from the list: then there is nothing to look into any more.
+        assertTrue(t.reports.last().holds())
+        assertTrue(t.trip.dismissReports(t.trip.members[1]))
+        assertEquals(listOf<Any?>(CODE, "pass-host", BEN_MEMBER.id), t.api.dismissReports.asked.single())
+        assertFalse(t.reports.last().holds())
+        // That says nothing: the row and the sheet do.
+        assertEquals("Somebody reported Ben.", t.texts.last())
+    }
+
+    @Test
+    fun `the organizer is told by the first answer after a new launch, and once`() = runTest {
+        val t = again(hosting(), reportedFor("unkind"))
+        assertNull(t.trip.trip)
+        assertEquals(listOf("Somebody reported Ben."), t.texts)
+        assertTrue(t.told.single().holds())
+        t.trip.open(CODE)
+        t.tick()
+        assertEquals(1, t.reports.size)
+        // Also when they have gone on to another trip.
+        t.alsoIn(porto, "pass-porto")
+        t.trip.open(OTHER)
+        assertTrue(t.told.first().holds())
+    }
+
+    @Test
+    fun `nobody else is told of a report, whatever an answer says`() = runTest {
+        val t = guest()
+        t.api.server = t.api.server.copy(members = t.api.server.members.map { it.copy(reports = listOf("unkind")) }, sharedPlan = PLAN.copy(reports = listOf("other")))
+        t.tick()
+        assertEquals(listOf("unkind"), t.trip.host!!.reports)
+        assertTrue(t.reports.isEmpty())
+    }
+
+    @Test
+    fun aPersonIsReportedWithTwoTaps() = runTest {
+        val t = guest(AS_GUEST.copy(members = AS_GUEST.members + CLEO))
+        assertTrue(t.trip.report(CLEO, ReportReason.Offensive))
+        assertEquals(listOf<Any?>(CODE, "pass-guest", CLEO.id, ReportReason.Offensive), t.api.report.asked.single())
+        val said = t.told.last()
+        assertEquals(Triple("Ana sees this now.", "Block Cleo", 12), Triple(said.text, said.action?.label, said.seconds))
+        said.action!!.run()
+        t.settle()
+        assertEquals(listOf<Any?>(CODE, "pass-guest", CLEO.id, true), t.api.setBlocked.asked.single())
+        assertEquals("You and Cleo don't see each other on the map any more.", t.texts.last())
+        // Whoever is blocked already needs no button for it, and a day cannot be.
+        t.trip.report(t.trip.members[2], ReportReason.Stranger)
+        assertNull(t.told.last().action)
+        t.trip.report(null, ReportReason.Unkind)
+        assertEquals("Ana sees this now." to null, t.told.last().let { it.text to it.action })
+        assertEquals(listOf<Any?>(CODE, "pass-guest", null, ReportReason.Unkind), t.api.report.asked.last())
+    }
+
+    @Test
+    fun `a report that did not get there can be sent again`() = runTest {
+        val t = guest()
+        t.api.report.failsOnce(offline())
+        assertFalse(t.trip.report(t.trip.host, ReportReason.Unkind))
+        assertEquals("You seem to be offline." to true, t.trip.error to t.trip.canRetry)
+        assertTrue(t.texts.isEmpty())
+        t.trip.retry()
+        assertEquals(List(2) { listOf<Any?>(CODE, "pass-guest", ANA_MEMBER.id, ReportReason.Unkind) }, t.api.report.asked.toList())
+        assertNull(t.trip.error)
+        // They have left meanwhile: once more would change nothing.
+        t.api.report.failsOnce(ApiError("not_in_trip", 404, "That person is not in this trip any more."))
+        assertFalse(t.trip.report(t.trip.host, ReportReason.Unkind))
+        assertEquals("That person is not in this trip any more." to false, t.trip.error to t.trip.canRetry)
+        assertNotNull(t.trip.trip)
+    }
+
+    @Test
+    fun blockedPeopleDoNotSeeEachOther() = runTest {
+        val seen = ANA_MEMBER.copy(isYou = false, sharing = true, position = TripPosition(FIX.lat, FIX.lng, 12, "2026-12-23T18:30:00Z"))
+        val t = guest(AS_GUEST.copy(members = listOf(seen, BEN_MEMBER.copy(isYou = true))))
+        assertEquals("On the map" to 1, t.trip.host!!.status to t.trip.pins.size)
+        assertTrue(t.trip.setBlocked(t.trip.host!!, true))
+        assertEquals("Blocked" to 0, t.trip.host!!.status to t.trip.pins.size)
+        assertTrue(t.trip.setBlocked(t.trip.host!!, false))
+        assertEquals("Not on the map" to "You and Ana see each other on the map again.", t.trip.host!!.status to t.texts.last())
+        assertEquals(listOf<Any?>(CODE, "pass-guest", ANA_MEMBER.id, false), t.api.setBlocked.asked.last())
+    }
+
+    @Test
+    fun `removingClosesTheInvite, theInviteOpensAgain`() = runTest {
+        val t = hosting()
+        // An older server says nothing about it.
+        assertTrue(t.trip.inviteOpen)
+        assertTrue(t.trip.removeMember(BEN_MEMBER))
+        assertEquals(listOf<Any?>(CODE, "pass-host", BEN_MEMBER.id), t.api.removeMember.asked.single())
+        assertEquals(listOf("Ana"), t.trip.members.map { it.displayName })
+        assertEquals("Ben is out of the trip." to false, t.texts.last() to t.trip.inviteOpen)
+        assertTrue(t.trip.openInvite())
+        assertEquals("The link lets people in again." to true, t.texts.last() to t.trip.inviteOpen)
+    }
+
+    @Test
+    fun aReportedDayIsTakenOffOrKept() = runTest {
+        for (kept in listOf(true, false)) {
+            val t = hosting(HOSTED.copy(sharedPlan = PLAN.copy(reports = listOf("unkind"))))
+            val told = t.told.single()
+            assertEquals("Somebody reported the day.", told.text)
+            told.action!!.run()
+            assertEquals(CODE to null, t.looked.single())
+            if (kept) assertTrue(t.trip.dismissReports(null)) else t.trip.unsharePlan()
+            assertEquals(kept, t.trip.plan != null)
+            assertTrue(t.trip.trip!!.sharedPlan?.reports.isNullOrEmpty())
+            assertFalse(told.holds())
+        }
+    }
+
+    @Test
+    fun whoWasRemovedIsToldSo() = runTest {
+        fun out() = ApiError("not_a_member", 404, "You are not part of this trip.")
+        val t = onTheMap()
+        t.api.trip.answer = { throw out() }
+        t.api.putPosition.answer = { throw out() }
+        t.tick()
+        assertEquals(Triple(null, 0, 0), Triple(t.trip.trip, t.watching, t.passes.all.size))
+        assertEquals("You're not in the group trip any more." to null, t.told.last().let { it.text to it.seconds })
+        assertTrue(t.trip.removed)
+        assertTrue(t.isQuiet())
+
+        // On its own screen, the screen says it; and a link that is opened next is another matter.
+        val onScreen = looking()
+        onScreen.api.trip.answer = { throw out() }
+        onScreen.tick()
+        assertEquals(Triple(true, true, true), onScreen.trip.run { Triple(dead, ended, removed) })
+        assertTrue(onScreen.texts.isEmpty())
+        onScreen.api.tripIsOpen.answer = { false }
+        onScreen.trip.open(CODE)
+        assertEquals(true to false, onScreen.trip.dead to onScreen.trip.removed)
+
+        // A pass that is bad says nothing about the trip.
+        val old = guest()
+        old.api.trip.answer = { throw ApiError("not_a_member", 401, "That trip pass is not valid any more.") }
+        old.tick()
+        assertEquals(listOf("Your group trip is over.") to false, old.texts to old.trip.removed)
     }
 
     // endregion

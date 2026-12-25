@@ -25,7 +25,9 @@ struct ChoiceSheets: View {
             case .lastDay: LastDaySheet(app: app)
             case .menu: MenuView(app: app, signIn: signIn)
             case .deleteAccount: DeleteAccountSheet(app: app)
-            case .leaveTrip, .endTrip, .removePlan: TripQuestionSheet(app: app, sheet: sheet)
+            case .leaveTrip, .endTrip, .removePlan, .removePerson: TripQuestionSheet(app: app, sheet: sheet)
+            case .person: PersonSheet(app: app)
+            case .report, .reportDay: ReportSheet(app: app, aboutDay: sheet == .reportDay)
             }
         }
         .id(sheet)
