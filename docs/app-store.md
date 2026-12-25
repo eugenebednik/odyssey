@@ -109,7 +109,9 @@ the app leads to the contact form.
 
 ## 5. App privacy answers
 
-App Store Connect asks the same questions again in a form. Answer them consistently with the
+Filled in on 2026-12-24 as below, saved and **not published** (the *Publish* button on that page is
+separate from submitting the app, and is needed before it). App Store Connect asks the same
+questions again in a form. Answer them consistently with the
 manifest and with `docs/` — the privacy policy at <https://odyssey.eugenebednik.com/privacy> is the
 thing to keep them honest against:
 
@@ -118,6 +120,8 @@ thing to keep them honest against:
   too, but only to answer that one question; nothing of it is kept with a person.
 - **Email, name, user ID** — collected on sign-in, linked, App Functionality.
 - **Other user content** — trip names, a trip's day and a day sent as a link, linked, App Functionality.
+- **Search history** — the words of a search, not linked, App Functionality. We do not keep them; the
+  services that answer a search may for a while. Google Play's form says the same.
 - **What the Google Maps SDK collects** — the form covers third-party SDKs too. Its own manifest
   (`GoogleMaps.bundle/PrivacyInfo.xcprivacy` in the built app) declares, for Analytics: crash
   data, performance data and product interaction (not linked), and a device ID and "other data"
@@ -139,16 +143,23 @@ The honest shape of it:
 
 ## 6. Metadata you have to produce
 
-- **Screenshots** — 6.9" iPhone and 13" iPad are the required sizes; the simulator can take them
-  (`xcrun simctl io <device> screenshot`). Show the three steps (Say it, Pick places, Your day), the
-  group trip, and the panel beside the map on the iPad.
-- **Description, keywords, subtitle** — the web app's SEO copy in `web/nuxt.config.ts` is a
-  reasonable starting point.
+All of it was filled in on 2026-12-24 for version 1.0 and saved, not submitted:
+
+- **Screenshots** — App Store Connect now requires the *medium* iPhone (6.3", 1206 × 2622) and the 13" iPad
+  (2752 × 2064); the large iPhone (6.9", 1320 × 2868) is optional and has its own set. The simulator can
+  take them (`xcrun simctl io <device> screenshot`). They show the three steps (Say it, Pick places, Your
+  day), the group trip and sending a day. Take them again when those screens change.
+- **Description, keywords, subtitle** — in the form; change them there when the app changes.
+- **Price and countries** — free, everywhere but mainland China, which asks for a security assessment and
+  a declaration of AI-generated content first.
 - **Support URL** — required. A page that exists and can receive messages: the contact form at
   <https://eugenebednik.com/#contact>, which the privacy policy already names.
 - **Privacy policy URL** — <https://odyssey.eugenebednik.com/privacy>.
-- **Age rating** — a questionnaire. Odyssey has no objectionable content; location sharing
-  between consenting people does not change the rating.
+- **Age rating** — a questionnaire, which came out at 13+: location sharing, and a mention of alcohol,
+  tobacco or drugs now and then, because Odyssey lists the real places somebody asks for.
+- **Still open** — the build (its version has to be 1.0 like the record), the name, phone number and
+  email address for the reviewer, and the trader status for the EU. The last two are for the account
+  holder to give.
 - **Category** — Travel, with Navigation as secondary.
 
 ## 7. Notes for the reviewer
