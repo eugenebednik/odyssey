@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
-import { h } from 'vue'
+import { defineComponent, h, ref } from 'vue'
+import AppFrame from '~/components/AppFrame.vue'
 import PlannerScreen from '~/components/PlannerScreen.vue'
 import MapCanvas from '~/components/MapCanvas.vue'
 import SheetHandle from '~/components/SheetHandle.vue'
@@ -151,6 +152,18 @@ it('a computer has the field ready for typing, a phone does not open its keyboar
   // It is not the first page since the site was opened, so the focus is on what it says.
   await openPage(PlannerScreen)
   await focused('What do you feel like doing?')
+})
+
+it('a page that was closed leaves the focus alone, whatever it was still waiting for', async () => {
+  const step = ref('one')
+  const Slow = defineComponent(() => () => h(AppFrame, { shape: 'sheet', step: step.value }, () => (step.value === 'one' ? h('h1', 'One') : h('p', 'On its way'))))
+  const page = await openPage(Slow)
+  step.value = 'two'
+  await page.settle()
+  page.view.unmount()
+  const looked = vi.spyOn(document, 'activeElement', 'get')
+  await new Promise((resolve) => setTimeout(resolve, 120))
+  expect(looked).not.toHaveBeenCalled()
 })
 
 describe('the handle of the sheet', () => {

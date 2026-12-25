@@ -174,15 +174,19 @@ onBeforeUnmount(() => clearTimeout(resting))
 
 // — focus —
 const inPanel = () => panel.value
-/** The code of a step may still be on its way, on its first visit. With it comes a heading, or the words that it did not load. */
-async function drawn() {
+/**
+ * The code of a step may still be on its way, on its first visit. With it comes a heading, or the words that it did not load.
+ * False: the page was closed meanwhile, and has no say any more in what the next one does.
+ */
+async function drawn(): Promise<boolean> {
   await nextTick()
   while (panel.value && !panel.value.querySelector('h1')) await new Promise((resolve) => setTimeout(resolve, 50))
+  return panel.value !== null
 }
 async function toStep() {
   const { step } = props
   const from = document.activeElement
-  await drawn()
+  if (!(await drawn())) return
   // Somebody was quicker, and is somewhere on the new step by now: they stay there.
   const now = document.activeElement
   if (now !== null && now !== from && now !== document.body) return
@@ -213,7 +217,7 @@ onMounted(async () => {
   const first = !visited
   visited = true
   // The page itself is mounted after its frame, and puts on screen what this browser keeps.
-  await drawn()
+  if (!(await drawn())) return
   takeOver()
   live.value = true
   // A page of Odyssey after another one is a step like any other. The first page of a visit leaves
