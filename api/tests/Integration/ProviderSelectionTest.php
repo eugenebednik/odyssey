@@ -24,7 +24,7 @@ function resolveFresh(string $contract): object
 
 it('defaults to Claude Sonnet, with GPT-5.5 (medium reasoning) and Gemini as alternatives', function () {
     expect(config('odyssey.llm.provider'))->toBe('claude')
-        ->and(config('odyssey.anthropic.model'))->toBe('claude-sonnet-5')
+        ->and(config('odyssey.anthropic.model'))->toBe('claude-sonnet-5-6')
         ->and(config('odyssey.anthropic.effort'))->toBe('medium')
         ->and(config('odyssey.openai.model'))->toBe('gpt-5.5')
         ->and(config('odyssey.openai.reasoning_effort'))->toBe('medium');

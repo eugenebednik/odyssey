@@ -27,13 +27,13 @@ function claude(array $responses, array &$history = [], string $effort = 'medium
         'transporter' => new Guzzle(['handler' => $stack, 'http_errors' => false]),
     ]);
 
-    return new ClaudeLlm($client, 'claude-sonnet-5', $effort, 2048, 4);
+    return new ClaudeLlm($client, 'claude-sonnet-5-6', $effort, 2048, 4);
 }
 
 function claudeReply(array $json, string $stopReason = 'end_turn', array $leadingBlocks = []): Response
 {
     return new Response(200, ['Content-Type' => 'application/json'], json_encode([
-        'id' => 'msg_01', 'type' => 'message', 'role' => 'assistant', 'model' => 'claude-sonnet-5',
+        'id' => 'msg_01', 'type' => 'message', 'role' => 'assistant', 'model' => 'claude-sonnet-5-6',
         'content' => [...$leadingBlocks, ['type' => 'text', 'text' => json_encode($json)]],
         'stop_reason' => $stopReason, 'stop_sequence' => null,
         'usage' => ['input_tokens' => 10, 'output_tokens' => 10],
@@ -57,7 +57,7 @@ it('plans with Claude Sonnet using schema-constrained output', function () use (
         ->and($request->getHeaderLine('authorization'))->toBe('Bearer sk-ant-test-key')
         ->and($request->hasHeader('x-api-key'))->toBeFalse()
         ->and($request->getHeaderLine('anthropic-version'))->toBe('2026-10-21')
-        ->and($body['model'])->toBe('claude-sonnet-5')
+        ->and($body['model'])->toBe('claude-sonnet-5-6')
         ->and($body['max_tokens'])->toBe(2048)
         ->and($body['output_config']['effort'])->toBe('medium')
         ->and($body['output_config']['format'])->toBe(['type' => 'json_schema', 'schema' => Prompts::planSchema()])
@@ -98,7 +98,7 @@ it('turns failures into upstream errors without leaking the key', function (Clos
     'network' => [fn () => new ConnectException('timed out', new Request('POST', 'https://api.anthropic.com/v1/messages')), 'Connection failed'],
     'refusal' => [fn () => claudeReply([], 'refusal'), 'refused'],
     // The SDK itself rejects output cut off mid-JSON; either way it must surface as an upstream error.
-    'truncated' => [fn () => new Response(200, [], json_encode(['id' => 'm', 'type' => 'message', 'role' => 'assistant', 'model' => 'claude-sonnet-5', 'content' => [['type' => 'text', 'text' => '{"intentKey":"eat']], 'stop_reason' => 'max_tokens', 'stop_sequence' => null, 'usage' => ['input_tokens' => 1, 'output_tokens' => 1]])), '[claude]'],
+    'truncated' => [fn () => new Response(200, [], json_encode(['id' => 'm', 'type' => 'message', 'role' => 'assistant', 'model' => 'claude-sonnet-5-6', 'content' => [['type' => 'text', 'text' => '{"intentKey":"eat']], 'stop_reason' => 'max_tokens', 'stop_sequence' => null, 'usage' => ['input_tokens' => 1, 'output_tokens' => 1]])), '[claude]'],
 ]);
 
 it('sends the workspace header only when one is configured', function () {

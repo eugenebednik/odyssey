@@ -71,7 +71,7 @@ On AWS, put the JSON in Secrets Manager / SSM and inject it as the same env vari
 ## 5. LLM key — the agent
 
 **Claude (default).** <https://console.anthropic.com> → **Settings → Billing** (add credit) →
-**API keys → Create key**. `.env`: `ANTHROPIC_API_KEY=`. Defaults: `ANTHROPIC_MODEL=claude-sonnet-5`,
+**API keys → Create key**. `.env`: `ANTHROPIC_API_KEY=`. Defaults: `ANTHROPIC_MODEL=claude-sonnet-5-6`,
 `ANTHROPIC_EFFORT=medium` (try `low` if searches feel slow).
 
 **OpenAI instead** (`LLM_PROVIDER=openai`):
