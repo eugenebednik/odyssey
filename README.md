@@ -86,7 +86,7 @@ instructions, including the optional service account: [`docs/google-setup.md`](d
    public by nature — the restrictions are what protect it.
 5. *(Optional)* **Map ID** → `GOOGLE_MAPS_MAP_ID` for a cloud-styled dark map.
 6. **LLM key** — Claude is the default: console.anthropic.com → API keys →
-   `ANTHROPIC_API_KEY` (`claude-sonnet-5`, effort `medium`). Alternatives:
+   `ANTHROPIC_API_KEY` (`claude-sonnet-5-6`, effort `medium`). Alternatives:
    `LLM_PROVIDER=openai` + `OPENAI_API_KEY` (`gpt-5.5`, reasoning `medium`), or
    `LLM_PROVIDER=gemini` + `GEMINI_API_KEY`.
 7. **iOS key** → a third key restricted to *Maps SDK for iOS* and your bundle id, in
@@ -101,7 +101,7 @@ Everything is an environment variable; the full annotated list is in `api/.env.e
 | Setting | Default | |
 |---|---|---|
 | `LLM_PROVIDER` | `claude` | `claude` · `openai` · `gemini` — which model plans and curates |
-| `ANTHROPIC_MODEL` / `ANTHROPIC_EFFORT` | `claude-sonnet-5` / `medium` | Claude settings |
+| `ANTHROPIC_MODEL` / `ANTHROPIC_EFFORT` | `claude-sonnet-5-6` / `medium` | Claude settings |
 | `OPENAI_MODEL` / `OPENAI_REASONING_EFFORT` | `gpt-5.5` / `medium` | OpenAI settings |
 | `ODYSSEY_PROVIDER_MODE` | `auto` | `auto` · `live` (fail without keys) · `mock` |
 | `ODYSSEY_CACHE_TTL_SEARCH` | `900` | seconds identical searches are served from Redis |

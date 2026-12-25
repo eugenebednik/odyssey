@@ -164,7 +164,7 @@ return [
 
     'anthropic' => [
         'key' => env('ANTHROPIC_API_KEY'),
-        'model' => env('ANTHROPIC_MODEL', 'claude-sonnet-5'),
+        'model' => env('ANTHROPIC_MODEL', 'claude-sonnet-5-6'),
         // low | medium | high | xhigh | max — forwarded as output_config.effort ("" = API default)
         'effort' => env('ANTHROPIC_EFFORT', 'medium'),
         'timeout' => (float) env('ANTHROPIC_HTTP_TIMEOUT', 60),
