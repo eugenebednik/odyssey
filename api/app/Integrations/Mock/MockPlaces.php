@@ -28,9 +28,9 @@ class MockPlaces implements PlacesProvider
         ],
         'eating' => [
             ['Market Hall', 'Food hall', ['food_court', 'restaurant'], 8, 20, 10, .12, 4.5, 8421, 2, 'Twelve counters under one roof. Fastest option, no booking.'],
-            ['Trattoria Lume', 'Italian · €€', ['italian_restaurant', 'restaurant'], 12, 23, 235, .25, 4.6, 764, 2, 'Kitchen open all afternoon, with a terrace.'],
-            ['Bao House', 'Taiwanese · €', ['restaurant'], 11, 22, 60, .40, 4.7, 1290, 1, 'Counter seating, quick. Known for the vegetarian bao.'],
-            ['Nordic Kitchen', 'Tasting menu · €€€', ['fine_dining_restaurant', 'restaurant'], 17, 24, 130, .50, 4.8, 388, 4, 'Dinner only. Tasting menu, booking advised.'],
+            ['Trattoria Lume', 'Italian', ['italian_restaurant', 'restaurant'], 12, 23, 235, .25, 4.6, 764, 2, 'Kitchen open all afternoon, with a terrace.'],
+            ['Bao House', 'Taiwanese', ['restaurant'], 11, 22, 60, .40, 4.7, 1290, 1, 'Counter seating, quick. Known for the vegetarian bao.'],
+            ['Nordic Kitchen', 'Tasting menu', ['fine_dining_restaurant', 'restaurant'], 17, 24, 130, .50, 4.8, 388, 4, 'Dinner only. Tasting menu, booking advised.'],
         ],
         'exploring' => [
             ['The Cathedral', 'Landmark', ['church', 'tourist_attraction'], 9, 18, 15, .15, 4.7, 15234, null, 'Climb the tower for the best light over the roofs.'],

@@ -48,6 +48,15 @@ describe('SearchPlan::fromUntrusted', function () {
 });
 
 describe('Curation::fromUntrusted', function () {
+    it('takes the price off what a place is', function (string $said, ?string $kind) {
+        $curation = Curation::fromUntrusted(['summary' => 's', 'picks' => [['id' => 'a', 'kind' => $said, 'blurb' => 'b']]], ['a'], 5);
+
+        expect($curation->picks[0]['kind'])->toBe($kind);
+    })->with([
+        ['Duck ramen · €€', 'Duck ramen'], ['Seafood ($$$)', 'Seafood'], ['Sushi – ¥', 'Sushi'], ['Café, £', 'Café'], ['€€', null],
+        ['Art museum', 'Art museum'], ['Bike rental · tours', 'Bike rental · tours'], ['Hands-on museum', 'Hands-on museum'],
+    ]);
+
     it('keeps only venues that were actually offered', function () {
         $curation = Curation::fromUntrusted([
             'summary' => 'Two good options.',

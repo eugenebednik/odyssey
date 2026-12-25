@@ -107,6 +107,8 @@ Response `200`:
 ```
 - Up to 5 results, best first. Empty match → `404 location_not_found`.
 - `city` is the town/city part of the label (nullable).
+- `label` names an area people know. In Japan that is the district ("Ueno · Taito City"), never the block or
+  the building, which Google calls sublocalities as well.
 - `detail` (nullable) says which one it is: the region and the country, without what the label already
   says. When two results would still read the same, the county or district comes first ("Bucks County,
   Pennsylvania, United States"), and if that is no help either it is the whole address. No two results
@@ -201,6 +203,8 @@ Response `200`:
 }
 ```
 - `intent.key` ∈ `cycling | museums | eating | exploring | other`; `intent.label` is display-ready.
+- `kind` says what the place is, in a few words, never what it costs: `priceLevel` (1 to 4, nullable) is a
+  field of its own, and nobody knows the currency.
 - `hours.status` ∈ `open | closing_soon | closed | unknown`. `closing_soon` = closes within
   90 minutes. Closed venues that are relevant are still returned (grey pins), open ones first.
 - `hours.today` lists the opening windows of the asked date (may be empty = closed all day, or

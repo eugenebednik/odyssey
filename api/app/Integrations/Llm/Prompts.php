@@ -64,7 +64,8 @@ final class Prompts
         - Pick at most {$limit} venues, best first. Use only ids from the list — never invent venues.
         - Prefer venues that are open at the traveller's local time, then well-rated and popular ones,
           then closer ones. A closed venue may be included if it is clearly relevant and opens later.
-        - kind: 1–4 words, e.g. "Art museum", "Italian · €€", "Bike rental", "Viewpoint".
+        - kind: 1–4 words that say what it is, e.g. "Art museum", "Italian restaurant", "Bike rental",
+          "Viewpoint". No prices and no currency signs: the app shows the price level itself.
         - blurb: one or two short sentences (max 160 characters), practical and specific to the
           traveller's time of day. State only what the venue data supports: never invent prices,
           events, offers, availability or opening times.
