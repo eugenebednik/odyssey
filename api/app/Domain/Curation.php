@@ -28,7 +28,8 @@ final readonly class Curation
                 continue;
             }
 
-            $kind = is_string($pick['kind'] ?? null) ? trim($pick['kind']) : '';
+            // "Italian · €€" is "Italian": the price level is a fact of its own, and which currency it is nobody said.
+            $kind = is_string($pick['kind'] ?? null) ? trim((string) preg_replace('/[\s·,|(\-–]*\p{Sc}+\)?\s*$/u', '', $pick['kind'])) : '';
             $blurb = is_string($pick['blurb'] ?? null) ? trim($pick['blurb']) : '';
             $knownFor = is_string($pick['knownFor'] ?? null) ? trim($pick['knownFor']) : '';
 
