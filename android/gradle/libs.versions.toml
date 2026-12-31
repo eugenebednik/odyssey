@@ -12,11 +12,11 @@ activity-compose = "1.13.1"
 lifecycle = "2.11.1"
 credentials = "1.6.0"
 googleid = "1.2.1"
-maps-compose = "10.0.0"
+maps-compose = "10.1.0"
 play-services-location = "21.4.0"
 browser = "1.10.0"
 # Not used by us. Google's libraries bring it, in two versions; this is the newer one of them.
-fragment = "1.5.7"
+fragment = "1.9.2"
 core-ktx = "1.20.0"
 # Tests only: the screens on the plain JVM, and pictures of them.
 robolectric = "4.18.1"
