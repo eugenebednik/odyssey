@@ -23,12 +23,25 @@
 			</array>
 		</dict>
 	</array>
-	<!-- Only what our server keeps. A search sends a location but keeps nothing, so by Apple's
-	     definition it is not collected; nor is the day that is kept on the phone itself.
-	     Everything below exists only after someone signs in, turns on sharing in a group
-	     trip, or sends a day as a link. -->
+	<!-- What our server keeps, and the words of a search: we do not keep those, but the services
+	     that answer it may for a while, and Apple's definition covers them too. The day that is
+	     kept on the phone itself is not collected. Everything else below exists only after
+	     someone signs in, turns on sharing in a group trip, or sends a day as a link. -->
 	<key>NSPrivacyCollectedDataTypes</key>
 	<array>
+		<!-- The words of a search, passed on to answer it. Never beside a name or an account. -->
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeSearchHistory</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
 		<!-- A trip member's latest position, beside their name, while sharing is on. -->
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>

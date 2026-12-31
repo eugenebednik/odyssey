@@ -92,14 +92,14 @@ What stands there, so that a change of the app can be held against it:
 - **Content rating** (IARC): people interact, with invited people only; the app shares the current position
   with other users; it shows online content. "References to illegal or recreational drugs": yes, in text,
   not the focus. Odyssey lists the real places somebody asks for and filters nothing, so a coffeeshop in
-  Amsterdam can be among them. The result is Teen (ESRB) and PEGI 3. The one of
-  24 December 2026 says that nobody can be blocked or reported in the app. **Since the update after it people can
-  be both: fill in the questionnaire again before the app is sent for review.** A chat would mean another one.
+  Amsterdam can be among them. The result is Teen (ESRB) and PEGI 3. Filled in
+  again on the evening of 24 December 2026, because people can now be blocked and reported. A chat would mean another one.
 - **User-generated content** (names, the name of a trip, the day on it): whoever joins or starts a trip agrees to
   the Terms with the button they press for it; a person and the day can be reported, a person can be blocked, and
   whoever started the trip can remove anybody (`design/2026-12-three-steps/spec.md` § 17). What is wrong with the
   person who started the trip goes to our contact form.
-- **Target audience** (open): 18 and over (no children's-policy obligations).
+- **Target audience** (open): 18 and over (no children's-policy obligations). Play opens this form only after
+  *Sign in details*, and lets the finished *Data safety* form through only after this one.
 - **Account deletion**: in the app (**Menu → Your account → Delete my account**) and at
   <https://odyssey.eugenebednik.com/delete-account>. The page has to name Odyssey, show the steps, and say
   what is deleted, what stays and for how long (`web/app/pages/delete-account.vue`). The form has the same
@@ -132,8 +132,8 @@ its terms make Google a controller of its own, not a company that works for us.
 ## 9. Store listing
 
 Category *Travel & Local*; the public contact is the address in the listing and the website, without a
-phone number. Still to add: the 512 × 512 icon (`android/play/icon-512.png`), a 1024 × 500 feature graphic
-and at least two phone screenshots. The texts are in the listing: change them there when the app changes.
+phone number. The icon and the feature graphic are in. Still to add:
+at least two phone screenshots, from an Android phone or emulator. The texts are in the listing: change them there when the app changes.
 
 ## 10. Production
 
