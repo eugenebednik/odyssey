@@ -236,6 +236,17 @@ describe('GoogleGeocoder', function () {
         Http::assertSent(fn (Request $r) => $r['latlng'] === '38.7118,-9.13');
     });
 
+    it('names the district in Japan, never the block or the building', function (array $parts, string $label) use ($geocoder, $component) {
+        Http::fake(['*' => Http::response(['status' => 'OK', 'results' => [['address_components' => array_map(fn (array $part) => $component(...$part), $parts)]]])]);
+
+        expect($geocoder()->reverse(new Coordinates(35.7141, 139.7774)))->toBe($label);
+    })->with([
+        // As Google answers for Ueno, Kiyomizu and an address without a district, in that order.
+        'Tokyo' => [[['1', 'political', 'sublocality', 'sublocality_level_4'], ['7-chōme', 'political', 'sublocality', 'sublocality_level_3'], ['Ueno', 'political', 'sublocality', 'sublocality_level_2'], ['Taito City', 'locality', 'political']], 'Ueno · Taito City'],
+        'Kyoto' => [[['1-chōme', 'political', 'sublocality', 'sublocality_level_3'], ['Kiyomizu', 'political', 'sublocality', 'sublocality_level_2'], ['Higashiyama Ward', 'political', 'sublocality', 'sublocality_level_1'], ['Kyoto', 'locality', 'political']], 'Higashiyama Ward · Kyoto'],
+        'only a block' => [[['24', 'political', 'sublocality', 'sublocality_level_4'], ['Shibuya', 'locality', 'political']], 'Shibuya'],
+    ]);
+
     it('labels with the city alone, or nothing at all', function () use ($geocoder, $component) {
         Http::fake(['*' => Http::sequence()
             ->push(['status' => 'OK', 'results' => [['address_components' => [$component('Porto', 'locality'), $component('Porto', 'sublocality')]]]])

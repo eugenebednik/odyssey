@@ -16,8 +16,11 @@ class GoogleGeocoder implements GeocodingProvider
 {
     private const ENDPOINT = 'https://maps.googleapis.com/maps/api/geocode/json';
 
-    // Most specific first: what a traveller would call "where I am".
-    private const NEIGHBOURHOOD = ['neighborhood', 'sublocality_level_1', 'sublocality'];
+    // Most specific first: what a traveller would call "where I am". Below level 2 are blocks and buildings:
+    // in Tokyo that is "7-chōme" and "1", which nobody would know as a place.
+    private const NEIGHBOURHOOD = ['neighborhood', 'sublocality_level_1', 'sublocality_level_2', 'sublocality'];
+
+    private const BLOCKS = ['sublocality_level_3', 'sublocality_level_4', 'sublocality_level_5'];
 
     private const CITY = ['locality', 'postal_town', 'administrative_area_level_2', 'administrative_area_level_1'];
 
@@ -130,7 +133,8 @@ class GoogleGeocoder implements GeocodingProvider
     {
         foreach ($wanted as $type) {
             foreach ($components as $component) {
-                if (in_array($type, $component['types'] ?? [], true) && is_string($component['long_name'] ?? null)) {
+                $types = $component['types'] ?? [];
+                if (in_array($type, $types, true) && array_intersect(self::BLOCKS, $types) === [] && is_string($component['long_name'] ?? null)) {
                     return $component['long_name'];
                 }
             }
