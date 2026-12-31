@@ -8,7 +8,7 @@
 # ---- PHP base ------------------------------------------------------------------
 # FrankenPHP is Caddy with PHP built in. Debian rather than Alpine: FrankenPHP recommends its
 # Debian images (the Alpine ones use musl libc and have known issues with it).
-FROM dunglas/frankenphp:1.14.2-php8.6-trixie AS base
+FROM dunglas/frankenphp:1.14.3-php8.6-trixie AS base
 # pdo_pgsql: without it the app has PDO but no way to reach Postgres, and every group-trip
 # request fails at the connection. pcntl: Octane's signal handling. mbstring: no longer built
 # into the PHP image from 8.6, and Laravel cannot start without it.
